@@ -44,7 +44,7 @@ def follow_system(widget,apply):
     update()
 
 class Player(QWidget):
-    def __init__(self,p,muted=False):
+    def __init__(self,p,muted=True):
         super().__init__()
         from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
         from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -73,9 +73,9 @@ class Player(QWidget):
             index=(rates.index(self.player.playbackRate())+1)%len(rates)
             self.player.setPlaybackRate(rates[index]);speed.setText(f'{rates[index]:g}×')
         speed.clicked.connect(cycle_speed)
-        mute=QPushButton('静音');bar.addWidget(mute)
+        mute=QPushButton('开启声音' if muted else '静音');bar.addWidget(mute)
         mute.clicked.connect(lambda:self.sound.setMuted(not self.sound.isMuted()))
-        self.sound.mutedChanged.connect(lambda m:mute.setText('恢复声音' if m else '静音'))
+        self.sound.mutedChanged.connect(lambda m:mute.setText('开启声音' if m else '静音'))
         volume=QSlider(Qt.Horizontal);volume.setRange(0,100);volume.setFixedWidth(96)
         prefs=QSettings('Shiguang','AlbumPlayer');volume.setValue(int(prefs.value('volume',70)))
         volume.valueChanged.connect(lambda v:prefs.setValue('volume',v))

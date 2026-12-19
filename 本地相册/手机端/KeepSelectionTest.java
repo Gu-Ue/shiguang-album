@@ -20,6 +20,14 @@ public class KeepSelectionTest {
   s.end();expect(!s.active&&s.changes(saved,false).isEmpty());
   s.begin();s.all(Arrays.asList("doc","video"));saved.removeAll(s.changes(saved,false));
   expect(saved.equals(new HashSet<>(Arrays.asList("city","forest"))));
+  s.begin();s.toggle("forest");
+  s.beginRange("city");s.range(1,1,3,visible::get);expect(s.count()==3);
+  s.range(1,3,0,visible::get);expect(s.count()==3&&s.has("forest")&&s.has("doc")&&!s.has("video"));
+  s.finishRange(false);
+  s.beginRange("doc");s.range(0,0,3,visible::get);expect(s.count()==0);
+  s.range(0,3,1,visible::get);expect(s.count()==1&&s.has("forest"));
+  s.finishRange(true);expect(s.count()==3&&s.has("city")&&s.has("doc"));
+  s.end();s.begin();
   List<String> many=new ArrayList<>();for(int i=0;i<5319;i++)many.add("key"+i);
   s.all(many);expect(s.count()==5319&&s.changes(saved,true).size()==5319);
   s.end();expect(s.count()==0);System.out.println("OK: mixed, filtered, select all, clear, add, remove, cancel, 5319 entries");

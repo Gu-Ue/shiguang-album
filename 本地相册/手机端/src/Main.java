@@ -190,7 +190,7 @@ public class Main extends Activity {
   selectionTop.setVisibility(View.VISIBLE);selectionBottom.setVisibility(View.VISIBLE);refreshSelection();
  }
  void stopSelection(){
-  if(!selection.active)return;selection.end();
+  if(!selection.active)return;((PinchGrid)grid).endDrag(false);selection.end();
   selectionTop.setVisibility(View.GONE);selectionBottom.setVisibility(View.GONE);
   head.setVisibility(View.VISIBLE);strip.setVisibility(View.VISIBLE);filters.setVisibility(View.VISIBLE);
   if(!q.isEmpty()){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
@@ -352,13 +352,65 @@ public class Main extends Activity {
  class PinchGrid extends ListView{
   float startSpan;
   boolean pinching;
+  int anchor=-1,last=-1,down=-1;
+  float downX,downY,dragX,dragY;
+  boolean moved;
+  int hit(float x,float y){
+   int row=pointToPosition((int)x,(int)y);
+   if(row<0||row>=adapter.rows.size())return -1;
+   GridAdapter.DayRow r=adapter.rows.get(row);
+   if(r.heading)return -1;
+   LinearLayout line=(LinearLayout)getChildAt(row-getFirstVisiblePosition());
+   if(line==null)return -1;
+   for(int i=0;i<line.getChildCount()&&r.start+i<r.end;i++){
+    View cell=line.getChildAt(i);
+    if(x>=line.getLeft()+cell.getLeft()&&x<line.getLeft()+cell.getRight())return r.start+i;
+   }
+   return -1;
+  }
+  void beginDrag(int i){
+   if(i<0||i>=shown.size()||busy||anchor>=0)return;
+   if(!selection.active)startSelection(-1);
+   if(!selection.active)return;
+   anchor=last=i;moved=false;
+   selection.beginRange(shown.get(i).tag);
+   refreshSelection();
+   getParent().requestDisallowInterceptTouchEvent(true);
+  }
+  void updateRange(){
+   int end=hit(dragX,Math.max(dp(4),Math.min(getHeight()-dp(4),dragY)));
+   if(end<0||end==last||anchor<0)return;
+   selection.range(anchor,last,end,i->shown.get(i).tag);
+   last=end;refreshSelection();
+  }
+  final Runnable edge=new Runnable(){
+   public void run(){
+    if(anchor<0||!moved||!selection.active||!isShown())return;
+    int direction=dragY<dp(55)?-1:dragY>getHeight()-dp(55)?1:0;
+    if(direction!=0&&canScrollList(direction)){
+     scrollListBy(direction*dp(9));updateRange();postOnAnimation(this);
+    }
+   }
+  };
+  void endDrag(boolean cancel){
+   removeCallbacks(edge);
+   if(anchor<0)return;
+   anchor=last=-1;
+   selection.finishRange(cancel);
+   if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
+   if(selection.active)refreshSelection();
+  }
+  void cancelChild(MotionEvent e){
+   MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
+   super.dispatchTouchEvent(cancel);cancel.recycle();
+  }
   PinchGrid(){super(Main.this);}
   public boolean dispatchTouchEvent(MotionEvent event){
    int action=event.getActionMasked();
    if(action==MotionEvent.ACTION_DOWN)pinching=false;
    if(event.getPointerCount()>=2){
     float span=(float)Math.hypot(event.getX(0)-event.getX(1),event.getY(0)-event.getY(1));
-    if(!pinching){
+    if(!pinching){endDrag(true);
      MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
      super.dispatchTouchEvent(cancel);cancel.recycle();
      pinching=true;startSpan=span;
@@ -369,6 +421,25 @@ public class Main extends Activity {
     return true;
    }
    if(pinching)return true;
+   if(action==MotionEvent.ACTION_DOWN){
+    downX=event.getX();downY=event.getY();down=hit(downX,downY);
+   }
+   if(action==MotionEvent.ACTION_MOVE){
+    float dx=Math.abs(event.getX()-downX),dy=Math.abs(event.getY()-downY);
+    if(anchor<0&&selection.active&&down>=0){
+     if(dx>dp(9)&&dx>dy*1.3f){cancelChild(event);beginDrag(down);}
+     else if(dy>dp(8))down=-1;
+    }
+    if(anchor>=0){
+     if(!moved&&Math.max(dx,dy)>dp(6)){moved=true;cancelChild(event);}
+     if(moved){dragX=event.getX();dragY=event.getY();updateRange();removeCallbacks(edge);postOnAnimation(edge);}
+     return true;
+    }
+   }
+   if(anchor>=0&&(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)){
+    if(!moved)cancelChild(event);
+    endDrag(action==MotionEvent.ACTION_CANCEL);return true;
+   }
    return super.dispatchTouchEvent(event);
   }
  }
@@ -653,7 +724,7 @@ public class Main extends Activity {
     if(c.getParent()==null)line.addView(c,lp);else c.setLayoutParams(lp);
     String key=shown.get(i).tag;
     c.setOnClickListener(v->{if(i<shown.size()&&key.equals(shown.get(i).tag))toggleItem(i);});
-    c.setOnLongClickListener(v->{if(i<shown.size()&&key.equals(shown.get(i).tag)){if(!selection.active)startSelection(i);else toggleItem(i);}return true;});
+    c.setOnLongClickListener(v->{if(i<shown.size()&&key.equals(shown.get(i).tag)){((PinchGrid)grid).beginDrag(i);}return true;});
    }
    return line;
   }
@@ -1096,6 +1167,12 @@ public class Main extends Activity {
   LinearLayout controls=row(false);controls.setBackgroundColor(0xaa16221b);pad(controls,8,4);
   pause=button("暂停",true,()->{if(player!=null)try{if(player.isPlaying()){player.pause();pause.setText("播放");}else{player.start();pause.setText("暂停");}}catch(Exception ignored){}});
   pause.setEnabled(false);controls.addView(pause);timeline=new SeekBar(this);timeline.setEnabled(false);add(controls,timeline,0,dp(45),1,2);
+  TextView audio=button("开启声音",true,()->{});audio.setEnabled(false);controls.addView(audio);
+  audio.setOnClickListener(v->{
+   if(player==null||epoch!=serial)return;
+   boolean enable=!audio.isSelected();
+   try{player.setVolume(enable?1f:0f,enable?1f:0f);audio.setSelected(enable);audio.setText(enable?"静音":"开启声音");}catch(IllegalStateException ignored){}
+  });
   stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
   timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onProgressChanged(SeekBar b,int v,boolean u){}
@@ -1111,7 +1188,7 @@ public class Main extends Activity {
      video=vault.new Video(x);p.setDataSource(video);
      p.setOnPreparedListener(mp->{
       if(epoch!=serial||mp!=player)return;
-      fit(screen,mp);
+      mp.setVolume(0f,0f);audio.setEnabled(true);fit(screen,mp);
       timeline.setMax(mp.getDuration());timeline.setEnabled(true);pause.setEnabled(true);
       status.setText("在线播放  ·  "+mp.getVideoWidth()+" × "+mp.getVideoHeight());mp.start();handler.post(tick);
      });
@@ -1133,7 +1210,7 @@ public class Main extends Activity {
  protected void onPause(){try{if(player!=null&&pause!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();pause.setText("播放");}}catch(IllegalStateException ignored){}super.onPause();}
  protected void onStop(){
   unregisterReceiver(clockChange);handler.removeCallbacks(dayTick);
-  if(spaceTask!=null)spaceTask.stopped=true;clearReview();foreground=false;handler.removeCallbacks(reconnect);
+  if(grid!=null)((PinchGrid)grid).endDrag(true);if(spaceTask!=null)spaceTask.stopped=true;clearReview();foreground=false;handler.removeCallbacks(reconnect);
   if(cm!=null&&callback!=null)try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}
   if(vault!=null&&!busy)vault.tunnel.stop();super.onStop();
  }
@@ -1172,7 +1249,7 @@ public class Main extends Activity {
    new Tip("按目录浏览","选一个原文件夹。回到底部「照片」查看全部，点日期右侧的「视频」切换。",()->filters.getChildAt(1)),
    new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑网页上操作。",()->filters.getChildAt(2)),
    new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
-   new Tip("批量保留","点「选择」或长按缩略图进入多选。逐项勾选或全选当前结果，再点「添加保留」。",()->chooseButton),
+   new Tip("批量保留","长按照片后滑动连选，滑回可缩短范围，靠近上下边缘自动滚动。从已选照片起滑可取消一段。也可先点「选择」再横滑。",()->chooseButton),
    new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->filters.getChildAt(3)),
    new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->filters.getChildAt(4)),
    new Tip("核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。",()->filters.getChildAt(4)),

@@ -4,8 +4,25 @@ import java.util.*;
 final class KeepSelection {
  private final LinkedHashSet<String> selected=new LinkedHashSet<>();
  boolean active;
+ private Set<String> saved;
+ private boolean adding;
+ void beginRange(String key){
+  saved=new HashSet<>(selected);adding=!saved.contains(key);toggle(key);
+ }
+ void range(int start,int from,int to,java.util.function.IntFunction<String> key){
+  if(!active||saved==null)return;
+  for(int i=Math.min(from,to);i<=Math.max(from,to);i++){
+   String tag=key.apply(i);
+   boolean inside=i>=Math.min(start,to)&&i<=Math.max(start,to);
+   if(inside?adding:saved.contains(tag))selected.add(tag);else selected.remove(tag);
+  }
+ }
+ void finishRange(boolean cancel){
+  if(cancel&&saved!=null){selected.clear();selected.addAll(saved);}
+  saved=null;
+ }
  void begin(){selected.clear();active=true;}
- void end(){active=false;selected.clear();}
+ void end(){saved=null;active=false;selected.clear();}
  boolean has(String tag){return selected.contains(tag);}
  void toggle(String tag){if(active&&!selected.add(tag))selected.remove(tag);}
  int count(){return selected.size();}

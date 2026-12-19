@@ -12,7 +12,7 @@ from PySide6.QtGui import QWindow
 key,parent,compatible=sys.argv[1:4]
 app=QApplication([])
 app.setWindowIcon(QIcon(str(Path(__file__).parent.parent/'桌面端/album.ico')))
-view=Player(source(key),'--mute' in sys.argv)
+view=Player(source(key),muted=True)
 if '--test' in sys.argv:
     def stats(v):
         log.write_text(str(v)+" ms "+str(view.isVisible())+" "+str(view.screen.size()),encoding="utf8")

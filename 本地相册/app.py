@@ -264,16 +264,18 @@ class Handler(BaseHTTPRequestHandler):
                     if not buf: break
                     self.wfile.write(buf); remaining-=len(buf)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError): pass
-    def compatible_video(self,p):
+    def compatible_video(self,p,webm=False):
         import imageio_ffmpeg
         args=[imageio_ffmpeg.get_ffmpeg_exe(),'-loglevel','error','-i',str(p),'-map','0:v:0','-map','0:a:0?',
               '-vf','scale=min(1280\\,iw):min(1280\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,fps=30','-c:v','libx264','-threads','4','-preset','ultrafast','-pix_fmt','yuv420p',
               '-c:a','aac','-movflags','frag_keyframe+empty_moov+default_base_moof','-g','15','-f','mp4','pipe:1']
+        if webm:
+            args=args[:args.index('-c:v')]+['-c:v','libvpx','-deadline','realtime','-cpu-used','6','-threads','4','-b:v','2300k','-pix_fmt','yuv420p','-g','30','-c:a','libopus','-cluster_time_limit','500','-f','webm','pipe:1']
         with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=0x08000000 if os.name=='nt' else 0) as proc:
             with LOCK: TRANSCODERS.add(proc)
             try:
                 self.send_response(200)
-                self.send_header('Content-Type','video/mp4')
+                self.send_header('Content-Type','video/webm' if webm else 'video/mp4')
                 self.send_header('Cache-Control','no-store')
                 self.end_headers()
                 shutil.copyfileobj(proc.stdout,self.wfile,65536)
@@ -353,10 +355,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Length',str(len(blob)))
                 self.end_headers()
                 return self.wfile.write(blob)
-            if path.startswith(('/media/','/play/')):
+            if path.startswith(('/media/','/play/','/webm/')):
                 it=item(path.split('/')[-1])
                 p=safe_path(it['path'])
-                if path.startswith('/play/') and it['video']: return self.compatible_video(p)
+                if path.startswith(('/play/','/webm/')) and it['video']: return self.compatible_video(p,path.startswith('/webm/'))
                 convert=False
                 if not it['video']:
                     with p.open('rb') as f:

@@ -360,6 +360,9 @@ impl App {
         }
     }
     pub fn dialog(&mut self, k: &str) {
+        if k == "相册管理" {
+            self.client.get("backup-status");
+        }
         let mut ids = if let Some(j) = self.view {
             vec![self.photos[self.filtered[j]].id.clone()]
         } else {
@@ -705,7 +708,7 @@ impl App {
  if u.button("跨设备删除同步  ›").clicked(){self.dialog("跨设备删除同步");self.post("cross-review",json!({"action":"scan"}));}
  u.separator();u.strong("U 盘备份");
  let b=&self.backup;
- if n(&b["total"])>0{u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
+ if b.is_null(){u.spinner();u.label("正在读取备份记录…");}else if n(&b["total"])>0{u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
  u.label(format!("{} / {} 项   {}    {}",n(&b["count"]),n(&b["files"]),fmt_size(n(&b["bytes"])),st(&b["updated"])));if n(&b["pending"])>0{u.label(format!("{} 项待备份，请插入指定 U 盘后运行同步。",n(&b["pending"])));}}else{u.label("暂无备份记录");}
  },
  "连接手机"=>self.hub(u),

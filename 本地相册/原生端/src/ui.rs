@@ -361,8 +361,6 @@ impl App {
                                     self.dialog(name);
                                     if name == "连接手机" {
                                         self.phone_cmd("status")
-                                    } else {
-                                        self.client.get("backup-status")
                                     }
                                 }
                             }
