@@ -23,6 +23,131 @@ pub(crate) fn action(u: &mut Ui, s: &str) -> bool {
     }
     response.clicked()
 }
+// Leave space for the header, search field and fixed action row. Size the
+// viewport in whole rows so the last row is not cut off when first opened.
+const PERSON_HEIGHT: f32 = 122.;
+const PERSON_GAP: f32 = 6.;
+
+fn people_grid(width: f32, height: f32, count: usize) -> (usize, usize) {
+    let cols = ((width / 104.).floor() as usize).clamp(1, 5);
+    // Reserve the dialog padding, controls and at least 24 pt of outer space.
+    let rows = ((height - 252.) / (PERSON_HEIGHT + PERSON_GAP)).floor() as usize;
+    (cols, rows.clamp(1, 4).min(count.div_ceil(cols).max(1)))
+}
+
+fn person_choice(
+    u: &mut Ui,
+    images: &mut Images,
+    g: &Value,
+    size: Vec2,
+    multiple: bool,
+    selected: bool,
+) -> bool {
+    let name = label(g);
+    let count = format!("{} 张", arr(&g["ids"]).len());
+    let (_, rect) = u.allocate_space(size);
+    let id = u.id().with(("person-choice", g["id"].as_str()));
+    let mut res = u
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if res.clicked() {
+        res.mark_changed();
+    }
+    let kind = if multiple {
+        WidgetType::Checkbox
+    } else {
+        WidgetType::RadioButton
+    };
+    res.widget_info(|| {
+        WidgetInfo::selected(kind, u.is_enabled(), selected, format!("{name}，{count}"))
+    });
+    if res.gained_focus() {
+        res.scroll_to_me(None);
+    }
+    if !u.is_rect_visible(rect) {
+        return false;
+    }
+    let p = u.painter_at(rect);
+    let color = accent(u);
+    let focused = res.has_focus();
+    if selected || res.hovered() {
+        p.rect_filled(
+            rect,
+            12,
+            if selected {
+                color.gamma_multiply(if u.visuals().dark_mode { 0.13 } else { 0.09 })
+            } else {
+                u.visuals().extreme_bg_color
+            },
+        );
+    }
+    if focused {
+        p.rect_stroke(rect, 12, Stroke::new(1.5_f32, color), StrokeKind::Inside);
+    }
+    let center = rect.center_top() + vec2(0., 40.);
+    let photo = Rect::from_center_size(center, Vec2::splat(64.));
+    thumb(u, images, &st(&g["cover"]), photo, Some(&g["box"]));
+    if selected {
+        p.circle_stroke(center, 35., Stroke::new(2.0_f32, color));
+        let badge = center + vec2(24., 23.);
+        p.circle_filled(badge, 11., u.visuals().window_fill);
+        p.circle_filled(badge, 9., color);
+        let ink = u.visuals().window_fill;
+        if multiple {
+            p.line_segment(
+                [badge + vec2(-4., 0.), badge + vec2(-1., 3.)],
+                Stroke::new(2.0_f32, ink),
+            );
+            p.line_segment(
+                [badge + vec2(-1., 3.), badge + vec2(5., -3.)],
+                Stroke::new(2.0_f32, ink),
+            );
+        } else {
+            p.circle_filled(badge, 4., ink);
+        }
+    }
+    let caption = WidgetText::from(name.as_str()).into_galley(
+        u,
+        Some(TextWrapMode::Truncate),
+        rect.width() - 8.,
+        TextStyle::Body,
+    );
+    let short = caption.elided;
+    let pos = Align2::CENTER_CENTER.anchor_size(center + vec2(0., 48.), caption.size());
+    p.galley(
+        pos.min,
+        caption,
+        if selected {
+            color
+        } else {
+            u.visuals().text_color()
+        },
+    );
+    p.text(
+        center + vec2(0., 68.),
+        Align2::CENTER_CENTER,
+        count,
+        FontId::proportional(13.),
+        crate::ui::muted(u),
+    );
+    let clicked = res.clicked();
+    if short {
+        res.on_hover_text(name);
+    }
+    clicked
+}
+
+impl Dialog {
+    fn toggle_person(&mut self, id: String, multiple: bool) {
+        if !self.targets.remove(&id) {
+            if !multiple {
+                self.targets.clear();
+            }
+            self.targets.insert(id);
+        }
+    }
+}
+
 impl App {
     pub fn cards(&mut self, u: &mut Ui) {
         let people = self.mode == People;
@@ -378,55 +503,185 @@ impl App {
             ..Default::default()
         };
     }
-    fn choose_people(&mut self, u: &mut Ui, multiple: bool) {
-        u.label(if multiple {
-            "可同时勾选多个人物，原文件不变"
-        } else {
-            "选择要转入的人物，仅调整分组"
+    fn choose_people(&mut self, u: &mut Ui, kind: &str) -> bool {
+        let multiple = kind == "添加到人物";
+        let screen = u.ctx().screen_rect();
+        let people = arr(&self.groups["groups"]);
+        let compact = (1..=3).contains(&people.len());
+        let max_width = if compact { 396. } else { 552. };
+        let width = (screen.width() - 80.).clamp(280., max_width);
+        let muted = crate::ui::muted(u);
+        let color = accent(u);
+        let mut close = false;
+        let mut submit = false;
+        u.set_width(width);
+        u.spacing_mut().item_spacing.y = 12.;
+        u.horizontal(|u| {
+            u.vertical(|u| {
+                u.spacing_mut().item_spacing.y = 3.;
+                title(u, kind);
+                let hint = if multiple {
+                    "可多选人物，原文件不变"
+                } else {
+                    "单选人物，仅调整分组"
+                };
+                u.colored_label(
+                    muted,
+                    RichText::new(format!("{} 张照片  ·  {hint}", self.dialog.ids.len())).size(14.),
+                );
+            });
+            u.with_layout(Layout::right_to_left(Align::Min), |u| {
+                close = u
+                    .add_sized(
+                        [32., 32.],
+                        Button::new(RichText::new("×").size(24.)).frame(false),
+                    )
+                    .on_hover_text("关闭 (Esc)")
+                    .clicked();
+            });
         });
-        u.add(TextEdit::singleline(&mut self.dialog.filter).hint_text("搜索人物名字"));
-        let q = self.dialog.filter.to_lowercase();
-        let groups: Vec<_> = arr(&self.groups["groups"])
-            .iter()
-            .filter(|g| g["id"] != self.person && label(g).to_lowercase().contains(&q))
-            .collect();
-        ScrollArea::vertical()
-            .min_scrolled_height(198.)
-            .max_height(198.)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show_rows(u, 53., groups.len(), |u, range| {
-                for i in range {
-                    let g = groups[i];
-                    let id = st(&g["id"]);
-                    u.horizontal(|u| {
-                        let (r, res) = u.allocate_exact_size(Vec2::splat(52.), Sense::click());
-                        thumb(u, &mut self.images, &st(&g["cover"]), r, Some(&g["box"]));
-                        let selected = self.dialog.targets.contains(&id);
-                        if u.selectable_label(
-                            selected,
-                            format!(
-                                "{}   {}    {} 项",
-                                if selected { "\u{e73e}" } else { "" },
-                                label(g),
-                                arr(&g["ids"]).len()
-                            ),
-                        )
-                        .clicked()
-                            || res.clicked()
-                        {
-                            if !multiple {
-                                self.dialog.targets.clear()
-                            }
-                            if !selected {
-                                self.dialog.targets.insert(id);
-                            }
+        u.add_enabled_ui(self.busy.is_empty(), |u| {
+            let search = u.add(
+                TextEdit::singleline(&mut self.dialog.filter)
+                    .hint_text(RichText::new("搜索人物名字").color(muted))
+                    .desired_width(f32::INFINITY)
+                    .margin(Margin {
+                        left: 38,
+                        right: 38,
+                        top: 10,
+                        bottom: 10,
+                    }),
+            );
+            // TextEdit returns the text rectangle, excluding its margins.
+            let icon = search.rect.left_center() - vec2(20., 1.);
+            u.painter()
+                .circle_stroke(icon, 6., Stroke::new(1.6_f32, muted));
+            u.painter().line_segment(
+                [icon + vec2(4., 4.), icon + vec2(9., 9.)],
+                Stroke::new(1.6_f32, muted),
+            );
+            let mut reset = search.changed();
+            if !self.dialog.filter.is_empty() {
+                let clear = Rect::from_center_size(
+                    search.rect.right_center() + vec2(18., 0.),
+                    Vec2::splat(30.),
+                );
+                let mut overlay = u.new_child(UiBuilder::new().max_rect(clear));
+                if overlay
+                    .add_sized(
+                        clear.size(),
+                        Button::new(RichText::new("×").size(19.)).frame(false),
+                    )
+                    .on_hover_text("清空搜索")
+                    .clicked()
+                {
+                    self.dialog.filter.clear();
+                    search.request_focus();
+                    reset = true;
+                }
+            }
+            let q = self.dialog.filter.trim().to_lowercase();
+            let groups: Vec<_> = people
+                .iter()
+                .filter(|g| {
+                    g["id"] != self.person && (q.is_empty() || label(g).to_lowercase().contains(&q))
+                })
+                .collect();
+            let (cols, rows) = people_grid(width, screen.height(), people.len());
+            let height = rows as f32 * (PERSON_HEIGHT + PERSON_GAP) - PERSON_GAP;
+            if groups.is_empty() {
+                let msg = if self.groups.is_null() {
+                    "正在读取人物…"
+                } else if q.is_empty() {
+                    "暂无可选人物"
+                } else {
+                    "没有找到匹配的人物"
+                };
+                let (r, _) = u.allocate_exact_size(vec2(width, height), Sense::hover());
+                u.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    msg,
+                    FontId::proportional(15.),
+                    muted,
+                );
+            } else {
+                u.scope(|u| {
+                    u.spacing_mut().item_spacing = Vec2::splat(PERSON_GAP);
+                    u.spacing_mut().scroll.dormant_handle_opacity = 0.38;
+                    u.spacing_mut().scroll.floating_width = 3.;
+                    let mut scroll = ScrollArea::vertical()
+                        .id_salt("people-choices")
+                        // A move and press can arrive together. Only scroll from motion after press.
+                        .drag_to_scroll(!u.input(|i| i.pointer.any_pressed()))
+                        .min_scrolled_height(height)
+                        .max_height(height)
+                        .auto_shrink([false, false]);
+                    if reset {
+                        scroll = scroll.vertical_scroll_offset(0.);
+                    }
+                    scroll.show_rows(u, PERSON_HEIGHT, groups.len().div_ceil(cols), |u, range| {
+                        let gutter = if groups.len() > rows * cols { 10. } else { 0. };
+                        let cell = (u.available_width() - gutter - PERSON_GAP * (cols - 1) as f32)
+                            / cols as f32;
+                        for row in range {
+                            u.horizontal(|u| {
+                                if groups.len() < cols {
+                                    u.add_space(
+                                        (cols - groups.len()) as f32 * (cell + PERSON_GAP) / 2.,
+                                    );
+                                }
+                                for g in groups.iter().skip(row * cols).take(cols) {
+                                    let id = st(&g["id"]);
+                                    let selected = self.dialog.targets.contains(&id);
+                                    if person_choice(
+                                        u,
+                                        &mut self.images,
+                                        g,
+                                        vec2(cell, PERSON_HEIGHT),
+                                        multiple,
+                                        selected,
+                                    ) {
+                                        self.dialog.toggle_person(id, multiple);
+                                    }
+                                }
+                            });
                         }
                     });
+                });
+            }
+            u.separator();
+            u.spacing_mut().interact_size.y = 38.;
+            u.horizontal(|u| {
+                let n = self.dialog.targets.len();
+                u.colored_label(if n == 0 { muted } else { color }, format!("已选 {n} 人"));
+                if n > 0
+                    && multiple
+                    && u.add(Button::new(RichText::new("清空").size(14.).color(muted)).frame(false))
+                        .on_hover_text("清空已选人物")
+                        .clicked()
+                {
+                    self.dialog.targets.clear();
                 }
+                u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                    let text = if multiple {
+                        "确认添加"
+                    } else {
+                        "确认归组"
+                    };
+                    let button = Button::new(RichText::new(text).color(u.visuals().window_fill))
+                        .fill(color)
+                        .min_size(vec2(108., 38.));
+                    submit = u
+                        .add_enabled(!self.dialog.targets.is_empty(), button)
+                        .clicked();
+                    close |= u
+                        .add_sized([76., 38.], Button::new("取消").frame(false))
+                        .clicked();
+                });
             });
-        if u.add_enabled_ui(!self.dialog.targets.is_empty(), |u| action(u, "确认归组"))
-            .inner
-        {
+        });
+        if submit {
             let mut body = json!({"revision":self.groups["revision"],"ids":self.dialog.ids});
             if multiple {
                 body["addTo"] = json!(self.dialog.targets)
@@ -436,6 +691,7 @@ impl App {
             }
             self.post("person-correct", body)
         }
+        close
     }
     fn hub(&mut self, u: &mut Ui) {
         let h = &self.phone;
@@ -658,6 +914,10 @@ impl App {
         let k = self.dialog.kind.clone();
         let mut close = false;
         let result=Modal::new(Id::new(("panel",&k))).frame(Frame::window(&c.style()).inner_margin(22)).show(c,|u|{
+ if matches!(k.as_str(),"添加到人物"|"归到其他人物") {
+     close=self.choose_people(u,&k);
+     return;
+ }
  u.set_width(480.);u.spacing_mut().item_spacing.y=13.;
  u.horizontal(|u|{title(u,&k);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}});});
  u.separator();
@@ -728,7 +988,6 @@ impl App {
  u.add_sized([456.,38.],TextEdit::singleline(&mut self.dialog.text).hint_text("或输入新目录，例如 杭州/旅行"));
  if u.add_enabled_ui(!self.dialog.text.trim().is_empty(),|u|action(u,"确认移动")).inner{self.post("move",json!({"ids":self.dialog.ids,"album":self.dialog.text.trim()}))}
  },
- "添加到人物"|"归到其他人物"=>self.choose_people(u,k=="添加到人物"),
  "移出人物"=>{u.label(format!("仅从该人物移出 {count} 项，不移动或删除文件。"));if action(u,"确认移出"){self.post("person-correct",json!({"revision":self.groups["revision"],"source":self.person,"target":null,"ids":self.dialog.ids}))}},
  "修改名字"|"新建人物"=>{
  if u.add(TextEdit::singleline(&mut self.dialog.text).char_limit(40).hint_text("输入人物名字")).changed(){self.dialog.confirm=false}
@@ -751,5 +1010,40 @@ impl App {
         if self.busy.is_empty() && (close || result.should_close()) {
             self.dialog = Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod people_picker_tests {
+    use super::*;
+
+    #[test]
+    fn viewport_fits_whole_rows() {
+        assert_eq!(people_grid(552., 908. / 1.25, 38), (5, 3));
+        assert_eq!(people_grid(552., 550., 38), (5, 2));
+        assert_eq!(people_grid(396., 550., 2), (3, 1));
+        assert_eq!(people_grid(320., 550., 0), (3, 1));
+        assert_eq!(people_grid(552., 1000., 5000), (5, 4));
+    }
+
+    #[test]
+    fn adding_keeps_other_people_when_filtering() {
+        let mut d = Dialog::default();
+        d.toggle_person("a".into(), true);
+        d.filter = "另一人".into();
+        d.toggle_person("b".into(), true);
+        assert_eq!(d.targets.len(), 2);
+        d.toggle_person("a".into(), true);
+        assert_eq!(d.targets, HashSet::from(["b".to_owned()]));
+    }
+
+    #[test]
+    fn transfer_has_at_most_one_target_and_can_be_cleared() {
+        let mut d = Dialog::default();
+        d.toggle_person("a".into(), false);
+        d.toggle_person("b".into(), false);
+        assert_eq!(d.targets, HashSet::from(["b".to_owned()]));
+        d.toggle_person("b".into(), false);
+        assert!(d.targets.is_empty());
     }
 }
