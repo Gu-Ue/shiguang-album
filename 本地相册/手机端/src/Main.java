@@ -1,0 +1,1235 @@
+package org.shiguang.album;
+import android.app.*;
+import org.json.*;
+import android.content.*;
+import android.content.res.Configuration;
+import android.os.*;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.media.*;
+import android.text.*;
+import android.util.*;
+import android.view.*;
+import android.widget.*;
+import android.net.Uri;
+import java.util.*;
+import java.io.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.net.*;
+
+public class Main extends Activity {
+ final int white=Color.WHITE;
+ int bg,fg,green,muted,pale,surface,line,accentInk,placeholder,warningColor;
+ boolean night;
+ void palette(){
+  night=(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+  bg=night?0xff101513:0xfff8f8f3;
+  fg=night?0xffecf3ef:0xff183e36;
+  green=night?0xff88dcbb:0xff246653;
+  accentInk=night?0xff092e24:white;
+  muted=night?0xffadbdb5:0xff556e62;
+  pale=night?0xff203e34:0xffe2ede4;
+  surface=night?0xff1b2320:white;
+  line=night?0xff3c5047:0xffd6dfd8;
+  placeholder=night?0xff25322c:0xffe5ebe3;
+  warningColor=night?0xffffa398:0xffa33329;
+ }
+ Dialog sectionDialog;
+ int sectionKind;
+ Dialog sectionDialog(int kind){
+  Dialog panel=new Dialog(this,getApplicationInfo().theme);
+  sectionDialog=panel;sectionKind=kind;
+  panel.setOnDismissListener(ignored->{if(sectionDialog==panel){sectionDialog=null;sectionKind=0;}});
+  return panel;
+ }
+ static class BrowseState{
+  int tab,row,top,section,step=-1;
+  String folder,query,title,open;
+  boolean find,selecting;
+  Map<String,Integer> result;
+  Set<String> selected=new HashSet<>();
+ }
+ public Object onRetainNonConfigurationInstance(){
+  if(grid==null)return null;
+  BrowseState v=new BrowseState();
+  v.tab=tab;v.folder=album;v.query=search.getText().toString();v.title=resultTitle;
+  v.result=new HashMap<>(results);v.find=find.getVisibility()==View.VISIBLE;
+  v.row=grid.getFirstVisiblePosition();v.top=grid.getChildCount()>0?grid.getChildAt(0).getTop():0;
+  if(guide!=null)v.step=guide.step;
+  if(sectionDialog!=null&&sectionDialog.isShowing())v.section=sectionKind;
+  if(sequence!=null&&viewer!=null&&viewer.isShowing())v.open=sequence.get(at).tag;
+  v.selecting=selection.active;
+  if(v.selecting)for(Vault.Item item:shown)if(selection.has(item.tag))v.selected.add(item.tag);
+  return v;
+ }
+ void resumeBrowse(BrowseState v){
+  if(v==null){filter();return;}
+  album=v.folder;tab=v.tab;resultTitle=v.title;results.putAll(v.result);
+  search.setText(v.query);filter();
+  if(v.find){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
+  if(v.selecting&&!shown.isEmpty()){
+   startSelection(-1);for(String key:v.selected)selection.toggle(key);refreshSelection();
+  }
+  grid.setSelectionFromTop(v.row,v.top);
+  if(v.open!=null)for(int i=0;i<shown.size();i++)if(v.open.equals(shown.get(i).tag)){show(i);break;}
+  if(v.section==1)manage();
+  if(v.section==2)choosePerson();
+  if(v.section==3)connectDialog();
+  if(v.step>=0)root.post(()->{tour();guide.page(v.step);});
+ }
+ final ExecutorService jobs=Executors.newSingleThreadExecutor(),images=Executors.newFixedThreadPool(3),media=Executors.newFixedThreadPool(2);
+ final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(26000){protected int sizeOf(String key,Bitmap value){return Math.max(1,value.getByteCount()/1024);}};
+ Vault vault;
+ LinearLayout root,columns,filters;
+ ListView grid;
+ volatile JSONObject areas=new JSONObject();
+ void loadAreas(boolean live)throws Exception{
+  File f=new File(getFilesDir(),"place-names.json");
+  byte[] data=live?vault.get("places",3000000):Vault.read(new FileInputStream(f),3000000);
+  JSONObject names=new JSONObject(new String(data,"UTF-8"));
+  if(live)Vault.save(f,data);
+  boolean changed=!areas.toString().equals(names.toString());
+  areas=names;
+  if(live&&changed)ui(()->{
+   adapter.rebuild();
+   for(int j=0;j<grid.getChildCount();j++){
+    int row=grid.getFirstVisiblePosition()+j;
+    if(row<adapter.getCount()&&adapter.getItemViewType(row)==0&&grid.getChildAt(j) instanceof LinearLayout){
+     LinearLayout line=(LinearLayout)grid.getChildAt(j);
+     if(line.getChildAt(1) instanceof TextView){
+      String label=adapter.rows.get(row).area;
+      ((TextView)line.getChildAt(1)).setText(label.isEmpty()?"":"  ·  "+label);
+     }
+    }
+   }
+  });
+ }
+ MonthRail months;
+ volatile JSONObject docs=new JSONObject();
+ void updateDocs(boolean live)throws Exception{
+  File f=new File(getFilesDir(),"docs.json");
+  byte[] data=live?vault.get("documents",2000000):Vault.read(new FileInputStream(f),2000000);
+  JSONObject j=new JSONObject(new String(data,"UTF-8"));
+  if(live)vault.save(f,data);docs=j;
+ }
+ boolean suspect(Vault.Item x){return docs.optInt(x.tag,0)==1&&!vault.pref.getBoolean("ordinary."+x.tag,false);}
+ boolean kept(Vault.Item x){return vault.pref.getBoolean("keep."+x.tag,false)||suspect(x);}
+ final KeepSelection selection=new KeepSelection();
+ TextView heading,findButton,chooseButton,extra,allButton,addKeep,removeKeep;
+ LinearLayout head,find,strip,selectionTop,selectionBottom;
+ TextView selectionCount;
+ void go(int target){
+  stopSelection();tab=target;
+  if(target==5||target==6)resultTitle=target==5?"疑似证件":"手机保留";
+  search.setText("");hideSearch();filter();note("");
+ }
+ void hideSearch(){
+  find.setVisibility(View.GONE);findButton.setText("搜索");search.clearFocus();
+  getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(),0);
+ }
+ void searchPanel(){
+  if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();return;}
+  find.setVisibility(View.VISIBLE);findButton.setText("收起");search.requestFocus();
+  search.post(()->getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(search,0));
+ }
+ void nav(){
+  filters.removeAllViews();String[] labels={"照片","相册","人物","保留","管理"};
+  for(int i=0;i<5;i++){
+   final int slot=i;
+   boolean active=(tab==1?1:tab==3?2:tab>=5?3:0)==i;
+   LinearLayout dest=row(true);dest.setGravity(Gravity.CENTER);
+   add(dest,new NavIcon(this,i,active),dp(23),dp(23),0,1);
+   TextView label=text(labels[i],14,active?green:muted,active);label.setGravity(Gravity.CENTER);label.setSingleLine(true);dest.addView(label);dest.setContentDescription(labels[i]);
+   dest.setOnClickListener(z->{switch(slot){
+    case 0:go(0);break;
+    case 1:chooseAlbum();break;
+    case 2:choosePerson();break;
+    case 3:go(6);break;
+    default:manage();
+   }});
+   add(filters,dest,0,dp(60),1,0);
+  }
+  heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":"时光相册");
+  extra.setVisibility(tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
+  extra.setText(tab==6?"疑似证件":tab==5?"全部保留":tab==2?"全部":"视频");
+  extra.setOnClickListener(v->go(tab==6?5:tab==5?6:tab==2?0:2));
+ }
+ void toolRow(LinearLayout box,Dialog d,String title,Runnable fn){
+  LinearLayout r=row(false);pad(r,17,16);
+  add(r,text(title,17,fg,false),0,-2,1,0);r.addView(text("›",20,green,true));
+  r.setOnClickListener(v->{d.dismiss();fn.run();});box.addView(r);
+ }
+ LinearLayout section(LinearLayout container,String label){
+  TextView title=text(label,15,muted,true);title.setPadding(dp(6),dp(24),0,dp(10));container.addView(title);
+  LinearLayout card=row(true);card.setBackground(fill(surface,18));container.addView(card);return card;
+ }
+ void manage(){
+  Dialog d=sectionDialog(1);
+  ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(bg);
+  LinearLayout body=row(true);pad(body,19,18);scroll.addView(body);
+  LinearLayout top=row(false);top.addView(button("‹ 返回",false,d::dismiss));body.addView(top);
+  TextView title=text("相册管理",28,fg,true);title.setPadding(dp(4),dp(20),0,dp(6));body.addView(title);
+  TextView stat=text(vault.list.size()+" 项预览  ·  "+(online?"电脑已连接":"离线浏览"),16,green,false);pad(stat,4,0);body.addView(stat);
+  TextView linkCard=button(online?"电脑已连接    ·    更新预览  ›":"连接电脑  ›",true,()->{d.dismiss();connectDialog();});
+  LinearLayout.LayoutParams linkParams=new LinearLayout.LayoutParams(-1,dp(54));linkParams.topMargin=dp(19);
+  body.addView(linkCard,linkParams);
+  LinearLayout safe=section(body,"手机空间");
+  toolRow(safe,d,"手机保留",()->go(6));toolRow(safe,d,"疑似证件",()->go(5));toolRow(safe,d,"释放空间",this::spaceDialog);
+  LinearLayout link=section(body,"离线浏览");
+  toolRow(link,d,"导入离线包",this::pick);
+  LinearLayout help=section(body,"使用帮助");
+  toolRow(help,d,"使用教程",()->{hideSearch();root.post(this::tour);});
+  d.setContentView(scroll);d.show();
+ }
+ void startSelection(int first){
+  if(busy||shown.isEmpty()){toast(busy?"正在同步，请稍候":"当前没有可选择的照片");return;}
+  selection.begin();if(first>=0&&first<shown.size())selection.toggle(shown.get(first).tag);
+  hideSearch();head.setVisibility(View.GONE);strip.setVisibility(View.GONE);filters.setVisibility(View.GONE);
+  selectionTop.setVisibility(View.VISIBLE);selectionBottom.setVisibility(View.VISIBLE);refreshSelection();
+ }
+ void stopSelection(){
+  if(!selection.active)return;selection.end();
+  selectionTop.setVisibility(View.GONE);selectionBottom.setVisibility(View.GONE);
+  head.setVisibility(View.VISIBLE);strip.setVisibility(View.VISIBLE);filters.setVisibility(View.VISIBLE);
+  if(!q.isEmpty()){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
+  adapter.updateVisible();
+ }
+ void toggleItem(int i){
+  if(i<0||i>=shown.size())return;
+  if(selection.active){selection.toggle(shown.get(i).tag);refreshSelection();}
+  else show(i);
+ }
+ void refreshSelection(){
+  int marked=0;
+  for(Vault.Item x:shown)if(selection.has(x.tag)&&kept(x))marked++;
+  int n=selection.count();
+  selectionCount.setText("已选 "+n+" 项");allButton.setText(n==shown.size()?"清空":"全选");
+  addKeep.setEnabled(n>marked);removeKeep.setEnabled(marked>0);
+  addKeep.setAlpha(n>marked?1f:.38f);removeKeep.setAlpha(marked>0?1f:.38f);
+  adapter.updateVisible();
+ }
+ void changeKeep(boolean add){
+  if(!selection.active)return;
+  Set<String> existing=new HashSet<>();int docsCount=0;
+  for(Vault.Item x:shown)if(selection.has(x.tag)){
+   if(kept(x))existing.add(x.tag);
+   if(suspect(x))docsCount++;
+  }
+  List<String> tags=selection.changes(existing,add);
+  if(tags.isEmpty())return;
+  String note=add?"今后释放空间时，会跳过这些手机原件。":"仅移除保留标记，不会删除文件。下次清理时这些项目可能出现在可选列表。";
+  if(!add&&docsCount>0)note="包含 "+docsCount+" 项疑似证件，取消后将不再自动保护这些项目。\n\n"+note;
+  new AlertDialog.Builder(this).setTitle((add?"添加到手机保留":"取消手机保留")+" · "+tags.size()+" 项")
+   .setMessage(note).setNegativeButton("返回",null).setPositiveButton(add?"确认添加":"确认取消保留",(d,i)->{
+    if(!selection.active)return;
+    SharedPreferences.Editor edit=vault.pref.edit();
+    for(String tag:tags){
+     if(add)edit.putBoolean("keep."+tag,true);else edit.remove("keep."+tag);
+     if(!add&&docs.optInt(tag,0)==1)edit.putBoolean("ordinary."+tag,true);else edit.remove("ordinary."+tag);
+    }
+    edit.apply();
+    int first=adapter.photoAt(grid.getFirstVisiblePosition());stopSelection();
+    if(tab>=5){filter();if(!shown.isEmpty())grid.setSelectionFromTop(adapter.rowAt(first),0);}
+    toast((add?"已保留 ":"已取消保留 ")+tags.size()+" 项");
+   }).show();
+ }
+ TextView group,progress,empty;
+ EditText search;
+ List<Vault.Item> shown=new ArrayList<>();
+ String album="",q="";
+ int tab=0;
+ boolean busy=false,online=false;
+ Handler handler=new Handler(Looper.getMainLooper());
+ GridAdapter adapter=new GridAdapter();
+ int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+ LinearLayout row(boolean vertical){LinearLayout l=new LinearLayout(this);l.setOrientation(vertical?1:0);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+ void pad(View v,int x,int y){v.setPadding(dp(x),dp(y),dp(x),dp(y));}
+ TextView text(String s,int size,int color,boolean bold){
+  TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setIncludeFontPadding(false);
+  if(bold)t.setTypeface(Typeface.DEFAULT_BOLD);return t;
+ }
+ GradientDrawable fill(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
+ TextView button(String s,boolean dark,Runnable act){
+  TextView v=text(s,15,dark?accentInk:green,true);v.setBackground(fill(dark?green:pale,13));pad(v,13,11);
+  v.setGravity(Gravity.CENTER);v.setOnClickListener(e->act.run());return v;
+ }
+ void add(LinearLayout l,View v,int w,int h,float weight,int margin){
+  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(w,h,weight);p.setMargins(dp(margin),dp(margin),dp(margin),dp(margin));l.addView(v,p);
+ }
+ void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+ String reason(Throwable e){
+  if(e instanceof javax.net.ssl.SSLException)return "未通过电脑证书验证，请检查是否为配套电脑和手机时间";
+  if(e instanceof SocketTimeoutException||e instanceof ConnectException||e instanceof NoRouteToHostException||e instanceof SocketException)return "请确认电脑已开启只读连接。校园网若隔离设备，可改用个人热点。电脑换了地址时，请展开网络设置。";
+  return e.getMessage()!=null?e.getMessage():"读取失败，请重试";
+ }
+ void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
+ public void onCreate(Bundle b){
+  super.onCreate(b);palette();
+  BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
+  try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
+  root=row(true);root.setBackgroundColor(bg);setContentView(root);
+  head=row(false);pad(head,16,12);
+  heading=text("时光相册",24,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
+  findButton=button("搜索",false,this::searchPanel);findButton.setBackgroundColor(Color.TRANSPARENT);pad(findButton,12,10);add(head,findButton,-2,-2,0,2);
+  chooseButton=button("选择",false,()->startSelection(-1));head.addView(chooseButton);root.addView(head);
+  selectionTop=row(false);pad(selectionTop,12,11);selectionTop.setVisibility(View.GONE);
+  selectionTop.addView(button("取消",false,this::stopSelection));
+  selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);add(selectionTop,selectionCount,0,-2,1,1);
+  allButton=button("全选",false,()->{List<String> tags=new ArrayList<>();for(Vault.Item x:shown)tags.add(x.tag);selection.all(tags);refreshSelection();});
+  selectionTop.addView(allButton);root.addView(selectionTop);
+  find=row(false);pad(find,12,0);find.setVisibility(View.GONE);
+  search=new EditText(this);search.setHint("名字、日期、文件夹");search.setTextSize(16);search.setTextColor(fg);search.setHintTextColor(muted);
+  search.setSingleLine(true);search.setBackground(fill(night?placeholder:0xffeaf0eb,14));pad(search,13,10);
+  search.addTextChangedListener(new TextWatcher(){public void onTextChanged(CharSequence s,int a,int b,int c){q=s.toString().toLowerCase(Locale.ROOT).trim();filter();}public void beforeTextChanged(CharSequence s,int a,int b,int c){} public void afterTextChanged(Editable e){}});
+  add(find,search,0,dp(46),1,2);add(find,button("搜画面",true,this::sceneDialog),-2,dp(46),0,2);root.addView(find);
+  cols=vault.pref.getInt("columns",3);
+  filters=row(false);filters.setBackgroundColor(surface);pad(filters,5,4);
+  group=text("",16,fg,false);pad(group,3,7);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+  group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4)sceneDialog();else if(tab==1)chooseAlbum();});
+  strip=row(false);pad(strip,13,3);add(strip,group,0,-2,1,0);
+  extra=button("视频",false,()->{});extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,8);strip.addView(extra);
+  colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,8);colButton.setBackgroundColor(Color.TRANSPARENT);strip.addView(colButton);
+  root.addView(strip);
+  progress=text("",13,green,true);pad(progress,15,6);progress.setVisibility(View.GONE);root.addView(progress);
+  FrameLayout stack=new FrameLayout(this);add(root,stack,-1,0,1,0);
+  grid=new PinchGrid();grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
+  grid.setVerticalScrollBarEnabled(false);pad(grid,4,2);grid.setAdapter(adapter);stack.addView(grid);
+  empty=text("先打开离线包\n\n点「管理 → 导入离线包」，在下载目录选择\nShiguang-5319.sgalbum\n\n也可连接电脑同步预览。\n不会自动删除手机原件。",16,muted,false);
+  empty.setGravity(Gravity.CENTER);empty.setLineSpacing(dp(3),1);stack.addView(empty);grid.setEmptyView(empty);months=new MonthRail(this,stack);
+  grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));}});
+  root.addView(filters);
+  selectionBottom=row(false);selectionBottom.setBackgroundColor(surface);pad(selectionBottom,10,9);
+  removeKeep=button("取消保留",false,()->changeKeep(false));add(selectionBottom,removeKeep,0,dp(50),1,4);
+  addKeep=button("添加保留",true,()->changeKeep(true));add(selectionBottom,addKeep,0,dp(50),1,4);
+  selectionBottom.setVisibility(View.GONE);root.addView(selectionBottom);
+  filter();
+  jobs.execute(()->{
+   try{vault.load();}catch(Exception e){ui(()->toast(reason(e)));}
+   try{loadAreas(false);}catch(Exception ignored){}
+   try{updateDocs(false);}catch(Exception ignored){}
+   try{loadPeople(vault.savedPeople());}catch(Exception ignored){}
+   ui(()->{resumeBrowse(savedBrowse);if(!busy&&!vault.token().isEmpty())checkOnline();});
+  });
+  usbSync(getIntent());
+ }
+ @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);usbSync(intent);}
+ void usbSync(Intent intent){
+  if(intent==null||!"org.shiguang.album.SYNC".equals(intent.getAction()))return;
+  String id=intent.getStringExtra("job");intent.removeExtra("job");
+  if(id==null||!id.matches("[a-f0-9]{32}")||vault==null)return;
+  if(busy||selection.active||viewer!=null&&viewer.isShowing()||spacePopup!=null&&spacePopup.isShowing()){
+   toast("请先退出多选、预览或空间检查，再重试同步");return;
+  }
+  busy=true;note("正在核对离线预览…");
+  jobs.execute(()->{
+   vault.usb.set(true);
+   try{
+    vault.get("sync/"+id+"/start",1024);
+    int added=vault.sync((a,b)->ui(()->note("正在补齐预览  "+a+" / "+b)));
+    loadAreas(true);updateDocs(true);loadPeople(vault.people());
+    vault.get("sync/"+id+"/done/"+vault.list.size()+"/"+added,1024);
+    ui(()->{cache.evictAll();filter();note("");toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
+   }catch(Exception e){
+    try{vault.get("sync/"+id+"/failed",1024);}catch(Exception ignored){}
+    ui(()->{filter();note("同步未完成，请重新运行电脑导入。"+reason(e));});
+   }finally{
+    vault.usb.remove();
+    ui(()->{busy=false;online=false;if(foreground)scheduleReconnect();else vault.tunnel.stop();});
+   }
+  });
+ }
+ int cols;
+ TextView colButton;
+ class PinchGrid extends ListView{
+  float startSpan;
+  boolean pinching;
+  PinchGrid(){super(Main.this);}
+  public boolean dispatchTouchEvent(MotionEvent event){
+   int action=event.getActionMasked();
+   if(action==MotionEvent.ACTION_DOWN)pinching=false;
+   if(event.getPointerCount()>=2){
+    float span=(float)Math.hypot(event.getX(0)-event.getX(1),event.getY(0)-event.getY(1));
+    if(!pinching){
+     MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
+     super.dispatchTouchEvent(cancel);cancel.recycle();
+     pinching=true;startSpan=span;
+    }else if(action==MotionEvent.ACTION_MOVE&&Math.abs(span-startSpan)>dp(34)){
+     int pos=pointToPosition((int)((event.getX(0)+event.getX(1))/2),(int)((event.getY(0)+event.getY(1))/2));
+     changeColumns(cols+(span<startSpan?1:-1),pos);startSpan=span;
+    }
+    return true;
+   }
+   if(pinching)return true;
+   return super.dispatchTouchEvent(event);
+  }
+ }
+ int cellSize(int n){return Math.max(1,(grid.getWidth()-grid.getPaddingLeft()-grid.getPaddingRight()-(n-1)*dp(3))/n);}
+ void changeColumns(int count,int anchor){
+  if(count<1||count>6||count==cols)return;
+  int first=grid.getFirstVisiblePosition();
+  int pos=adapter.photoAt(anchor>=first?anchor:first);
+
+
+  cols=count;vault.pref.edit().putInt("columns",cols).apply();
+  colButton.setText(cols+" 列");
+  adapter.rebuild();adapter.notifyDataSetChanged();
+
+  if(!shown.isEmpty())grid.setSelectionFromTop(adapter.rowAt(pos),0);
+ }
+ void columnPicker(){
+  new AlertDialog.Builder(this).setTitle("每行照片数 · 也可双指缩放").setSingleChoiceItems(new String[]{"1 张","2 张","3 张","4 张","5 张","6 张"},cols-1,(d,i)->{
+   changeColumns(i+1,grid.getFirstVisiblePosition());d.dismiss();
+  }).setNegativeButton("取消",null).show();
+ }
+ final Map<String,String> named=new HashMap<>();
+ volatile List<Person> people=new ArrayList<>();
+ Map<String,Integer> results=new HashMap<>();
+ String resultTitle="";
+ static class Person{
+  String name,cover;List<String> ids=new ArrayList<>();double x,y,w,h;
+  Person(JSONObject o)throws Exception{
+   name=o.getString("name");cover=o.getString("cover");
+   JSONArray a=o.getJSONArray("ids");for(int j=0;j<a.length();j++)ids.add(a.getString(j));
+   JSONArray b=o.getJSONArray("box");x=b.getDouble(0);y=b.getDouble(1);w=b.getDouble(2);h=b.getDouble(3);
+  }
+ }
+ void loadPeople(byte[] data)throws Exception{
+  List<Person> all=new ArrayList<>();Map<String,String> names=new HashMap<>();
+  JSONArray a=new JSONArray(new String(data,"UTF-8"));
+  for(int i=0;i<a.length();i++){
+   Person p=new Person(a.getJSONObject(i));all.add(p);
+   if(!p.name.isEmpty())for(String id:p.ids)names.put(id,names.getOrDefault(id,"")+" "+p.name);
+  }
+  ui(()->{people=all;named.clear();named.putAll(names);});
+ }
+ void choosePerson(){
+  if(people.isEmpty()){toast("请先连接电脑同步人物分组");return;}
+  Map<String,Vault.Item> files=new HashMap<>();
+  for(Vault.Item x:vault.list)files.put(x.id,x);
+  List<Person> matches=new ArrayList<>(people);
+  Dialog dlg=sectionDialog(2);
+  LinearLayout body=row(true);pad(body,12,12);
+  LinearLayout top=row(false);top.addView(button("‹ 返回",false,dlg::dismiss));add(top,text("人物相册",21,fg,true),0,-2,1,10);body.addView(top);
+  EditText query=new EditText(this);query.setHint("查找已命名的人物");query.setSingleLine();body.addView(query);
+  GridView faces=new GridView(this);faces.setNumColumns(3);faces.setHorizontalSpacing(dp(5));faces.setVerticalSpacing(dp(8));
+  BaseAdapter fa=new BaseAdapter(){
+   public int getCount(){return matches.size();}
+   public Object getItem(int pos){return matches.get(pos);}
+   public long getItemId(int pos){return pos;}
+   public View getView(int pos,View old,ViewGroup parent){
+    Person p=matches.get(pos);LinearLayout card=row(true);card.setGravity(Gravity.CENTER);pad(card,1,5);
+    ImageView pic=new ImageView(Main.this);pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    pic.setBackground(fill(pale,80));pic.setClipToOutline(true);add(card,pic,dp(82),dp(82),0,3);
+    TextView title=text(p.name.isEmpty()?"未命名":p.name,14,fg,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);card.addView(title);
+    card.addView(text(p.ids.size()+" 张",12,muted,false));
+    images.execute(()->{
+     Vault.Item file=files.get(p.cover);if(file==null)return;
+     Bitmap im=vault.thumb(file);if(im==null)return;
+     int w=im.getWidth(),h=im.getHeight();
+     int side=Math.max(1,Math.min(Math.min(w,h),(int)(Math.max(w*p.w,h*p.h)*1.65)));
+     int x=Math.max(0,Math.min(w-side,(int)(w*(p.x+p.w/2))-side/2)),y=Math.max(0,Math.min(h-side,(int)(h*(p.y+p.h/2))-side/2));
+     Bitmap b=Bitmap.createBitmap(im,x,y,side,side);ui(()->{if(dlg.isShowing())pic.setImageBitmap(b);});
+    });
+    return card;
+   }
+  };
+  faces.setAdapter(fa);
+  faces.setOnItemClickListener((p,v,i,id)->{
+   Person a=matches.get(i);dlg.dismiss();setResults(3,a.name.isEmpty()?"未命名人物":a.name,a.ids);
+  });
+  query.addTextChangedListener(new TextWatcher(){
+   public void onTextChanged(CharSequence s,int start,int before,int count){matches.clear();for(Person p:people)if(p.name.toLowerCase(Locale.ROOT).contains(s.toString().trim().toLowerCase(Locale.ROOT)))matches.add(p);fa.notifyDataSetChanged();}
+   public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void afterTextChanged(Editable e){}
+  });
+  add(body,faces,-1,0,1,0);dlg.setContentView(body);dlg.show();
+ }
+ void setResults(int type,String title,List<String> ids){
+  hideSearch();tab=type;resultTitle=title;results.clear();int rank=0;for(String id:ids)results.put(id,rank++);
+  search.setText("");filter();note("");
+ }
+ void sceneDialog(){
+  LinearLayout body=row(true);pad(body,18,8);
+  EditText input=new EditText(this);input.setSingleLine();input.setHint("例如 海边日落、多人合照");input.setTextSize(16);body.addView(input);
+  TextView label=text("由电脑匹配画面，显示最相似的 60 张。离线可查看已缓存的同词结果。",13,muted,false);pad(label,3,10);body.addView(label);
+  LinearLayout examples=row(false);
+  for(String word:new String[]{"猫","海边","合照"})add(examples,button(word,false,()->input.setText(word)),0,-2,1,3);
+  body.addView(examples);
+  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("画面搜索").setView(body).setNegativeButton("取消",null).setPositiveButton("搜索",null).create();
+  dlg.show();
+  Button submit=dlg.getButton(-1);
+  submit.setOnClickListener(v->{
+   String word=input.getText().toString().trim();
+   if(word.isEmpty()||word.length()>100){label.setText("请填写 1 至 100 个字符");return;}
+   submit.setEnabled(false);label.setText("正在查找，首次加载模型需要几秒…");
+   jobs.execute(()->{
+    try{
+     List<String> ids=vault.find(word);String src=ids.remove(0);
+     ui(()->{if(!dlg.isShowing())return;dlg.dismiss();setResults(4,word+" · "+src,ids);});
+    }catch(Exception e){ui(()->{label.setText(reason(e));submit.setEnabled(true);});}
+   });
+  });
+  input.setOnEditorActionListener((v,id,event)->{submit.performClick();return true;});
+ }
+
+
+ void chooseAlbum(){
+  Map<String,Integer> m=new TreeMap<>();
+  for(Vault.Item x:vault.list)m.put(x.album,m.getOrDefault(x.album,0)+1);
+  List<String> names=new ArrayList<>(m.keySet());String[] labels=new String[names.size()];
+  for(int i=0;i<names.size();i++)labels[i]=names.get(i).replace("手机/导入/","手机/")+"   ("+m.get(names.get(i))+")";
+  new AlertDialog.Builder(this).setTitle("选择相册").setItems(labels,(d,i)->{album=names.get(i);go(1);}).setNegativeButton("取消",null).show();
+ }
+ void filter(){
+  if(grid==null||selection.active)return;
+  List<Vault.Item> next=new ArrayList<>();
+  String[] terms=q.split("\\s+");
+  for(Vault.Item x:vault.list){
+   if((tab==3||tab==4)&&!results.containsKey(x.id)||tab==5&&!suspect(x)||tab==6&&!kept(x))continue;
+   if(tab==1&&!album.equals(x.album)||tab==2&&!x.video)continue;
+   if(!q.isEmpty()){
+    String index=(x.name+" "+x.date+" "+x.album.replace("手机/导入/","手机/")+" "+named.getOrDefault(x.id,"")+(x.video?" 视频":" 照片 图片")+(x.album.endsWith("/Camera")?" 相机":"")+(x.album.endsWith("/Screenshots")?" 截图":"")).toLowerCase(Locale.ROOT);
+    boolean hit=true;for(String term:terms)if(!index.contains(term)){hit=false;break;}if(!hit)continue;
+   }
+   next.add(x);
+  }
+  if(tab==4)Collections.sort(next,Comparator.comparingInt(x->results.get(x.id)));
+  shown=next;nav();
+  if(!vault.list.isEmpty())empty.setText(tab==6?"还没有保留项目。\n回到照片，点选择或长按缩略图。":"没有匹配的照片或视频");
+  group.setText(tab==3||tab==4?resultTitle+"   ·   "+next.size()+" 项":tab==1?album.substring(album.lastIndexOf('/')+1)+"  ·  "+next.size()+" 项":next.size()+" 项");
+  adapter.rebuild();months.reset();adapter.notifyDataSetChanged();grid.setSelectionFromTop(0,0);
+ }
+ class GridAdapter extends BaseAdapter {
+  final ArrayList<DayRow> rows=new ArrayList<>();
+  int[] positionByPhoto=new int[0];
+  class DayRow{
+   int start,end;boolean heading;String day,area;
+   DayRow(int a,int b,boolean head,String date,String place){start=a;end=b;heading=head;day=date;area=place;}
+  }
+  void rebuild(){
+   rows.clear();positionByPhoto=new int[shown.size()];
+   for(int i=0;i<shown.size();){
+    String day=shown.get(i).date.substring(0,10);
+    int end=i;LinkedHashSet<String> names=new LinkedHashSet<>();
+    while(end<shown.size()&&(tab==4||shown.get(end).date.startsWith(day))){
+     String place=areas.optString(shown.get(end).tag,"");if(!place.isEmpty())names.add(place);
+     end++;
+    }
+    int section=rows.size();
+    if(tab!=4)rows.add(new DayRow(i,end,true,day,names.isEmpty()?"":names.iterator().next()+(names.size()>1?" 等"+names.size()+"地":"")));
+    for(int a=i;a<end;a+=cols){
+     int b=Math.min(end,a+cols);
+     for(int k=a;k<b;k++)positionByPhoto[k]=k==i?section:rows.size();
+     rows.add(new DayRow(a,b,false,day,""));
+    }
+    i=end;
+   }
+  }
+  int photoAt(int row){return rows.isEmpty()?0:rows.get(Math.max(0,Math.min(rows.size()-1,row))).start;}
+  int rowAt(int photo){return positionByPhoto.length==0?0:positionByPhoto[Math.max(0,Math.min(photo,positionByPhoto.length-1))];}
+  public int getCount(){return rows.size();}
+  public Object getItem(int i){return rows.get(i);}
+  public long getItemId(int i){return i;}
+  public int getViewTypeCount(){return 2;}
+  public int getItemViewType(int i){return rows.get(i).heading?0:1;}
+  public boolean areAllItemsEnabled(){return false;}
+  public boolean isEnabled(int i){return false;}
+  public View getView(int index,View reuse,ViewGroup parent){
+   DayRow r=rows.get(index);
+   LinearLayout line=(LinearLayout)reuse;
+   if(r.heading){
+    if(line==null){
+     line=row(false);
+     TextView date=text("",17,fg,true);date.setSingleLine(true);line.addView(date);
+     TextView area=text("",15,green,false);area.setMaxLines(1);area.setEllipsize(TextUtils.TruncateAt.END);line.addView(area);
+     View divider=new View(Main.this);divider.setBackgroundColor(Main.this.line);add(line,divider,0,dp(1),1,5);
+    }
+    line.setPadding(dp(10),dp(index==0?5:17),dp(6),dp(9));
+    TextView date=(TextView)line.getChildAt(0),area=(TextView)line.getChildAt(1);
+    date.setText(dayLabel(r.day));date.setContentDescription(r.day);
+    int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
+    area.setMaxWidth(Math.max(dp(40),width-dp(50)-(int)date.getPaint().measureText(date.getText().toString())));
+    area.setText(r.area.isEmpty()?"":"  ·  "+r.area);
+    line.setLayoutParams(new AbsListView.LayoutParams(-1,-2));return line;
+   }
+   if(line==null)line=row(false);
+   int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
+   int size=Math.max(dp(20),(width-grid.getPaddingLeft()-grid.getPaddingRight()-(cols-1)*dp(2))/cols);
+   line.setLayoutParams(new AbsListView.LayoutParams(-1,size+dp(2)));
+   int count=r.end-r.start;
+   if(line.getChildCount()>count)line.removeViews(count,line.getChildCount()-count);
+   for(int k=0;k<count;k++){
+    int i=r.start+k;
+    FrameLayout c=bindCell(i,(FrameLayout)line.getChildAt(k));
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);lp.leftMargin=k==0?0:dp(2);
+    if(c.getParent()==null)line.addView(c,lp);else c.setLayoutParams(lp);
+    String key=shown.get(i).tag;
+    c.setOnClickListener(v->{if(i<shown.size()&&key.equals(shown.get(i).tag))toggleItem(i);});
+    c.setOnLongClickListener(v->{if(i<shown.size()&&key.equals(shown.get(i).tag)){if(!selection.active)startSelection(i);else toggleItem(i);}return true;});
+   }
+   return line;
+  }
+  void updateVisible(){
+   for(int j=0;j<grid.getChildCount();j++){
+    View v=grid.getChildAt(j);
+    if(!(v instanceof LinearLayout))continue;
+    LinearLayout line=(LinearLayout)v;
+    for(int k=0;k<line.getChildCount();k++){
+     View child=line.getChildAt(k);
+     if(!(child instanceof FrameLayout)||!(child.getTag() instanceof Vault.Item))continue;
+     updateMark((FrameLayout)child,(Vault.Item)child.getTag());
+    }
+   }
+  }
+  FrameLayout bindCell(int i,FrameLayout cell){
+   if(cell==null||cell.getChildCount()<4){
+    cell=new FrameLayout(Main.this);cell.setBackgroundColor(placeholder);
+    ImageView iv=new ImageView(Main.this);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);cell.addView(iv);
+    TextView play=text("▶ 视频",11,white,true);pad(play,6,4);play.setBackground(fill(0x990c1614,5));
+    FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.RIGHT);lp.setMargins(0,0,dp(5),dp(5));cell.addView(play,lp);
+    TextView keep=text("保留",12,white,true);pad(keep,6,3);keep.setBackground(fill(0xe51d5543,6));
+    FrameLayout.LayoutParams kp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);kp.setMargins(dp(4),dp(4),0,0);cell.addView(keep,kp);
+    TextView check=text("",16,white,true);check.setGravity(Gravity.CENTER);
+    FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.TOP|Gravity.RIGHT);cp.setMargins(0,dp(4),dp(4),0);cell.addView(check,cp);
+   }
+
+   Vault.Item x=shown.get(i);ImageView iv=(ImageView)cell.getChildAt(0);iv.setTag(x.tag);iv.setContentDescription(x.name);
+   TextView badge=(TextView)cell.getChildAt(1);badge.setVisibility(x.video?View.VISIBLE:View.GONE);
+   if(x.video){
+    int t=x.seconds;
+    String duration=t<=0?"视频":(t>=3600?t/3600+":":"")+String.format(Locale.ROOT,"%02d:%02d",t/60%60,t%60);
+    badge.setText((cols>4?"":"▶ ")+duration);
+   }
+   cell.setTag(x);updateMark(cell,x);
+   Bitmap thumb=cache.get(x.tag);iv.setImageBitmap(thumb);
+   if(thumb==null)images.execute(()->{if(!x.tag.equals(iv.getTag()))return;Bitmap im=vault.thumb(x);if(im!=null){cache.put(x.tag,im);ui(()->{if(x.tag.equals(iv.getTag()))iv.setImageBitmap(im);});}});
+   return cell;
+  }
+  void updateMark(FrameLayout cell,Vault.Item x){
+   ImageView iv=(ImageView)cell.getChildAt(0);
+   TextView mark=(TextView)cell.getChildAt(2);mark.setVisibility(kept(x)?View.VISIBLE:View.GONE);
+   mark.setText(cols>4?"留":suspect(x)?"疑似证件":"保留");
+   TextView check=(TextView)cell.getChildAt(3);
+   check.setVisibility(selection.active?View.VISIBLE:View.GONE);boolean chosen=selection.has(x.tag);
+   check.setTextColor(accentInk);check.setText(chosen?"✓":"");GradientDrawable circle=fill(chosen?green:0x60000000,24);circle.setStroke(dp(2),white);check.setBackground(circle);
+   check.setContentDescription(chosen?"已选":"未选");cell.setSelected(chosen);iv.setAlpha(chosen?.67f:1f);
+   if(selection.active&&cols>=4)mark.setVisibility(View.GONE);
+  }
+ }
+ void pick(){
+  if(busy){toast("正在同步，请稍候");return;}
+  Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+  i.putExtra("android.provider.extra.INITIAL_URI",Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload"));
+  startActivityForResult(i,12);
+ }
+ protected void onActivityResult(int req,int result,Intent data){
+  super.onActivityResult(req,result,data);
+  if(req==83){
+   vault.pref.edit().remove("report14").apply();
+   note(result==RESULT_OK?"系统已处理删除请求。请重新检查剩余原件。":"系统未确认删除，请重新检查。");
+   return;
+  }
+  if(req!=12||result!=RESULT_OK||data==null||data.getData()==null)return;
+  Uri u=data.getData();busy=true;note("正在读取离线包…");
+  jobs.execute(()->{try{
+   getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+   vault.open(u);
+   ui(()->{cache.evictAll();filter();note("");toast("离线预览已就绪。请保留下载目录中的预览包。");});
+  }catch(Exception e){ui(()->note("打开失败："+reason(e)));}finally{ui(()->{busy=false;if(!foreground)vault.tunnel.stop();});}});
+ }
+ void note(String s){progress.setText(s);progress.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
+ boolean foreground=false,checking=false;
+ android.net.ConnectivityManager cm;
+ android.net.ConnectivityManager.NetworkCallback callback;
+ final Runnable reconnect=()->{if(foreground&&!busy&&!vault.token().isEmpty())checkOnline();};
+ void scheduleReconnect(){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,900);}
+ String dayLabel(String day){
+  try{
+   java.time.LocalDate d=java.time.LocalDate.parse(day),now=java.time.LocalDate.now();
+   return d.equals(now)?"今天":d.equals(now.minusDays(1))?"昨天":d.getYear()+"年"+d.getMonthValue()+"月"+d.getDayOfMonth()+"日";
+  }catch(Exception e){return day;}
+ }
+ final Runnable dayTick=this::updateDay;
+ final BroadcastReceiver clockChange=new BroadcastReceiver(){
+  public void onReceive(Context c,Intent i){updateDay();}
+ };
+ void updateDay(){
+  handler.removeCallbacks(dayTick);
+  if(!foreground||grid==null)return;
+  for(int j=0;j<grid.getChildCount();j++){
+   View child=grid.getChildAt(j);
+   if(!(child instanceof LinearLayout))continue;
+   View v=((LinearLayout)child).getChildAt(0);
+   if(v instanceof TextView&&v.getContentDescription()!=null)
+    {
+     TextView date=(TextView)v;String label=dayLabel(date.getContentDescription().toString());
+     if(!label.contentEquals(date.getText())){
+      date.setText(label);
+      TextView area=(TextView)((LinearLayout)child).getChildAt(1);
+      area.setMaxWidth(Math.max(dp(40),grid.getWidth()-dp(50)-(int)date.getPaint().measureText(label)));
+     }
+    }
+  }
+  java.time.ZonedDateTime now=java.time.ZonedDateTime.now();
+  long wait=java.time.Duration.between(now,now.toLocalDate().plusDays(1).atStartOfDay(now.getZone())).toMillis();
+  handler.postDelayed(dayTick,Math.max(100,wait+100));
+ }
+ final Runnable checkAppearance=new Runnable(){
+  public void run(){
+   if(isFinishing()||isDestroyed())return;
+   boolean darkNow=(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+   if(darkNow==night)return;
+   if(busy){handler.postDelayed(this,750);return;}
+   recreate();
+  }
+ };
+ @Override public void onConfigurationChanged(Configuration cfg){
+  super.onConfigurationChanged(cfg);
+  handler.removeCallbacks(checkAppearance);
+  handler.post(checkAppearance);
+ }
+ protected void onResume(){super.onResume();updateDay();}
+ protected void onStart(){
+  super.onStart();foreground=true;
+  IntentFilter clock=new IntentFilter(Intent.ACTION_DATE_CHANGED);
+  clock.addAction(Intent.ACTION_TIME_CHANGED);clock.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+  registerReceiver(clockChange,clock);
+  if(vault==null)return;
+  cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+  callback=new android.net.ConnectivityManager.NetworkCallback(){
+   public void onLinkPropertiesChanged(android.net.Network network,android.net.LinkProperties p){ui(()->scheduleReconnect());}
+   public void onLost(android.net.Network network){ui(()->{online=false;scheduleReconnect();});}
+  };
+  try{cm.registerDefaultNetworkCallback(callback);}catch(Exception ignored){}
+  scheduleReconnect();
+ }
+ void checkOnline(){
+  if(checking||!foreground||busy||vault.token().isEmpty())return;
+  checking=true;handler.removeCallbacks(reconnect);
+  jobs.execute(()->{
+   boolean good=false;
+   try{vault.announce(vault.address(),vault.token());vault.get("ping",1024);good=true;}catch(Exception ignored){}
+   if(good)try{String old=docs.toString();updateDocs(true);if(!old.equals(docs.toString()))ui(()->{if(selection.active)refreshSelection();else if(tab>=5)filter();else adapter.updateVisible();});}catch(Exception ignored){}
+   if(good)try{loadAreas(true);}catch(Exception ignored){}
+   if(good)try{loadPeople(vault.people());}catch(Exception ignored){}
+   final boolean ok=good;
+   ui(()->{
+    checking=false;
+    if(!foreground){vault.tunnel.stop();return;}
+    online=ok;
+    if(!ok){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,25000);}
+   });
+  });
+ }
+
+
+ void connectDialog(){
+  if(busy){toast("正在处理，请稍候");return;}
+  boolean paired=!vault.token().isEmpty();
+  Dialog d=sectionDialog(3);
+  ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(bg);
+  LinearLayout body=row(true);pad(body,20,18);scroll.addView(body);
+  LinearLayout top=row(false);top.addView(button("‹ 返回",false,d::dismiss));body.addView(top);
+  TextView title=text("连接电脑",28,fg,true);title.setPadding(dp(4),dp(22),0,dp(18));body.addView(title);
+  LinearLayout hero=row(true);hero.setBackground(fill(pale,20));pad(hero,20,21);
+  TextView state=text(online?"电脑已连接":paired?"已保存配对":"首次连接",21,green,true);
+  TextView hint=text(online?"可以查看原图、播放视频和搜索画面。":"在电脑相册点「连接手机」，开启只读连接。",16,fg,false);
+  hint.setLineSpacing(dp(4),1);hint.setPadding(0,dp(9),0,0);
+  hero.addView(state);hero.addView(hint);body.addView(hero);
+  LinearLayout settings=row(true);
+  TextView more=button(paired?"更换电脑或网络  ›":"填写配对信息",false,()->{});
+  LinearLayout form=section(settings,"电脑网络");
+  pad(form,16,14);
+  EditText ip=new EditText(this);ip.setHint("电脑地址");ip.setSingleLine(true);ip.setText(vault.address());
+  ip.setInputType(InputType.TYPE_CLASS_PHONE);ip.setTextColor(fg);form.addView(ip,new LinearLayout.LayoutParams(-1,-2));
+  EditText pin=new EditText(this);pin.setHint(paired?"配对码（已配对可留空）":"电脑上显示的 8 位码");
+  pin.setSingleLine(true);pin.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+  pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});pin.setTextColor(fg);form.addView(pin,new LinearLayout.LayoutParams(-1,-2));
+  TextView wifi=text(Tunnel.wifi().isEmpty()?"请检查 Wi-Fi 连接":"本机地址  "+Tunnel.wifi(),15,muted,false);
+  wifi.setPadding(dp(4),dp(12),0,dp(6));form.addView(wifi);
+  settings.setVisibility(paired?View.GONE:View.VISIBLE);body.addView(settings);
+  LinearLayout actions=row(true);actions.setPadding(0,dp(16),0,0);body.addView(actions);
+  TextView main=button(paired?"更新离线预览":"配对并同步",true,()->{});
+  TextView retry=button(online?"检查连接":"重新连接",false,()->{});
+  add(actions,main,-1,dp(52),0,4);add(actions,retry,-1,dp(50),0,4);
+  add(actions,more,-1,dp(50),0,4);more.setVisibility(paired?View.VISIBLE:View.GONE);
+  more.setOnClickListener(v->{
+   boolean open=settings.getVisibility()!=View.VISIBLE;
+   settings.setVisibility(open?View.VISIBLE:View.GONE);more.setText(open?"收起设置":"更换电脑或网络  ›");
+   if(!open){ip.setText(vault.address());pin.setText("");}
+  });
+  LinearLayout help=section(body,"导入手机原件");
+  TextView tips=text("接上数据线，在电脑「连接手机 → 数据线同步」开始。手机中的原件会保留。",16,fg,false);
+  tips.setLineSpacing(dp(4),1);pad(tips,17,16);help.addView(tips);
+  for(TextView btn:new TextView[]{main,retry}){
+   final boolean sync=btn==main;
+   btn.setOnClickListener(v->{
+    if(busy)return;
+    String host=ip.getText().toString().trim(),code=pin.getText().toString().trim();
+    if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":")){ip.setError("请填写电脑上的 IPv4 地址");return;}
+    if((vault.token().isEmpty()||!code.isEmpty())&&code.length()!=8){pin.setError("请输入 8 位配对码");return;}
+    busy=true;state.setText("正在连接…");hint.setText("请保持电脑相册开启。");
+    main.setEnabled(false);retry.setEnabled(false);more.setEnabled(false);
+    jobs.execute(()->{
+     boolean connected=false;
+     try{
+      vault.connect(host,code);connected=true;
+      ui(()->{online=true;pin.setText("");state.setText("电脑已连接");hint.setText(sync?"正在核对离线预览…":"现在可以查看原图和视频。");
+       settings.setVisibility(View.GONE);more.setVisibility(View.VISIBLE);more.setText("更换电脑或网络  ›");main.setText("更新离线预览");retry.setText("检查连接");});
+      if(sync){
+       int count=vault.sync((a,b)->ui(()->hint.setText("正在补齐预览  "+a+" / "+b)));
+       try{updateDocs(true);}catch(Exception ignored){}
+       try{loadPeople(vault.people());}catch(Exception ignored){}
+       try{loadAreas(true);}catch(Exception ignored){}
+       ui(()->{cache.evictAll();filter();note("");hint.setText("已核对 "+vault.list.size()+" 项，补齐 "+count+" 项预览。");});
+      }
+     }catch(Exception e){
+      final boolean linked=connected;
+      ui(()->{online=linked;state.setText(linked?"预览同步未完成":"暂时连不上电脑");hint.setText(reason(e));});
+     }finally{ui(()->{busy=false;main.setEnabled(true);retry.setEnabled(true);more.setEnabled(true);if(!foreground)vault.tunnel.stop();});}
+    });
+   });
+  }
+  d.setContentView(scroll);d.show();
+ }
+ Dialog viewer;
+ TextView status,action,details;
+ PhotoStage stage;
+ Zoom photo;
+ MediaPlayer player;
+ Vault.Video video;
+ SeekBar timeline;
+ TextView pause;
+ int at,epoch;
+ List<Vault.Item> sequence;
+ void show(int i){
+  sequence=new ArrayList<>(shown);
+  viewer=new Dialog(this,android.R.style.Theme_Material_NoActionBar);
+  LinearLayout layout=row(true);layout.setBackgroundColor(0xff101814);
+  LinearLayout top=row(false);pad(top,10,12);top.addView(button("‹ 返回",true,()->viewer.dismiss()));
+  details=text("",16,white,true);details.setMaxLines(2);details.setGravity(Gravity.CENTER);add(top,details,0,-2,1,6);top.addView(button("详情",true,()->{
+   Vault.Item item=sequence.get(at);
+   new AlertDialog.Builder(this).setTitle(item.name).setMessage(item.date+(areas.has(item.tag)?"\n"+areas.optString(item.tag):"")+"\n\n"+item.album+"\n\n"+String.format(Locale.CHINA,"%.2f MB",item.size/1e6)+(kept(item)?"  ·  手机保留":"")).setPositiveButton("关闭",null).show();
+  }));layout.addView(top);
+  stage=new PhotoStage();add(layout,stage,-1,0,1,0);
+  status=text("",15,0xffcbdfd5,false);status.setGravity(Gravity.CENTER);pad(status,12,8);add(layout,status,-1,-2,0,0);
+  LinearLayout nav=row(false);pad(nav,9,12);add(nav,button("上一项",true,()->stage.step(-1)),-2,-2,0,3);
+  action=button("",false,this::openOriginal);add(nav,action,0,-2,1,3);add(nav,button("下一项",true,()->stage.step(1)),-2,-2,0,3);layout.addView(nav);
+  viewer.setContentView(layout);viewer.setOnDismissListener(d->{epoch++;release();stage.clearPages();sequence=null;viewer=null;});
+  viewer.show();display(i);
+ }
+ void display(int i){
+  if(sequence==null||i<0||i>=sequence.size())return;
+  ++epoch;release();stage.clearPages();at=i;
+  photo=preview(i);stage.before=preview(i-1);stage.after=preview(i+1);
+  stage.position();caption();
+ }
+ void caption(){
+  Vault.Item x=sequence.get(at);
+  details.setText((at+1)+" / "+sequence.size());
+  action.setEnabled(true);action.setText(x.video?"播放视频":"查看原图");
+  status.setText(x.date.substring(0,10));
+ }
+ Zoom preview(int i){
+  if(i<0||i>=sequence.size())return null;
+  Vault.Item item=sequence.get(i);
+  Zoom page=new Zoom();
+  stage.addView(page,new FrameLayout.LayoutParams(-1,-1));
+  Bitmap bitmap=cache.get(item.tag);
+  if(bitmap!=null)page.putPreview(bitmap);
+  else images.execute(()->{
+   Bitmap b=vault.thumb(item);if(b==null)return;
+   cache.put(item.tag,b);
+   ui(()->{if(page.getParent()==stage)page.putPreview(b);});
+  });
+  return page;
+ }
+ class PhotoStage extends FrameLayout {
+  final int gap=dp(12),slop=ViewConfiguration.get(Main.this).getScaledTouchSlop();
+  final PageMotion motion=new PageMotion();
+  Zoom before,after;
+  VelocityTracker tracker;
+  android.animation.ValueAnimator animator;
+  PhotoStage(){super(Main.this);setClipChildren(true);}
+  int span(){return getWidth()+gap;}
+  void position(){
+   if(photo==null)return;
+   float x=motion.offset;
+   if(before!=null)before.setTranslationX(x-span());
+   photo.setTranslationX(x);
+   if(after!=null)after.setTranslationX(x+span());
+  }
+  void recycleTracker(){if(tracker!=null){tracker.recycle();tracker=null;}}
+  void stopAnimation(){
+   if(animator!=null){animator.removeAllListeners();animator.cancel();animator=null;}
+  }
+  void clearPages(){
+   stopAnimation();recycleTracker();motion.reset();
+   before=after=photo=null;removeAllViews();
+  }
+  protected void onSizeChanged(int w,int h,int oldW,int oldH){
+   super.onSizeChanged(w,h,oldW,oldH);
+   if(photo!=null){stopAnimation();recycleTracker();motion.reset();position();}
+  }
+  void commit(int dir){
+   if(dir!=0){
+    ++epoch;at+=dir;
+    Zoom old=photo;
+    if(dir>0){
+     if(before!=null)removeView(before);
+     before=old;photo=after;after=preview(at+1);
+    }else{
+     if(after!=null)removeView(after);
+     after=old;photo=before;before=preview(at-1);
+    }
+    // Keep the incoming view attached, even when its preview was loaded asynchronously.
+    if(old.previewBitmap!=null)old.put(old.previewBitmap);
+    else{old.scale=1;old.dx=old.dy=0;old.adjust();}
+    caption();
+   }
+   motion.reset();position();
+  }
+  void settle(final int dir,float speed){
+   stopAnimation();
+   float end=-dir*span();
+   if(Math.abs(end-motion.offset)<.5f){commit(dir);return;}
+   animator=android.animation.ValueAnimator.ofFloat(motion.offset,end);
+   animator.setDuration(motion.duration(end,speed,span()));
+   animator.setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f));
+   animator.addUpdateListener(a->{motion.offset=(Float)a.getAnimatedValue();position();});
+   animator.addListener(new android.animation.AnimatorListenerAdapter(){
+    public void onAnimationEnd(android.animation.Animator a){
+     if(a!=animator)return;
+     animator=null;commit(dir);
+    }
+   });
+   animator.start();
+  }
+  void step(int dir){
+   if(photo==null){display(at+dir);return;}
+   if(tracker!=null||animator!=null||(dir<0?before:after)==null)return;
+   settle(dir,0);
+  }
+  public boolean onInterceptTouchEvent(MotionEvent e){return photo!=null||super.onInterceptTouchEvent(e);}
+  public boolean onTouchEvent(MotionEvent e){
+   if(photo==null)return super.onTouchEvent(e);
+   int code=e.getActionMasked();
+   if(code==MotionEvent.ACTION_DOWN){
+    stopAnimation();recycleTracker();tracker=VelocityTracker.obtain();
+    // Rebase on the nearer image when grabbing a moving page.
+    if(Math.abs(motion.offset)>span()*.5f){
+     int dir=motion.offset<0?1:-1;
+     float remaining=motion.offset+dir*span();
+     commit(dir);motion.offset=remaining;position();
+    }
+    motion.begin(e.getX(),e.getY(),photo.scale<=1);
+   }
+   if(tracker==null)return true;
+   tracker.addMovement(e);
+   if(e.getPointerCount()>1||code==MotionEvent.ACTION_POINTER_DOWN){
+    motion.mode=PageMotion.BLOCKED;
+    if(motion.offset!=0){motion.offset=0;position();}
+   }
+   photo.onTouchEvent(e);
+   if(photo.scale>1||photo.pinch.isInProgress())motion.mode=PageMotion.BLOCKED;
+   if(code==MotionEvent.ACTION_MOVE&&motion.drag(e.getX(),e.getY(),slop,span(),before!=null,after!=null))position();
+   if(code==MotionEvent.ACTION_UP||code==MotionEvent.ACTION_CANCEL){
+    tracker.computeCurrentVelocity(1000);
+    float vx=tracker.getXVelocity();
+    int dir=code==MotionEvent.ACTION_CANCEL?0:motion.destination(vx,span(),getResources().getDisplayMetrics().density,before!=null,after!=null);
+    recycleTracker();
+    if(motion.offset!=0)settle(dir,vx);else motion.reset();
+   }
+   return true;
+  }
+ }
+ void openOriginal(){
+  if(stage.animator!=null||stage.tracker!=null)return;
+  if(vault.token().isEmpty()){viewer.dismiss();connectDialog();return;}
+  Vault.Item x=sequence.get(at);
+  if(x.video){play(x);return;}
+  int serial=epoch;action.setEnabled(false);status.setText("正在从电脑读取原图…");
+  media.execute(()->{
+   try{Bitmap b=vault.original(x);ui(()->{if(epoch==serial){photo.put(b);status.setText("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
+   catch(Throwable e){ui(()->{if(epoch==serial){status.setText(reason(e));action.setEnabled(true);}});}
+  });
+ }
+ class Zoom extends ImageView {
+  float scale=1,dx=0,dy=0;
+  ScaleGestureDetector pinch;
+  GestureDetector gesture;
+  Zoom(){
+   super(Main.this);setScaleType(ScaleType.MATRIX);
+   pinch=new ScaleGestureDetector(Main.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+    public boolean onScale(ScaleGestureDetector d){scale=Math.min(12,Math.max(1,scale*d.getScaleFactor()));adjust();return true;}
+   });
+   pinch.setQuickScaleEnabled(false);
+   gesture=new GestureDetector(Main.this,new GestureDetector.SimpleOnGestureListener(){
+    public boolean onDown(MotionEvent e){return true;}
+    public boolean onDoubleTap(MotionEvent e){scale=scale>1?1:3;dx=(getWidth()/2f-e.getX())*(scale-1);dy=(getHeight()/2f-e.getY())*(scale-1);adjust();return true;}
+    public boolean onScroll(MotionEvent a,MotionEvent b,float x,float y){if(scale>1&&!pinch.isInProgress()){dx-=x;dy-=y;adjust();}return true;}
+   });
+  }
+  Bitmap previewBitmap;
+  void putPreview(Bitmap b){previewBitmap=b;if(getDrawable()==null)put(b);}
+  void put(Bitmap b){setImageBitmap(b);scale=1;dx=dy=0;adjust();}
+  public void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);adjust();}
+  void adjust(){
+   if(getDrawable()==null||getWidth()==0||getHeight()==0)return;
+   float w=getDrawable().getIntrinsicWidth(),h=getDrawable().getIntrinsicHeight();
+   float f=Math.min(getWidth()/w,getHeight()/h)*scale;
+   float x=Math.max(0,(w*f-getWidth())/2),y=Math.max(0,(h*f-getHeight())/2);
+   dx=Math.max(-x,Math.min(dx,x));dy=Math.max(-y,Math.min(dy,y));
+   Matrix m=new Matrix();m.setScale(f,f);m.postTranslate((getWidth()-w*f)/2+dx,(getHeight()-h*f)/2+dy);setImageMatrix(m);
+  }
+  public boolean onTouchEvent(MotionEvent e){pinch.onTouchEvent(e);gesture.onTouchEvent(e);return true;}
+ }
+ void release(){
+  handler.removeCallbacks(tick);
+  if(video!=null){video.close();video=null;}
+  if(player!=null){MediaPlayer p=player;player=null;media.execute(()->{try{p.release();}catch(Exception ignored){}});}
+ }
+ final Runnable tick=new Runnable(){
+  public void run(){
+   if(player==null)return;
+   try{if(!timeline.isPressed())timeline.setProgress(player.getCurrentPosition());handler.postDelayed(this,400);}catch(Exception ignored){}
+  }
+ };
+ void play(Vault.Item x){
+  if(player!=null){display(at);return;}
+  final int serial=++epoch;
+  stage.clearPages();
+  status.setText("正在连接电脑，按需加载视频…");action.setText("返回首帧");
+  TextureView screen=new TextureView(this);
+  stage.addView(screen,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+  LinearLayout controls=row(false);controls.setBackgroundColor(0xaa16221b);pad(controls,8,4);
+  pause=button("暂停",true,()->{if(player!=null)try{if(player.isPlaying()){player.pause();pause.setText("播放");}else{player.start();pause.setText("暂停");}}catch(Exception ignored){}});
+  pause.setEnabled(false);controls.addView(pause);timeline=new SeekBar(this);timeline.setEnabled(false);add(controls,timeline,0,dp(45),1,2);
+  stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+  timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onProgressChanged(SeekBar b,int v,boolean u){}
+   public void onStartTrackingTouch(SeekBar b){}
+   public void onStopTrackingTouch(SeekBar b){if(player!=null)player.seekTo(b.getProgress());}
+  });
+  screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
+   public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){
+    if(epoch!=serial)return;
+    try{
+     MediaPlayer p=player=new MediaPlayer();
+     Surface s=new Surface(t);p.setSurface(s);s.release();
+     video=vault.new Video(x);p.setDataSource(video);
+     p.setOnPreparedListener(mp->{
+      if(epoch!=serial||mp!=player)return;
+      fit(screen,mp);
+      timeline.setMax(mp.getDuration());timeline.setEnabled(true);pause.setEnabled(true);
+      status.setText("在线播放  ·  "+mp.getVideoWidth()+" × "+mp.getVideoHeight());mp.start();handler.post(tick);
+     });
+     p.setOnCompletionListener(mp->{if(mp==player)pause.setText("重播");});
+     p.setOnErrorListener((mp,a,b)->{if(player==mp){display(at);status.setText("视频读取失败，请检查连接或手机解码支持");}return true;});
+     p.prepareAsync();
+    }catch(Exception e){display(at);status.setText(reason(e));}
+   }
+   public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h){if(player!=null&&pause.isEnabled())fit(screen,player);}
+   public void onSurfaceTextureUpdated(SurfaceTexture t){}
+   public boolean onSurfaceTextureDestroyed(SurfaceTexture t){return true;}
+  });
+ }
+ void fit(TextureView v,MediaPlayer p){
+  float w=p.getVideoWidth(),h=p.getVideoHeight();if(w<=0||h<=0)return;
+  float f=Math.min(v.getWidth()/w,v.getHeight()/h);
+  Matrix m=new Matrix();m.setScale(f*w/v.getWidth(),f*h/v.getHeight(),v.getWidth()/2f,v.getHeight()/2f);v.setTransform(m);
+ }
+ protected void onPause(){if(player!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();pause.setText("播放");}super.onPause();}
+ protected void onStop(){
+  unregisterReceiver(clockChange);handler.removeCallbacks(dayTick);
+  if(spaceTask!=null)spaceTask.stopped=true;clearReview();foreground=false;handler.removeCallbacks(reconnect);
+  if(cm!=null&&callback!=null)try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}
+  if(vault!=null&&!busy)vault.tunnel.stop();super.onStop();
+ }
+
+ protected void onDestroy(){handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
+  if(spacePopup!=null)spacePopup.dismiss();
+  if(viewer!=null){epoch++;release();viewer.dismiss();}
+  jobs.shutdownNow();images.shutdownNow();media.shutdown();super.onDestroy();}
+
+
+ Guide guide;
+ void tour(){
+  if(guide!=null)return;
+  search.clearFocus();
+  getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(),0);
+  guide=new Guide();
+  addContentView(guide,new ViewGroup.LayoutParams(-1,-1));
+ }
+ void endTour(){
+  if(guide!=null){((ViewGroup)guide.getParent()).removeView(guide);guide=null;}
+ }
+ @Override public void onBackPressed(){if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(tab!=0)go(0);else super.onBackPressed();}
+ class Guide extends FrameLayout{
+  int step;
+  final String[][] tips={
+   {"相册管理","电脑点「连接手机」开启只读连接。首次在这里填地址和配对码，以后自动重连。导入原件用电脑「数据线同步」，不会删除手机原件。"},
+   {"调整网格","点这里选择每行 1 到 6 张，或在网格上双指张开、捏合。"},
+   {"按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。"},
+   {"按目录浏览","选一个原文件夹。回到底部「照片」查看全部，点日期右侧的「视频」切换。"},
+   {"按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑网页上操作。"},
+   {"按年月滑动","日期随手机时间自动更新，跨日和切回相册都无需刷新。横线旁汇总当天地点。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。"},
+   {"批量保留","点「选择」或长按缩略图进入多选。逐项勾选或全选当前结果，再点「添加保留」。"},
+   {"取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。"},
+   {"核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。"},
+   {"看大图和视频","左右拖动预览，轻拨翻页，短拖松手回弹。双击或双指缩放，放大后拖动看细节，缩回后再翻页。连上电脑可看原图或播放视频。"}
+  };
+  LinearLayout card=row(true);
+  TextView counter=text("",13,green,true),heading=text("",20,fg,true),body=text("",15,fg,false),prev,next;
+  Guide(){
+   super(Main.this);setClickable(true);setWillNotDraw(false);
+   card.setBackground(fill(bg,20));pad(card,16,12);
+   LinearLayout top=row(false);add(top,counter,0,-2,1,0);
+   TextView skip=button("退出",false,()->endTour());pad(skip,12,7);top.addView(skip);card.addView(top);
+   pad(heading,0,6);card.addView(heading);body.setLineSpacing(dp(3),1);
+   ScrollView scroll=new ScrollView(Main.this);scroll.addView(body);add(card,scroll,-1,-2,1,0);
+   LinearLayout nav=row(false);
+   prev=button("上一步",false,()->page(step-1));
+   next=button("下一步",true,()->{if(step+1==tips.length)endTour();else page(step+1);});
+   add(nav,prev,0,-2,1,3);add(nav,next,0,-2,1,3);card.addView(nav);
+   addView(card);page(0);
+  }
+  void page(int i){
+   step=i;counter.setText("使用教程    "+(i+1)+" / "+tips.length);
+   heading.setText(tips[i][0]);body.setText(tips[i][1]);((ScrollView)body.getParent()).scrollTo(0,0);
+   prev.setVisibility(i==0?INVISIBLE:VISIBLE);next.setText(i+1==tips.length?"完成":"下一步");
+   requestLayout();invalidate();announceForAccessibility(tips[i][0]+"。"+tips[i][1]);
+  }
+  RectF hole=new RectF();
+  @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+   View target=new View[]{filters.getChildAt(4),colButton,findButton,filters.getChildAt(1),filters.getChildAt(2),months.getVisibility()==View.VISIBLE?months:grid,chooseButton,filters.getChildAt(3),filters.getChildAt(4),grid.getChildCount()>0?grid.getChildAt(0):empty}[step];
+   int[] a=new int[2],o=new int[2];target.getLocationInWindow(a);getLocationInWindow(o);
+   int x=a[0]-o[0],y=a[1]-o[1],h=b-t;
+   hole.set(x,y,x+target.getWidth(),y+Math.min(target.getHeight(),dp(98)));hole.inset(-dp(2),-dp(2));
+   int w=Math.min(r-l-dp(24),dp(390)),below=h-(int)hole.bottom,above=(int)hole.top;
+   int limit=Math.max(below,above)-dp(20);
+   if(limit<dp(185)){limit=h-dp(12);below=above=0;}
+   card.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
+   int ch=card.getMeasuredHeight(),cy=below>above?h-below+dp(10):above-dp(10)-ch;
+   cy=Math.max(dp(6),Math.min(cy,h-ch-dp(6)));int left=(r-l-w)/2;
+   card.layout(left,cy,left+w,cy+ch);
+  }
+  @Override protected void onDraw(Canvas c){
+   Path path=new Path();path.addRoundRect(hole,dp(13),dp(13),Path.Direction.CW);
+   c.save();c.clipOutPath(path);c.drawColor(0xb309201c);c.restore();
+   Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setColor(0xff9deacb);c.drawPath(path,p);
+  }
+ }
+
+ TextView spaceStatus;
+ Space spaceTask;
+ AlertDialog spacePopup;
+ String[] permissions(){return Build.VERSION.SDK_INT>=33?new String[]{"android.permission.READ_MEDIA_IMAGES","android.permission.READ_MEDIA_VIDEO","android.permission.ACCESS_MEDIA_LOCATION"}:Build.VERSION.SDK_INT>=29?new String[]{"android.permission.READ_EXTERNAL_STORAGE","android.permission.ACCESS_MEDIA_LOCATION"}:new String[]{"android.permission.READ_EXTERNAL_STORAGE"};}
+ boolean allowed(){for(String p:permissions())if(checkSelfPermission(p)!=0)return false;return true;}
+ void spaceDialog(){
+  if(busy){toast("请等当前操作完成");return;}
+  LinearLayout content=row(true);pad(content,22,10);
+  TextView rules=text("核对电脑备份",19,green,true);content.addView(rules);
+  TextView help=text("先比对原件并检查预览，再按日期和类型选择。证件初筛可能遗漏，请核对后再删除。",15,muted,false);
+  pad(help,0,10);content.addView(help);
+  spaceStatus=text(vault.pref.getString("report14","检查不会删除文件。"),16,fg,false);spaceStatus.setLineSpacing(dp(5),1);content.addView(spaceStatus);
+  reviewButton=button("选择清理范围",true,()->{
+   if(verified==null||busy)return;
+   cleanup=new Cleanup(this,verified);cleanup.show();
+  });
+  reviewButton.setVisibility(View.GONE);add(content,reviewButton,-1,-2,0,6);
+  reportDetails=button("查看检查详情",false,()->{if(verified!=null)new AlertDialog.Builder(this).setTitle("本次核对").setMessage(verified.details).setPositiveButton("返回",null).show();});
+  reportDetails.setVisibility(View.GONE);add(content,reportDetails,-1,-2,0,6);
+  ScrollView sc=new ScrollView(this);sc.addView(content);
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("释放空间").setView(sc).setNegativeButton("关闭",null).setPositiveButton("开始检查",null).create();
+  spacePopup=d;d.setOnDismissListener(z->{if(spaceTask!=null)spaceTask.stopped=true;clearReview();spacePopup=null;});
+  d.show();d.getButton(-1).setOnClickListener(e->{
+   if(vault.token().isEmpty()){spaceStatus.setText("请先连接并配对电脑");return;}
+   if(!allowed())requestPermissions(permissions(),82);else beginSpace();
+  });
+ }
+ @Override public void onRequestPermissionsResult(int code,String[] p,int[] result){
+  super.onRequestPermissionsResult(code,p,result);
+  if(code==82&&spacePopup!=null){
+   if(allowed())beginSpace();else spaceStatus.setText("需要读取照片、视频及原始媒体元数据才能核对。未执行检查。");
+  }
+ }
+ void beginSpace(){
+  if(busy||spacePopup==null)return;
+  busy=true;
+  clearReview();AlertDialog d=spacePopup;d.getButton(-1).setEnabled(false);d.getButton(-2).setText("停止检查");
+  d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+  spaceStatus.setText("正在准备检查…");
+  Space task=new Space(this);spaceTask=task;
+  jobs.execute(()->{
+   String report;
+   try{report=task.run();if(!task.stopped)vault.pref.edit().putString("report14",report).apply();}
+   catch(Exception e){report="未完成检查，请确认电脑已开启只读连接。\n"+reason(e);}
+   final String msg=report;
+   ui(()->{
+    busy=false;spaceTask=null;
+    if(!foreground)vault.tunnel.stop();
+    if(spacePopup==d){
+     d.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+     d.getButton(-1).setEnabled(true);d.getButton(-1).setText("重新检查");d.getButton(-2).setText("关闭");
+     if(!task.stopped&&task.finished>0&&!task.candidates.isEmpty()&&Build.VERSION.SDK_INT>=30){
+      verified=task;reviewButton.setVisibility(View.VISIBLE);reportDetails.setVisibility(View.VISIBLE);adapter.notifyDataSetChanged();
+     }
+     spaceStatus.setText(task.stopped?"已停止检查，未删除任何文件。":msg);
+    }
+   });
+  });
+ }
+
+ Cleanup cleanup;
+ TextView reviewButton,reportDetails;
+ Space verified;
+ AlertDialog warning;
+ void clearReview(){
+  if(cleanup!=null){cleanup.dismiss();cleanup=null;}
+  if(reportDetails!=null)reportDetails.setVisibility(View.GONE);
+  if(verified!=null)verified.stopped=true;
+  verified=null;
+  if(reviewButton!=null)reviewButton.setVisibility(View.GONE);
+  if(warning!=null){warning.dismiss();warning=null;}
+ }
+ void review(){
+  Space t=verified;
+  if(t==null||t.eligible.isEmpty()||busy)return;
+  try{if(!t.current()){clearReview();toast("核对已过期或媒体库有变化，请重新检查");return;}}
+  catch(Exception e){clearReview();toast("无法确认手机媒体库，请重新检查");return;}
+  int n=t.eligible.size();
+  String details="照片 "+(n-t.clipCount)+" 张，视频 "+t.clipCount+" 个\n本批共 "+n+" 项，约 "+Space.gb(t.batchSize)+"。每批最多 2,000 项。\n\n只处理本轮核对通过的手机原件。离线预览和电脑原件会保留。永久删除无法从手机回收站恢复，云同步也可能传播删除操作。建议先将原件另存一份并校验。\n\n继续后会再次核对状态，再由安卓系统确认。";
+  warning=new AlertDialog.Builder(this).setTitle("永久删除手机原件？").setMessage(details)
+    .setNegativeButton("取消",null).setPositiveButton("继续到系统确认",(dialog,which)->submit(t)).show();
+  warning.getButton(-1).setTextColor(warningColor);
+ }
+ void submit(Space t){
+  if(verified!=t||busy||spacePopup==null||!foreground)return;
+  if(cleanup!=null){cleanup.dismiss();cleanup=null;}
+  AlertDialog d=spacePopup;busy=true;reviewButton.setEnabled(false);d.getButton(-1).setEnabled(false);
+  spaceStatus.setText("正在复核两端状态…");
+  jobs.execute(()->{
+   String failure="";
+   try{t.validate();}catch(Exception ex){failure=reason(ex);}
+   final String error=failure;
+   ui(()->{
+    busy=false;
+    if(!foreground)vault.tunnel.stop();
+    if(spacePopup!=d)return;
+    d.getButton(-1).setEnabled(true);reviewButton.setEnabled(true);
+    try{
+     if(!error.isEmpty())throw new IOException(error);
+     if(!foreground||verified!=t||!t.current()||Build.VERSION.SDK_INT<30)throw new IOException("检查已失效");
+     PendingIntent request=android.provider.MediaStore.createDeleteRequest(getContentResolver(),new ArrayList<>(t.eligible));
+     startIntentSenderForResult(request.getIntentSender(),83,null,0,0,0);
+     vault.pref.edit().remove("report14").apply();
+     d.dismiss();
+    }catch(Exception ex){
+     clearReview();spaceStatus.setText("没有提交删除请求。请重新检查。\n"+reason(ex));
+    }
+   });
+  });
+ }
+}

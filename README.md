@@ -1,6 +1,6 @@
 # 时光相册
 
-两个 Windows 客户端共享本地 Python 服务。桌面版用 Qt WebEngine 加载网页，原生版用 Rust 和 egui 绘制界面，视频播放仍调用 Qt。两版使用同一份原件、人物分组和索引。
+Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版用 Qt WebEngine 加载网页，原生版用 Rust 和 egui 绘制界面，视频播放仍调用 Qt。两版使用同一份原件、人物分组和索引。
 
 ## 运行
 
@@ -22,8 +22,27 @@ cargo run --release --locked --manifest-path .\本地相册\原生端\Cargo.toml
 
 ## 本地依赖与隐私
 
-- 源码快照仅包含两个 PC 客户端、服务及电脑端手机连接模块。未包含手机安装包、第三方运行时、用户媒体、缩略图、数据库、配对信息、签名密钥或备份清单。
+- 源码包含两个 PC 客户端、安卓客户端、本地服务及电脑端手机连接模块。未包含手机安装包、第三方运行时、用户媒体、缩略图、数据库、配对信息、签名密钥或备份清单。
 - 模型及地理数据需要单独配置。在「本地相册/数据」下，画面搜索使用「画面搜索/model.onnx」和「画面搜索/tokenizer.json」，人物使用「人物/yunet.onnx」和「人物/sface.onnx」，地点使用「地点/world.json」与「地点/地区.zip」。缺少资源会影响相应功能。
 - 数据线同步需已授权的 Android 设备和匹配的手机端。用环境变量 ALBUM_DEVICE 指定设备序列号，ALBUM_ADB 指定 adb.exe 路径。仓库版使用「手机/导入」作为导入目录。
 - U 盘备份默认未配置，需在本机设置 ALBUM_BACKUP_VOLUME 并准备匹配的备份编号和清单。请勿将任何设备身份数据或本地资料加入版本控制。
 - 本仓库默认忽略未列入源码范围的文件。添加新资源前需检查内容及忽略规则。
+
+## Android 客户端
+
+源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和两组测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
+
+1. 先安装根目录 requirements.txt 中的 Python 依赖。将 ALBUM_JAVA 或 JAVA_HOME 指向 JDK 11 根目录。
+2. 将 ALBUM_ANDROID_TOOLS 指向本机的构建工具目录。该目录下需要 platform.jar（Android API 33 的 android.jar），以及 android-13 子目录，内含 aapt2.exe、zipalign.exe、core-lambda-stubs.jar、lib/d8.jar、lib/apksigner.jar 和配套依赖。未设置时默认使用手机端下的 tools。
+3. 在仓库根目录执行 `python 本地相册/手机端/build.py`。脚本会在本机生成证书指纹代码、签名并校验 APK，结果位于手机端下的「发布」目录。
+
+首次构建会在当前用户的 LOCALAPPDATA 下的 ShiguangAlbum 目录中生成本机身份和安卓签名材料。请在提供相册服务的电脑上构建。保管好原签名和密码，更新已安装的应用需要沿用原签名。不要将这些文件、生成的 Pin.java、预览包、安装包或设备记录提交到仓库。
+
+在「本地相册/手机端」中执行以下命令可以独立测试批量选择和翻页逻辑。
+
+```powershell
+New-Item -ItemType Directory -Force build
+javac -encoding UTF-8 -d build src/KeepSelection.java src/PageMotion.java KeepSelectionTest.java PageMotionTest.java
+java -cp build org.shiguang.album.KeepSelectionTest
+java -cp build org.shiguang.album.PageMotionTest
+```

@@ -1,0 +1,300 @@
+package org.shiguang.album;
+import android.content.*;
+import android.net.Uri;
+import android.os.*;
+import android.graphics.*;
+import android.media.*;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.*;
+import java.util.*;
+import java.util.zip.*;
+
+final class Vault {
+ static class Item {
+  String id,tag,name,album,date; long size,offset; boolean video; int bytes,seconds;
+  Item(JSONObject j)throws Exception {
+   id=j.getString("id");tag=j.getString("tag");name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
+   if(!tag.matches("[0-9a-f]{32}")||!id.matches("[0-9a-f]{24}")||size<=0)throw new IOException("预览目录格式错误");
+   offset=j.optLong("offset",-1);bytes=j.optInt("bytes",0);seconds=j.optInt("seconds",0);
+  }
+ }
+ static List<Item> parse(String json)throws Exception {
+  List<Item> list=new ArrayList<>();
+  JSONArray a=new JSONArray(json);
+  for(int i=0;i<a.length();i++)list.add(new Item(a.getJSONObject(i)));
+  return list;
+ }
+ final Tunnel tunnel=new Tunnel();
+ final Context ctx;
+ final SharedPreferences pref;
+ final File folder,catalog;
+ volatile List<Item> list=Collections.emptyList();
+ volatile Map<String,Item> packed=Collections.emptyMap();
+ volatile FileInputStream stream;
+ volatile long base;
+ final SSLSocketFactory tls;
+ Vault(Context c)throws Exception {
+  ctx=c.getApplicationContext();pref=ctx.getSharedPreferences("album",0);
+  folder=new File(ctx.getFilesDir(),"small");folder.mkdirs();catalog=new File(ctx.getFilesDir(),"online.json");
+  SSLContext ssl=SSLContext.getInstance("TLS");
+  ssl.init(null,new TrustManager[]{new X509TrustManager(){
+   public void checkClientTrusted(X509Certificate[] a,String s)throws java.security.cert.CertificateException{throw new java.security.cert.CertificateException();}
+   public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+   public void checkServerTrusted(X509Certificate[] a,String s)throws java.security.cert.CertificateException{
+    try{a[0].checkValidity();if(valid(a[0]))return;}catch(Exception ignored){}
+    throw new java.security.cert.CertificateException("不是配套电脑证书");
+   }
+  }},new SecureRandom());tls=ssl.getSocketFactory();
+ }
+ static boolean valid(java.security.cert.Certificate cert)throws Exception{
+  byte[] h=MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
+  StringBuilder s=new StringBuilder();for(byte b:h)s.append(String.format(Locale.US,"%02x",b&255));
+  return Pin.VALUE.equals(s.toString());
+ }
+ void load()throws Exception{
+  String saved=pref.getString("pack","");
+  Exception failure=null;
+  if(!saved.isEmpty())try{open(Uri.parse(saved));}catch(Exception e){failure=e;}
+  if(catalog.exists())list=parse(new String(read(new FileInputStream(catalog),32000000),"UTF-8"));
+  if(failure!=null)throw new IOException("请重新选择 Download 中的离线包");
+ }
+ synchronized void open(Uri uri)throws Exception{
+  ParcelFileDescriptor p=ctx.getContentResolver().openFileDescriptor(uri,"r");
+  FileInputStream input=new ParcelFileDescriptor.AutoCloseInputStream(p);
+  try{
+   DataInputStream d=new DataInputStream(input);byte[] magic=new byte[8];d.readFully(magic);
+   if(!new String(magic,"US-ASCII").equals("SGALBUM1"))throw new IOException("请选择 .sgalbum 离线包");
+   int len=d.readInt();if(len<2||len>32000000)throw new IOException("离线包无效");
+   byte[] b=new byte[len];d.readFully(b);
+   List<Item> items=parse(new String(b,"UTF-8"));
+   Map<String,Item> map=new HashMap<>();
+   long max=input.getChannel().size()-12-len;
+   for(Item x:items){
+    if(x.bytes<=0||x.bytes>2000000||x.offset<0||x.offset>max-x.bytes)throw new IOException("离线包不完整");
+    map.put(x.tag,x);
+   }
+   if(stream!=null)stream.close();
+   stream=input;packed=map;base=12L+len;
+   if(!catalog.exists())list=items;
+   pref.edit().putString("pack",uri.toString()).commit();
+  }catch(Exception e){input.close();throw e;}
+ }
+ File small(Item x){return new File(folder,x.tag+".jpg");}
+ synchronized byte[] blob(Item x)throws Exception {
+  if(small(x).isFile())return read(new FileInputStream(small(x)),2000000);
+  Item entry=packed.get(x.tag);
+  if(entry==null)return read(new FileInputStream(small(x)),2000000);
+  ByteBuffer b=ByteBuffer.allocate(entry.bytes);
+  FileChannel ch=stream.getChannel();
+  while(b.hasRemaining())if(ch.read(b,base+entry.offset+b.position())<=0)throw new EOFException();
+  return b.array();
+ }
+ Bitmap thumb(Item x){
+  try{byte[] b=blob(x);return BitmapFactory.decodeByteArray(b,0,b.length);}catch(Exception e){return null;}
+ }
+ static byte[] read(InputStream source,int max)throws IOException{
+  try(InputStream in=source;ByteArrayOutputStream bytes=new ByteArrayOutputStream()){
+   byte[] buf=new byte[32768];int n;
+   while((n=in.read(buf))!=-1){if(bytes.size()+n>max)throw new IOException("数据过大");bytes.write(buf,0,n);}
+   return bytes.toByteArray();
+  }
+ }
+ String address(){return pref.getString("host","");}
+ String token(){return pref.getString("token","");}
+ long lastSignal;
+ String lastIp="";
+ static String hex(byte[] b){
+  StringBuilder s=new StringBuilder();
+  for(byte v:b){s.append(Character.forDigit((v>>4)&15,16));s.append(Character.forDigit(v&15,16));}
+  return s.toString();
+ }
+ synchronized void announce(String host,String key){
+  try{
+   String ip=Tunnel.wifi();
+   if(ip.isEmpty()||host.isEmpty()||key.isEmpty()||host.startsWith("127.")||!host.equals(address())||!key.equals(token()))return;
+   long now=SystemClock.elapsedRealtime();
+   if(ip.equals(lastIp)&&now-lastSignal<4500)return;
+   lastIp=ip;lastSignal=now;
+   String message="SG1|"+ip+"|"+(System.currentTimeMillis()/1000)+"|"+UUID.randomUUID().toString().replace("-","");
+   javax.crypto.Mac mac=javax.crypto.Mac.getInstance("HmacSHA256");
+   mac.init(new javax.crypto.spec.SecretKeySpec(MessageDigest.getInstance("SHA-256").digest(key.getBytes("US-ASCII")),"HmacSHA256"));
+   byte[] data=(message+"|"+hex(mac.doFinal(message.getBytes("US-ASCII")))).getBytes("US-ASCII");
+   try(DatagramSocket socket=new DatagramSocket(0,InetAddress.getByName(ip))){
+    DatagramPacket packet=new DatagramPacket(data,data.length,InetAddress.getByName(host),18766);
+    socket.send(packet);socket.send(packet);
+   }
+  }catch(Exception ignored){}
+ }
+ byte[] people()throws Exception {
+  byte[] result=get("people",5000000);new JSONArray(new String(result,"UTF-8"));
+  save(new File(ctx.getFilesDir(),"people.json"),result);return result;
+ }
+ byte[] savedPeople()throws Exception{return read(new FileInputStream(new File(ctx.getFilesDir(),"people.json")),5000000);}
+ List<String> find(String query)throws Exception{
+  String key=hex(MessageDigest.getInstance("SHA-256").digest(query.getBytes("UTF-8")));
+  File file=new File(ctx.getCacheDir(),"scene-"+key);
+  byte[] data;
+  try{
+   data=get("find?q="+URLEncoder.encode(query,"UTF-8"),100000);
+   new JSONArray(new String(data,"UTF-8"));save(file,data);
+   File[] entries=ctx.getCacheDir().listFiles(f->f.getName().startsWith("scene-"));
+   if(entries!=null&&entries.length>40){Arrays.sort(entries,Comparator.comparingLong(File::lastModified));for(int i=0;i<entries.length-40;i++)entries[i].delete();}
+  }catch(Exception e){if(!file.isFile())throw e;data=read(new FileInputStream(file),100000);key="offline";}
+  JSONArray a=new JSONArray(new String(data,"UTF-8"));
+  List<String> result=new ArrayList<>();
+  result.add(key.equals("offline")?"上次结果":"画面相似度");
+  for(int i=0;i<a.length();i++)result.add(a.getString(i));
+  return result;
+ }
+
+
+ volatile String directHost="";
+ HttpsURLConnection request(String host,String path,String key,String code,long start,long end)throws Exception{
+  if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":"))throw new IOException("请填写电脑的 IPv4 地址");
+  // A paired, certificate-pinned loopback bridge can be supplied over USB.
+  if(!key.isEmpty()&&code==null){
+   try(Socket test=new Socket()){
+    test.connect(new InetSocketAddress("127.0.0.1",18768),120);
+    return send("127.0.0.1:18768",path,key,null,start,end);
+   }catch(IOException ignored){}
+  }
+  try{tunnel.start(host);}catch(Exception ignored){}
+  if(start<=0)announce(host,key);
+  boolean reverse=host.equals(tunnel.host)&&(!tunnel.pool.isEmpty()||!tunnel.active.isEmpty());
+  if(!reverse&&host.equals(tunnel.host)&&!host.equals(directHost)){
+   for(int n=0;n<22&&tunnel.pool.isEmpty();n++)Thread.sleep(100);
+   reverse=!tunnel.pool.isEmpty();
+  }
+  String route=reverse?"127.0.0.1:"+tunnel.loop.getLocalPort():host+":18765";
+  try{
+   HttpsURLConnection c=send(route,path,key,code,start,end);
+   if(!reverse)directHost=host;
+   return c;
+  }
+  catch(IOException e){
+   directHost="";
+   if(e.getMessage()!=null&&(e.getMessage().startsWith("配对")||e.getMessage().startsWith("请用")||e.getMessage().startsWith("目录")))throw e;
+   if(host.equals(tunnel.host)&&!tunnel.pool.isEmpty())return send("127.0.0.1:"+tunnel.loop.getLocalPort(),path,key,code,start,end);
+   throw e;
+  }
+ }
+ HttpsURLConnection send(String host,String path,String key,String code,long start,long end)throws Exception{
+  HttpsURLConnection c=(HttpsURLConnection)new URL("https://"+host+"/"+path).openConnection(Proxy.NO_PROXY);
+  c.setSSLSocketFactory(tls);
+  c.setHostnameVerifier((h,s)->{try{return valid(s.getPeerCertificates()[0]);}catch(Exception e){return false;}});
+  c.setInstanceFollowRedirects(false);c.setUseCaches(false);
+  c.setConnectTimeout(4500);c.setReadTimeout(25000);
+  c.setRequestProperty("Accept-Encoding","identity");
+  if(!key.isEmpty())c.setRequestProperty("Authorization","Bearer "+key);
+  if(start>=0)c.setRequestProperty("Range","bytes="+start+"-"+end);
+  if(code!=null){
+   c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(8);
+   try(OutputStream out=c.getOutputStream()){out.write(code.getBytes("US-ASCII"));}
+  }
+  int n=c.getResponseCode();
+  if(n!=((start>=0)?206:200)){
+   c.disconnect();
+   throw new IOException(n==503?"电脑正在准备画面索引，请稍后再试":n==401?"请用电脑上的新配对码连接":n==403?"配对码错误或过期，请在电脑上换新码":n==404||n==409?"目录有变化，请刷新同步":"连接失败 "+n);
+  }
+  return c;
+ }
+ final ThreadLocal<Boolean> usb=new ThreadLocal<>();
+ byte[] get(String path,int max)throws Exception{
+  if(Boolean.TRUE.equals(usb.get()))return read(send("127.0.0.1:18769",path,token(),null,-1,-1).getInputStream(),max);
+  return read(request(address(),path,token(),null,-1,-1).getInputStream(),max);
+ }
+ void connect(String host,String code)throws Exception{
+  String key=token();
+  if(code.length()>0){
+   if(!code.matches("[0-9]{8}"))throw new IOException("请输入 8 位配对码");
+   byte[] b=read(request(host,"pair","",code,-1,-1).getInputStream(),4000);
+   key=new JSONObject(new String(b,"UTF-8")).getString("token");
+  }
+  if(key.isEmpty())throw new IOException("首次连接需输入电脑上的 8 位配对码");
+  read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
+  pref.edit().putString("host",host).putString("token",key).commit();
+ }
+ interface Progress{void report(int done,int total);}
+ static void save(File f,byte[] b)throws IOException{
+  File tmp=new File(f.getPath()+".part");
+  try(FileOutputStream out=new FileOutputStream(tmp)){out.write(b);}
+  if(!tmp.renameTo(f))throw new IOException("空间不足，未保存");
+ }
+ boolean validPreview(byte[] data){
+  int n=data.length;
+  if(n<4||data[n-2]!=(byte)255||data[n-1]!=(byte)217)return false;
+  BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
+  BitmapFactory.decodeByteArray(data,0,n,opt);
+  return opt.outWidth>0&&opt.outHeight>0;
+ }
+ int sync(Progress progress)throws Exception{
+  byte[] meta=get("catalog",32000000);
+  List<Item> next=parse(new String(meta,"UTF-8"));
+  if(next.isEmpty()&&!list.isEmpty())throw new IOException("电脑目录为空，请重新扫描");
+  List<String> need=new ArrayList<>();
+  for(Item x:next){
+   if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+   try{if(validPreview(blob(x)))continue;}catch(Exception ignored){}
+   need.add(x.tag);
+  }
+  for(int i=0;i<need.size();i+=32){
+   if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+   List<String> slice=need.subList(i,Math.min(i+32,need.size()));
+   progress.report(i,need.size());
+   try(ZipInputStream z=new ZipInputStream(new ByteArrayInputStream(get("batch/"+String.join(",",slice),12000000)))){
+    ZipEntry entry;Set<String> seen=new HashSet<>();
+    while((entry=z.getNextEntry())!=null){
+     if(!seen.add(entry.getName())||!slice.contains(entry.getName())||entry.getSize()<1||entry.getSize()>2000000)throw new IOException("预览格式不正确");
+     byte[] data=new byte[(int)entry.getSize()];new DataInputStream(z).readFully(data);
+     if(!validPreview(data))throw new IOException("预览损坏，请重新同步");
+     save(new File(folder,entry.getName()+".jpg"),data);
+    }
+    if(seen.size()!=slice.size())throw new IOException("部分预览未生成，请重试同步");
+   }
+  }
+  save(catalog,meta);list=next;
+  return need.size();
+ }
+ Bitmap original(Item x)throws Exception{
+  byte[] data=get("media/"+x.tag,100000000);
+  BitmapFactory.Options opts=new BitmapFactory.Options();
+  opts.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,opts);
+  if(opts.outWidth<1)throw new IOException("手机无法解码此格式");
+  opts.inJustDecodeBounds=false;opts.inSampleSize=1;
+  while((long)opts.outWidth*opts.outHeight/opts.inSampleSize/opts.inSampleSize>18000000)opts.inSampleSize*=2;
+  Bitmap im=BitmapFactory.decodeByteArray(data,0,data.length,opts);
+  if(im==null)throw new IOException("无法解码照片");
+  int o=1;
+  try{o=new ExifInterface(new ByteArrayInputStream(data)).getAttributeInt(ExifInterface.TAG_ORIENTATION,1);}catch(Exception ignored){}
+  Matrix m=new Matrix();if(o==6||o==5)m.postRotate(90);if(o==3||o==4)m.postRotate(180);if(o==8||o==7)m.postRotate(-90);
+  if(o==2||o==4||o==5||o==7)m.postScale(-1,1);
+  return m.isIdentity()?im:Bitmap.createBitmap(im,0,0,im.getWidth(),im.getHeight(),m,true);
+ }
+ class Video extends MediaDataSource{
+  final Item x; volatile boolean stopped;long start=-1;byte[] block;byte[] first;
+  Video(Item item){x=item;}
+  public long getSize(){return x.size;}
+  public synchronized int readAt(long p,byte[] buffer,int off,int len)throws IOException{
+   if(stopped||p>=x.size)return -1;if(len==0)return 0;
+   try{
+    if(first!=null&&p<first.length){
+     int size=Math.min(len,first.length-(int)p);System.arraycopy(first,(int)p,buffer,off,size);return size;
+    }
+    if(block==null||p<start||p>=start+block.length){
+     long end=Math.min(x.size-1,p+1048575);
+     byte[] data=read(request(address(),"media/"+x.tag,token(),null,p,end).getInputStream(),1048576);
+     if(data.length!=end-p+1)throw new EOFException();
+     start=p;block=data;if(p==0)first=data;
+    }
+    int n=Math.min(len,block.length-(int)(p-start));System.arraycopy(block,(int)(p-start),buffer,off,n);return n;
+   }catch(Exception ex){throw new IOException(ex);}
+  }
+  public void close(){stopped=true;}
+ }
+}
