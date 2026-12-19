@@ -267,6 +267,7 @@ html{scrollbar-gutter:stable}
 .photoSheet>.grid,.photoSheet>.datehead{position:absolute;left:0;right:0;margin:0}
 .photoSheet>.grid{grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:6px;contain:layout style}
 .photoSheet>.datehead{height:30px}
+.photoSheet>.datehead.pinDay{position:fixed;left:var(--pin-left);right:auto;width:var(--pin-width);height:42px;background:var(--bg);z-index:3}
 .photoSheet>.datehead h2{margin:0}
 .photoSheet .tile{width:100%;min-width:0}
 html, .navScroll{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 50%,transparent) transparent}
@@ -513,7 +514,7 @@ const guideSteps=[
  ['#phoneHub','连接手机','无线看原图时点「开启只读连接」，已配对手机打开 App 就会重连。导入新照片请选择「数据线同步」，同步会保留手机原件。'],
  ['#manage','相册管理','在「跨设备删除同步」分别核对手机和 U 盘。手机长按预览，U 盘确认后永久删除。'],
  ['#sources','只看一个文件夹','这里可以打开手机、杭州、长隆等目录，包含下面的子文件夹。以后在相册目录下新建文件夹并放入照片，也会自动出现。'],
- ['[data-nav="all"]','沿时间线回看','日期按本地时间自动更新，跨日无需刷新。地点汇总当天有定位的照片。上下拖动右侧滑块，松开跳到该月。按文件名或相似度排序时隐藏时间轴。','all'],
+ ['[data-nav="all"]','沿时间线回看','日期和地点随滚动固定在顶部，到下一天时自动替换。地点汇总当天有定位的照片。上下拖动右侧滑块，松开跳到该月。按文件名或相似度排序时隐藏时间轴。','all'],
  ['.search','组合筛选','输入文件名、文件夹、日期或类型。试试「长隆 视频」，空格分隔的条件需要同时满足。','filter'],
  ['#visualForm','用一句话找画面','从左侧点「画面搜索」，输入「海边日落」或「多人合照」，按回车。最多显示 60 张相似照片，右上角还能限定文件夹或日期。','visual'],
  ['[data-nav="docs"]','复核疑似证件','电脑从原相册初筛证件、卡片和证件照。手机清理时默认保护候选项，仍可能有误判或遗漏，重要照片请在手机上标记保留。'],
@@ -1208,7 +1209,7 @@ function updateSheet(resizing=true){
   const anchor=resizing&&s.rows.length&&y>0?s.rows[rowAt(s.rows,y)]:null
   const fraction=anchor?Math.min(1,(y-anchor.y)/anchor.h):0
   if(s.cols!==cols){
-   s.rows=[];s.indices=[]
+   s.rows=[];s.indices=[];s.days=[]
    for(let i=0;i<filtered.length;){
     let end=i+1
     const day=filtered[i].date.slice(0,10)
@@ -1218,7 +1219,7 @@ function updateSheet(resizing=true){
      s.rows.push({day:group,start:i})
     }else if(!s.dates)end=filtered.length
     else while(end<filtered.length&&filtered[end].date.startsWith(day))end++
-    if(s.dates)s.rows.push({day,start:i})
+    if(s.dates){s.days.push(s.rows.length);s.rows.push({day,start:i})}
     for(;i<end;){
      const stop=Math.min(end,i+cols)
      for(let j=i;j<stop;j++)s.indices[j]=s.rows.length
@@ -1236,6 +1237,7 @@ function updateSheet(resizing=true){
    row.h=row.day?(height?74:42):pitch
    height+=row.h
   }
+  s.headers=s.days.map(i=>({i,y:s.rows[i].y+(i?32:0)}))
   s.node.style.height=height+'px'
   if(anchor){
    let k=s.indices[anchor.start]
@@ -1254,7 +1256,10 @@ function updateSheet(resizing=true){
  const start=rowAt(s.rows,y-buffer),end=rowAt(s.rows,y+innerHeight+buffer)
  const keep=new Set()
  let next=null
+ const hd=s.headers||[],k=hd.length&&y>=0?rowAt(hd,y):-1
+ const pin=k<0?-1:hd[k].i
  for(let i=end;i>=start;i--){
+
   const row=s.rows[i],key=row.day?'d'+row.start:'p'+row.start+'-'+row.end
   keep.add(key)
   let el=s.mounted.get(key)
@@ -1272,9 +1277,24 @@ function updateSheet(resizing=true){
    s.node.insertBefore(el,next)
    s.mounted.set(key,el)
   }
+  if(i===pin)continue
+  if(row.day)el.classList.remove('pinDay')
   const top=(row.day&&row.start?row.y+32:row.y)+'px'
   if(el.style.top!==top)el.style.top=top
   next=el
+ }
+ if(pin>=0){
+  const row=s.rows[pin],key='d'+row.start
+  keep.add(key)
+  let el=s.mounted.get(key)
+  if(!el){
+   const t=document.createElement('template');t.innerHTML=dayCaption(row.day)
+   el=t.content.firstElementChild;s.node.append(el);s.mounted.set(key,el)
+  }
+  el.classList.add('pinDay')
+  el.style.setProperty('--pin-left',box.left+'px')
+  el.style.setProperty('--pin-width',width+'px')
+  el.style.top=Math.min(0,(hd[k+1]?.y??Infinity)-42-y)+'px'
  }
  for(const [key,el] of s.mounted){
   if(keep.has(key))continue

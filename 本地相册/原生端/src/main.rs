@@ -161,6 +161,8 @@ const NAV: [(Mode, &str, &str); 7] = [
 #[derive(Default)]
 struct LayoutData {
     rows: Vec<(usize, usize, f32, String)>,
+    days: Vec<usize>,
+    pinned: Option<(usize, f32)>,
     marks: Vec<(String, f32)>,
     height: f32,
     width: f32,

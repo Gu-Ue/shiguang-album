@@ -76,6 +76,7 @@ public class Main extends Activity {
   if(v.section==1)manage();
   if(v.section==2)choosePerson();
   if(v.section==3)connectDialog();
+  if(v.section==4)chooseAlbum();
   if(v.step>=0)root.post(()->{tour();guide.page(v.step);});
  }
  final ExecutorService jobs=Executors.newSingleThreadExecutor(),images=Executors.newFixedThreadPool(3),media=Executors.newFixedThreadPool(2);
@@ -179,7 +180,7 @@ public class Main extends Activity {
   LinearLayout link=section(body,"离线浏览");
   toolRow(link,d,"导入离线包",this::pick);
   LinearLayout help=section(body,"使用帮助");
-  toolRow(help,d,"使用教程",()->{hideSearch();root.post(this::tour);});
+  toolRow(help,d,"使用教程",()->{root.post(this::tour);});
   d.setContentView(scroll);d.show();
  }
  void startSelection(int first){
@@ -283,7 +284,7 @@ public class Main extends Activity {
   search.setSingleLine(true);search.setBackground(fill(night?placeholder:0xffeaf0eb,14));pad(search,13,10);
   search.addTextChangedListener(new TextWatcher(){public void onTextChanged(CharSequence s,int a,int b,int c){q=s.toString().toLowerCase(Locale.ROOT).trim();filter();}public void beforeTextChanged(CharSequence s,int a,int b,int c){} public void afterTextChanged(Editable e){}});
   add(find,search,0,dp(46),1,2);add(find,button("搜画面",true,this::sceneDialog),-2,dp(46),0,2);root.addView(find);
-  cols=vault.pref.getInt("columns",3);
+  cols=Math.max(1,Math.min(6,vault.pref.getInt("columns",3)));
   filters=row(false);filters.setBackgroundColor(surface);pad(filters,5,4);
   group=text("",16,fg,false);pad(group,3,7);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
   group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4)sceneDialog();else if(tab==1)chooseAlbum();});
@@ -296,8 +297,12 @@ public class Main extends Activity {
   grid=new PinchGrid();grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
   grid.setVerticalScrollBarEnabled(false);pad(grid,4,2);grid.setAdapter(adapter);stack.addView(grid);
   empty=text("先打开离线包\n\n点「管理 → 导入离线包」，在下载目录选择\nShiguang-5319.sgalbum\n\n也可连接电脑同步预览。\n不会自动删除手机原件。",16,muted,false);
-  empty.setGravity(Gravity.CENTER);empty.setLineSpacing(dp(3),1);stack.addView(empty);grid.setEmptyView(empty);months=new MonthRail(this,stack);
-  grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));}});
+  empty.setGravity(Gravity.CENTER);empty.setLineSpacing(dp(3),1);stack.addView(empty);grid.setEmptyView(empty);pinned=new FrameLayout(this);
+  pinned.setBackgroundColor(bg);pinned.setClickable(true);pinned.setVisibility(View.GONE);
+  pinned.setClipToPadding(false);pinned.setPadding(dp(4),0,dp(4),0);
+  stack.addView(pinned,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+  months=new MonthRail(this,stack);
+  grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));pinDay();}});
   root.addView(filters);
   selectionBottom=row(false);selectionBottom.setBackgroundColor(surface);pad(selectionBottom,10,9);
   removeKeep=button("取消保留",false,()->changeKeep(false));add(selectionBottom,removeKeep,0,dp(50),1,4);
@@ -424,8 +429,8 @@ public class Main extends Activity {
     Person p=matches.get(pos);LinearLayout card=row(true);card.setGravity(Gravity.CENTER);pad(card,1,5);
     ImageView pic=new ImageView(Main.this);pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
     pic.setBackground(fill(pale,80));pic.setClipToOutline(true);add(card,pic,dp(82),dp(82),0,3);
-    TextView title=text(p.name.isEmpty()?"未命名":p.name,14,fg,true);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);card.addView(title);
-    card.addView(text(p.ids.size()+" 张",12,muted,false));
+    TextView title=text(p.name.isEmpty()?"未命名":p.name,14,fg,true);title.setGravity(Gravity.CENTER);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);card.addView(title);
+    TextView amount=text(p.ids.size()+" 张",12,muted,false);amount.setGravity(Gravity.CENTER);card.addView(amount);
     images.execute(()->{
      Vault.Item file=files.get(p.cover);if(file==null)return;
      Bitmap im=vault.thumb(file);if(im==null)return;
@@ -439,13 +444,14 @@ public class Main extends Activity {
   };
   faces.setAdapter(fa);
   faces.setOnItemClickListener((p,v,i,id)->{
-   Person a=matches.get(i);dlg.dismiss();setResults(3,a.name.isEmpty()?"未命名人物":a.name,a.ids);
+   if(i<0||i>=matches.size())return;Person a=matches.get(i);dlg.dismiss();setResults(3,a.name.isEmpty()?"未命名人物":a.name,a.ids);
   });
   query.addTextChangedListener(new TextWatcher(){
    public void onTextChanged(CharSequence s,int start,int before,int count){matches.clear();for(Person p:people)if(p.name.toLowerCase(Locale.ROOT).contains(s.toString().trim().toLowerCase(Locale.ROOT)))matches.add(p);fa.notifyDataSetChanged();}
    public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void afterTextChanged(Editable e){}
   });
-  add(body,faces,-1,0,1,0);dlg.setContentView(body);dlg.show();
+  TextView noFace=text("没有匹配的人物，试试其他名字",16,muted,false);noFace.setGravity(Gravity.CENTER);
+  add(body,faces,-1,0,1,0);add(body,noFace,-1,0,1,0);faces.setEmptyView(noFace);dlg.setContentView(body);dlg.show();
  }
  void setResults(int type,String title,List<String> ids){
   hideSearch();tab=type;resultTitle=title;results.clear();int rank=0;for(String id:ids)results.put(id,rank++);
@@ -476,12 +482,65 @@ public class Main extends Activity {
  }
 
 
+ String albumLabel(String path){
+  String leaf=path.substring(path.lastIndexOf('/')+1);
+  switch(leaf){
+   case "Camera":return "相机";
+   case "Screenshots":return "屏幕截图";
+   case "ScreenRecords":case "ScreenRecorder":return "屏幕录制";
+   case "Pictures":return "图片";
+   case "Movies":return "影片";
+   case "Download":return "下载";
+   case "Bluetooth":return "蓝牙";
+   default:return leaf;
+  }
+ }
  void chooseAlbum(){
-  Map<String,Integer> m=new TreeMap<>();
-  for(Vault.Item x:vault.list)m.put(x.album,m.getOrDefault(x.album,0)+1);
-  List<String> names=new ArrayList<>(m.keySet());String[] labels=new String[names.size()];
-  for(int i=0;i<names.size();i++)labels[i]=names.get(i).replace("手机/导入/","手机/")+"   ("+m.get(names.get(i))+")";
-  new AlertDialog.Builder(this).setTitle("选择相册").setItems(labels,(d,i)->{album=names.get(i);go(1);}).setNegativeButton("取消",null).show();
+  Map<String,Integer> counts=new TreeMap<>();
+  for(Vault.Item x:vault.list)counts.merge(x.album,1,Integer::sum);
+  List<String> all=new ArrayList<>(counts.keySet());
+  Map<String,Integer> repeats=new HashMap<>();
+  for(String path:all)repeats.merge(albumLabel(path),1,Integer::sum);
+  all.sort(Comparator.comparingInt((String path)->path.endsWith("/DCIM/Camera")?0:path.contains("/MyAlbums/")?1:2)
+    .thenComparing(this::albumLabel,java.text.Collator.getInstance(Locale.CHINA)));
+  List<String> visible=new ArrayList<>(all);
+  Dialog dlg=sectionDialog(4);
+  LinearLayout body=row(true);pad(body,16,12);
+  LinearLayout top=row(false);top.addView(button("‹ 返回",false,dlg::dismiss));
+  add(top,text("我的相册",21,fg,true),0,-2,1,10);body.addView(top);
+  EditText input=new EditText(this);input.setSingleLine();input.setHint("搜索相册名或目录");body.addView(input);
+  ListView list=new ListView(this);list.setDivider(null);
+  BaseAdapter items=new BaseAdapter(){
+   public int getCount(){return visible.size();}
+   public String getItem(int i){return visible.get(i);}
+   public long getItemId(int i){return i;}
+   public View getView(int i,View old,ViewGroup parent){
+    String path=getItem(i),label=albumLabel(path);
+    LinearLayout cell=row(false);pad(cell,10,14);
+    if(tab==1&&path.equals(album))cell.setBackground(fill(pale,13));
+    LinearLayout info=row(true);add(cell,info,0,-2,1,0);
+    TextView title=text(label,17,fg,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);info.addView(title);
+    if(repeats.get(label)>1){
+     String parentName=path.contains("/")?path.substring(0,path.lastIndexOf('/')):"根目录";
+     TextView hint=text(parentName,13,muted,false);hint.setSingleLine();hint.setEllipsize(TextUtils.TruncateAt.MIDDLE);info.addView(hint);
+    }
+    cell.addView(text("   "+counts.get(path)+" 项   ›",14,muted,false));return cell;
+   }
+  };
+  list.setAdapter(items);
+  list.setOnItemClickListener((v,c,i,id)->{if(i>=0&&i<visible.size()){album=visible.get(i);dlg.dismiss();go(1);}});
+  TextView none=text("没有匹配的相册",16,muted,false);none.setGravity(Gravity.CENTER);
+  add(body,list,-1,0,1,0);add(body,none,-1,0,1,0);list.setEmptyView(none);
+  input.addTextChangedListener(new TextWatcher(){
+   public void onTextChanged(CharSequence q,int a,int b,int c){
+    String term=q.toString().trim().toLowerCase(Locale.ROOT);visible.clear();
+    for(String name:all)if((albumLabel(name)+" "+name).toLowerCase(Locale.ROOT).contains(term))visible.add(name);
+    items.notifyDataSetChanged();
+   }
+   public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+   public void afterTextChanged(Editable v){}
+  });
+  dlg.setContentView(body);dlg.show();
  }
  void filter(){
   if(grid==null||selection.active)return;
@@ -499,18 +558,43 @@ public class Main extends Activity {
   if(tab==4)Collections.sort(next,Comparator.comparingInt(x->results.get(x.id)));
   shown=next;nav();
   if(!vault.list.isEmpty())empty.setText(tab==6?"还没有保留项目。\n回到照片，点选择或长按缩略图。":"没有匹配的照片或视频");
-  group.setText(tab==3||tab==4?resultTitle+"   ·   "+next.size()+" 项":tab==1?album.substring(album.lastIndexOf('/')+1)+"  ·  "+next.size()+" 项":next.size()+" 项");
+  group.setText(tab==3||tab==4?resultTitle+"   ·   "+next.size()+" 项":tab==1?albumLabel(album)+"  ·  "+next.size()+" 项":next.size()+" 项");
   adapter.rebuild();months.reset();adapter.notifyDataSetChanged();grid.setSelectionFromTop(0,0);
+ }
+ FrameLayout pinned;
+ int pinnedIndex=-1;
+ void pinDay(){
+  if(pinned==null)return;
+  int first=grid.getFirstVisiblePosition();
+  List<GridAdapter.DayRow> rows=adapter.rows;
+  if(tab==4||first>=rows.size()||grid.getChildCount()==0||
+     rows.get(first).heading&&grid.getChildAt(0).getTop()>=0){
+   pinned.setVisibility(View.GONE);return;
+  }
+  int header=rows.get(first).header;
+  if(header<0||header>=rows.size()||!rows.get(header).heading){pinned.setVisibility(View.GONE);return;}
+  if(pinnedIndex!=header){
+   pinnedIndex=header;
+   LinearLayout v=(LinearLayout)adapter.getView(header,null,grid);
+   v.setPadding(dp(10),dp(6),dp(20),dp(8));
+   pinned.removeAllViews();pinned.addView(v,new FrameLayout.LayoutParams(-1,-2));
+  }
+  pinned.setVisibility(View.VISIBLE);
+  int shift=0;
+  for(int j=1;j<grid.getChildCount()&&first+j<rows.size();j++){
+   if(rows.get(first+j).heading){shift=Math.min(0,grid.getChildAt(j).getTop()-pinned.getHeight());break;}
+  }
+  pinned.setTranslationY(shift);
  }
  class GridAdapter extends BaseAdapter {
   final ArrayList<DayRow> rows=new ArrayList<>();
   int[] positionByPhoto=new int[0];
   class DayRow{
-   int start,end;boolean heading;String day,area;
+   int start,end,header;boolean heading;String day,area;
    DayRow(int a,int b,boolean head,String date,String place){start=a;end=b;heading=head;day=date;area=place;}
   }
   void rebuild(){
-   rows.clear();positionByPhoto=new int[shown.size()];
+   pinnedIndex=-1;if(pinned!=null)pinned.setVisibility(View.GONE);rows.clear();positionByPhoto=new int[shown.size()];
    for(int i=0;i<shown.size();){
     String day=shown.get(i).date.substring(0,10);
     int end=i;LinkedHashSet<String> names=new LinkedHashSet<>();
@@ -525,6 +609,7 @@ public class Main extends Activity {
      for(int k=a;k<b;k++)positionByPhoto[k]=k==i?section:rows.size();
      rows.add(new DayRow(a,b,false,day,""));
     }
+    for(int r=section;r<rows.size();r++)rows.get(r).header=section;
     i=end;
    }
   }
@@ -675,6 +760,7 @@ public class Main extends Activity {
      }
     }
   }
+  pinnedIndex=-1;pinDay();
   java.time.ZonedDateTime now=java.time.ZonedDateTime.now();
   long wait=java.time.Duration.between(now,now.toLocalDate().plusDays(1).atStartOfDay(now.getZone())).toMillis();
   handler.postDelayed(dayTick,Math.max(100,wait+100));
@@ -1014,7 +1100,7 @@ public class Main extends Activity {
   timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onProgressChanged(SeekBar b,int v,boolean u){}
    public void onStartTrackingTouch(SeekBar b){}
-   public void onStopTrackingTouch(SeekBar b){if(player!=null)player.seekTo(b.getProgress());}
+   public void onStopTrackingTouch(SeekBar b){if(player!=null&&timeline==b&&b.isEnabled())try{player.seekTo(b.getProgress());}catch(IllegalStateException ignored){}}
   });
   screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
    public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){
@@ -1044,7 +1130,7 @@ public class Main extends Activity {
   float f=Math.min(v.getWidth()/w,v.getHeight()/h);
   Matrix m=new Matrix();m.setScale(f*w/v.getWidth(),f*h/v.getHeight(),v.getWidth()/2f,v.getHeight()/2f);v.setTransform(m);
  }
- protected void onPause(){if(player!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();pause.setText("播放");}super.onPause();}
+ protected void onPause(){try{if(player!=null&&pause!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();pause.setText("播放");}}catch(IllegalStateException ignored){}super.onPause();}
  protected void onStop(){
   unregisterReceiver(clockChange);handler.removeCallbacks(dayTick);
   if(spaceTask!=null)spaceTask.stopped=true;clearReview();foreground=false;handler.removeCallbacks(reconnect);
@@ -1067,7 +1153,7 @@ public class Main extends Activity {
   addContentView(guide,new ViewGroup.LayoutParams(-1,-1));
  }
  void endTour(){
-  if(guide!=null){((ViewGroup)guide.getParent()).removeView(guide);guide=null;}
+  if(guide!=null){Guide old=guide;guide=null;if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
  }
  @Override public void onBackPressed(){if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(tab!=0)go(0);else super.onBackPressed();}
  class Guide extends FrameLayout{
@@ -1085,7 +1171,7 @@ public class Main extends Activity {
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","选一个原文件夹。回到底部「照片」查看全部，点日期右侧的「视频」切换。",()->filters.getChildAt(1)),
    new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑网页上操作。",()->filters.getChildAt(2)),
-   new Tip("按年月滑动","日期随手机时间自动更新，跨日和切回相册都无需刷新。横线旁汇总当天地点。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
+   new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
    new Tip("批量保留","点「选择」或长按缩略图进入多选。逐项勾选或全选当前结果，再点「添加保留」。",()->chooseButton),
    new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->filters.getChildAt(3)),
    new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->filters.getChildAt(4)),

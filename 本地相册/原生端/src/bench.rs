@@ -113,6 +113,31 @@ impl Run {
             c.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
+        if std::env::args().any(|s| s == "--day-test") {
+            if !a.ready || a.layout.days.len() < 4 {
+                return;
+            }
+            self.log[self.stage.to_string()] = json!(a.layout.pinned);
+            if self.stage >= 8 {
+                let _ = fs::write(base().join("原生端/day-test.json"), self.log.to_string());
+                c.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            } else {
+                let (i, offset) = [
+                    (0, 80.),
+                    (1, -16.),
+                    (1, 5.),
+                    (3, 60.),
+                    (1, 100.),
+                    (1, -23.),
+                    (0, 0.),
+                    (0, 0.),
+                ][self.stage as usize];
+                a.layout.jump = Some(a.layout.rows[a.layout.days[i]].2 + offset);
+            }
+            self.stage += 1;
+            return;
+        }
         if std::env::args().any(|s| s == "--select-test") {
             if !a.ready {
                 return;

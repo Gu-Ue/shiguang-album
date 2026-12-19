@@ -20,6 +20,7 @@ final class Vault {
   String id,tag,name,album,date; long size,offset; boolean video; int bytes,seconds;
   Item(JSONObject j)throws Exception {
    id=j.getString("id");tag=j.getString("tag");name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
+   if(date.length()<10||date.charAt(4)!='-'||date.charAt(7)!='-')throw new IOException("预览日期格式不正确");
    if(!tag.matches("[0-9a-f]{32}")||!id.matches("[0-9a-f]{24}")||size<=0)throw new IOException("预览目录格式错误");
    offset=j.optLong("offset",-1);bytes=j.optInt("bytes",0);seconds=j.optInt("seconds",0);
   }

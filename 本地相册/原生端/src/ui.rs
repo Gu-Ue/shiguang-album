@@ -817,6 +817,9 @@ impl App {
                     label.push_str("    ·    ");
                     label.push_str(&places.join("、"))
                 }
+                if !names {
+                    lay.days.push(lay.rows.len());
+                }
                 lay.rows.push((i, i, lay.height, label));
                 lay.height += 49.;
             }
@@ -879,6 +882,7 @@ impl App {
             if let Some(y) = self.layout.jump.take() {
                 scroll = scroll.vertical_scroll_offset(y)
             }
+            let mut pinned = None;
             let out = scroll.show_viewport(u, |u, v| {
                 u.set_min_size(vec2(width, self.layout.height));
                 let origin = u.min_rect().min;
@@ -887,34 +891,59 @@ impl App {
                     .rows
                     .partition_point(|r| r.2 < v.min.y)
                     .saturating_sub(1);
+                let draw_title = |u: &Ui, pos: Pos2, label: &String| {
+                    let painter = u.painter().with_clip_rect(
+                        u.clip_rect()
+                            .intersect(Rect::from_min_size(pos, vec2(width, 49.))),
+                    );
+                    let txt = if !names && label.len() >= 10 && label.is_char_boundary(10) {
+                        format!("{}{}", date_label(&label[..10]), &label[10..])
+                    } else {
+                        label.clone()
+                    };
+                    let r = painter.text(
+                        pos + vec2(1., 20.),
+                        Align2::LEFT_CENTER,
+                        txt,
+                        FontId::proportional(16.),
+                        if names {
+                            accent(u)
+                        } else {
+                            u.visuals().strong_text_color()
+                        },
+                    );
+                    if r.right() + 15. < pos.x + width {
+                        painter.hline(
+                            r.right() + 15.0..=pos.x + width,
+                            pos.y + 20.,
+                            u.visuals().widgets.noninteractive.bg_stroke,
+                        );
+                    }
+                };
+                let k = lay.days.partition_point(|&idx| lay.rows[idx].2 <= v.min.y);
+                let mut content_top = origin.y + v.min.y;
+                if k > 0 {
+                    let active = &lay.rows[lay.days[k - 1]];
+                    let next = lay
+                        .days
+                        .get(k)
+                        .map_or(f32::INFINITY, |&idx| lay.rows[idx].2);
+                    let y = v.min.y.min(next - 49.);
+                    pinned = Some((k - 1, y - v.min.y));
+                    draw_title(u, origin + vec2(0., y), &active.3);
+                    content_top = origin.y + y + 49.;
+                }
+                let mut clip = u.clip_rect();
+                clip.min.y = content_top.max(clip.min.y);
+                u.set_clip_rect(clip);
                 for (a, b, y, label) in &lay.rows[start..] {
                     if *y > v.max.y + 80. {
                         break;
                     }
                     let pos = origin + vec2(0., *y);
                     if !label.is_empty() {
-                        let txt = if !names && label.len() >= 10 && label.is_char_boundary(10) {
-                            format!("{}{}", date_label(&label[..10]), &label[10..])
-                        } else {
-                            label.clone()
-                        };
-                        let r = u.painter().text(
-                            pos + vec2(1., 20.),
-                            Align2::LEFT_CENTER,
-                            txt,
-                            FontId::proportional(16.),
-                            if names {
-                                accent(u)
-                            } else {
-                                u.visuals().strong_text_color()
-                            },
-                        );
-                        if r.right() + 15. < pos.x + width {
-                            u.painter().hline(
-                                r.right() + 15.0..=pos.x + width,
-                                pos.y + 20.,
-                                u.visuals().widgets.noninteractive.bg_stroke,
-                            );
+                        if names || *y > v.min.y {
+                            draw_title(u, pos, label);
                         }
                         continue;
                     }
@@ -925,7 +954,7 @@ impl App {
                             Vec2::splat(lay.cell),
                         );
                         let response = u
-                            .interact(r, u.id().with(&p.id), Sense::click())
+                            .interact(r.intersect(clip), u.id().with(&p.id), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
                         if self.dialog.kind.is_empty() && self.tour == 0 {
                             response.clone().on_hover_text(&p.name);
@@ -1053,6 +1082,7 @@ impl App {
                     }
                 }
             });
+            self.layout.pinned = pinned;
             self.layout.top = out.state.offset.y;
             if self.layout.marks.is_empty() {
                 return;
