@@ -1072,18 +1072,25 @@ public class Main extends Activity {
  @Override public void onBackPressed(){if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(tab!=0)go(0);else super.onBackPressed();}
  class Guide extends FrameLayout{
   int step;
-  final String[][] tips={
-   {"相册管理","电脑点「连接手机」开启只读连接。首次在这里填地址和配对码，以后自动重连。导入原件用电脑「数据线同步」，不会删除手机原件。"},
-   {"调整网格","点这里选择每行 1 到 6 张，或在网格上双指张开、捏合。"},
-   {"按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。"},
-   {"按目录浏览","选一个原文件夹。回到底部「照片」查看全部，点日期右侧的「视频」切换。"},
-   {"按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑网页上操作。"},
-   {"按年月滑动","日期随手机时间自动更新，跨日和切回相册都无需刷新。横线旁汇总当天地点。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。"},
-   {"批量保留","点「选择」或长按缩略图进入多选。逐项勾选或全选当前结果，再点「添加保留」。"},
-   {"取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。"},
-   {"跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。"},
-   {"核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。"},
-   {"看大图和视频","左右拖动预览，轻拨翻页，短拖松手回弹。双击或双指缩放，放大后拖动看细节，缩回后再翻页。连上电脑可看原图或播放视频。"}
+  final class Tip {
+   final String title,description;
+   final java.util.function.Supplier<View> target;
+   Tip(String title,String description,java.util.function.Supplier<View> target){
+    this.title=title;this.description=description;this.target=target;
+   }
+  }
+  final Tip[] tips={
+   new Tip("相册管理","电脑点「连接手机」开启只读连接。首次在这里填地址和配对码，以后自动重连。导入原件用电脑「数据线同步」，不会删除手机原件。",()->filters.getChildAt(4)),
+   new Tip("调整网格","点这里选择每行 1 到 6 张，或在网格上双指张开、捏合。",()->colButton),
+   new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
+   new Tip("按目录浏览","选一个原文件夹。回到底部「照片」查看全部，点日期右侧的「视频」切换。",()->filters.getChildAt(1)),
+   new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑网页上操作。",()->filters.getChildAt(2)),
+   new Tip("按年月滑动","日期随手机时间自动更新，跨日和切回相册都无需刷新。横线旁汇总当天地点。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
+   new Tip("批量保留","点「选择」或长按缩略图进入多选。逐项勾选或全选当前结果，再点「添加保留」。",()->chooseButton),
+   new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->filters.getChildAt(3)),
+   new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->filters.getChildAt(4)),
+   new Tip("核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。",()->filters.getChildAt(4)),
+   new Tip("看大图和视频","左右拖动预览，轻拨翻页，短拖松手回弹。双击或双指缩放，放大后拖动看细节，缩回后再翻页。连上电脑可看原图或播放视频。",()->grid.getChildCount()>0?grid.getChildAt(0):empty)
   };
   LinearLayout card=row(true);
   TextView counter=text("",13,green,true),heading=text("",20,fg,true),body=text("",15,fg,false),prev,next;
@@ -1101,14 +1108,16 @@ public class Main extends Activity {
    addView(card);page(0);
   }
   void page(int i){
+   if(i<0||i>=tips.length)return;
    step=i;counter.setText("使用教程    "+(i+1)+" / "+tips.length);
-   heading.setText(tips[i][0]);body.setText(tips[i][1]);((ScrollView)body.getParent()).scrollTo(0,0);
+   heading.setText(tips[i].title);body.setText(tips[i].description);((ScrollView)body.getParent()).scrollTo(0,0);
    prev.setVisibility(i==0?INVISIBLE:VISIBLE);next.setText(i+1==tips.length?"完成":"下一步");
-   requestLayout();invalidate();announceForAccessibility(tips[i][0]+"。"+tips[i][1]);
+   requestLayout();invalidate();announceForAccessibility(tips[i].title+"。"+tips[i].description);
   }
   RectF hole=new RectF();
   @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
-   View target=new View[]{filters.getChildAt(4),colButton,findButton,filters.getChildAt(1),filters.getChildAt(2),months.getVisibility()==View.VISIBLE?months:grid,chooseButton,filters.getChildAt(3),filters.getChildAt(4),grid.getChildCount()>0?grid.getChildAt(0):empty}[step];
+   View target=tips[step].target.get();
+   if(target==null||!target.isShown())target=grid;
    int[] a=new int[2],o=new int[2];target.getLocationInWindow(a);getLocationInWindow(o);
    int x=a[0]-o[0],y=a[1]-o[1],h=b-t;
    hole.set(x,y,x+target.getWidth(),y+Math.min(target.getHeight(),dp(98)));hole.inset(-dp(2),-dp(2));
