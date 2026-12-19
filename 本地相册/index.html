@@ -332,6 +332,11 @@ body.sidebarClosed:not(.guiding){--edge:0px}
 #toggleSidebar{display:grid;place-items:center;background:transparent;padding:8px;color:var(--ink);border:0}
 #toggleSidebar:hover{background:var(--hover)}
 .albums{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--album-width,236px)),1fr))}
+
+.album[data-album] .cover{position:relative}
+.selecting .album[data-album] .cover:after{content:"";position:absolute;inset:10px auto auto 10px;width:22px;height:22px;display:grid;place-items:center;border-radius:50%;background:#0006;border:1.5px solid white;color:white;font-weight:bold;pointer-events:none}
+.album[data-album][aria-pressed=true] .cover{outline:3px solid var(--accent,var(--green));outline-offset:-3px}
+.selecting .album[data-album][aria-pressed=true] .cover:after{content:"✓";background:#17735c}
 </style>
 <aside>
  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="38" height="38" aria-hidden="true">
@@ -508,7 +513,7 @@ const guideSteps=[
  ['#zoom','放大照片看细节','滚动鼠标滚轮或使用加减按钮缩放。双击放大，再双击或点中间的百分比复位。放大后可按住照片拖动。','preview'],
  ['#reveal','在电脑上找到原件','点「打开并选中文件」，资源管理器会打开原目录并选中文件。「详情」里的「复制路径」能复制完整路径。','preview'],
  ['#compat','视频打不开时','电脑版默认用本机播放器。空格暂停，左右键跳转 5 秒。点「视图」可更改默认播放器。按住 Shift 点视频可在相册内查看详情。','video'],
- ['#selectionbar','批量整理','点「选择」后逐张勾选。移动会改变电脑中的实际位置，删除会移入相册回收站。这里只演示选择状态。','choose'],
+ ['#selectionbar','批量整理','右键或 Ctrl 点选照片、相册，再点可取消。选相册仅包含当前筛选下的文件。移动会改变电脑中的实际位置，删除会移入相册回收站。这里只演示选择状态。','choose'],
  ['#trashnav','找回误删文件','进入相册回收站，30 天内点「恢复」可放回原位置，过期自动永久删除。同名文件不会被覆盖。'],
  ['#refresh','补充新照片','新文件通常会在前台浏览约一分钟内出现。也可以手动扫描。导入手机照片请双击「从手机导入相册.vbs」。'],
  ['#refresh','从手机一键同步','解锁已配对的手机，连接已授权 USB 调试的数据线，双击电脑「从手机导入相册.vbs」。程序校验原件、补齐手机预览，并在指定 U 盘接入时备份。等同步报告出现再拔线。不会自动删除手机原件。'],
@@ -1095,10 +1100,10 @@ function render(){
  terms=query.trim()?query.trim().toLowerCase().split(/\s+/):[]
  nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();$('#title').textContent=mode==='visual'&& (album||source)?albumTitle(album||source)+' · 画面搜索':album?albumTitle(album):source||labels[mode];$('#sort option[value="name"]').disabled=mode==='dates'
 
- $('#sort').hidden=!!ranking||mode==='albums'||mode==='trash';$('#select').hidden=mode==='albums'||mode==='trash';selectionUI();$('#search').disabled=mode==='trash';if(mode==='trash')return;
+ $('#sort').hidden=!!ranking||mode==='albums'||mode==='trash';$('#select').hidden=mode==='trash';selectionUI();$('#search').disabled=mode==='trash';if(mode==='trash')return;
  if(mode==='people'&&!person)return showPeople()
  if(person)$('#title').textContent=person.name||'未命名人物'
- if(mode==='albums'&&!album){let aa=albums().map(([a,items])=>[a,items.filter(matching)]).filter(([,items])=>items.length);$('#subtitle').textContent='';$('#count').textContent=aa.length+' 个相册';$('#content').innerHTML='<div class="albums">'+aa.map(([a,items])=>{const cover=items.reduce((a,b)=>Boolean(a.video)!==Boolean(b.video)?(a.video?b:a):b.date>a.date?b:a);const videos=items.filter(x=>x.video).length;return `<button class="album" title="${esc(a)}" data-album="${esc(a)}"><div class="cover">${documentIds.has(cover.id)||/卡证|证件|卡包|钱包/.test(albumTitle(a))?'<span class="doc-cover"><svg width="50" height="50" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4" fill="none"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8" cy="10" r="2"/><path d="M5 16q3-5 6 0M14 10h5m-5 4h4"/></svg></span>':thumb(cover)}</div><h3>${esc(albumTitle(a))}</h3><p>${items.length} 项${videos?' · '+videos+' 个视频':''}</p></button>`}).join('')+'</div>';return}
+ if(mode==='albums'&&!album){let aa=albums().map(([a,items])=>[a,items.filter(matching)]).filter(([,items])=>items.length);filtered=aa.flatMap(([,items])=>items);$('#subtitle').textContent='';$('#count').textContent=aa.length+' 个相册';$('#content').innerHTML='<div class="albums">'+aa.map(([a,items])=>{const cover=items.reduce((a,b)=>Boolean(a.video)!==Boolean(b.video)?(a.video?b:a):b.date>a.date?b:a);const videos=items.filter(x=>x.video).length;return `<button class="album" aria-pressed="${selected.has(items[0].id)}" title="${esc(a)}" data-album="${esc(a)}"><div class="cover">${documentIds.has(cover.id)||/卡证|证件|卡包|钱包/.test(albumTitle(a))?'<span class="doc-cover"><svg width="50" height="50" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4" fill="none"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8" cy="10" r="2"/><path d="M5 16q3-5 6 0M14 10h5m-5 4h4"/></svg></span>':thumb(cover)}</div><h3>${esc(albumTitle(a))}</h3><p>${items.length} 项${videos?' · '+videos+' 个视频':''}</p></button>`}).join('')+'</div>';return}
  if(mode==='visual'&&!ranking){
   filtered=[];$('#select').hidden=true;$('#sort').hidden=true;$('#count').textContent=''
   $('#subtitle').textContent=album?albumTitle(album):source||''
@@ -1363,7 +1368,32 @@ $('#viewer').addEventListener('close',()=>fileMenu(false))
 function selectionUI(){
  $('#all').hidden=!selecting;$('#select').textContent=selecting?'完成':'选择';$('#selectionbar').hidden=!selected.size;$('#batchAdd').hidden=!!person||!selected.size||!library.some(x=>!x.video&&selected.has(x.id));$('#selectedCount').textContent='已选择 '+selected.size+' 项';document.body.classList.toggle('selecting',selecting);
 }
+function pickAlbum(card){
+ const items=filtered.filter(x=>x.album===card.dataset.album)
+ if(!items.length)return
+ selecting=true
+ const undo=selected.has(items[0].id)
+ for(const x of items)undo?selected.delete(x.id):selected.add(x.id)
+ refreshSelection()
+}
+document.addEventListener('contextmenu',e=>{
+ if(e.target.closest('#content .tile[data-id],#content .album[data-album]'))e.preventDefault()
+})
+document.addEventListener('mouseup',e=>{
+ if(e.button!==2)return
+ const target=e.target.closest('#content .tile[data-id],#content .album[data-album]')
+ if(!target||touring||busy||document.querySelector('dialog[open]'))return
+ e.preventDefault()
+ if(target.hasAttribute('data-album'))return pickAlbum(target)
+ selecting=true;toggleSelect(target.dataset.id)
+})
 function refreshSelection(){
+ if(mode==='albums'){
+  selectionUI()
+  const picked=new Set(filtered.filter(x=>selected.has(x.id)).map(x=>x.album))
+  for(const card of document.querySelectorAll('.album[data-album]'))card.setAttribute('aria-pressed',picked.has(card.dataset.album))
+  return
+ }
  if(!sheet?.node.isConnected){render();return}
  selectionUI()
  for(const tile of sheet.node.querySelectorAll('.tile')){
@@ -1656,12 +1686,12 @@ function moveDialog(){
  create.oninput=reset
  $('#moveDialog').showModal()
 }
-function deleteDialog(){if(!selected.size)return;$('#deleteText').textContent='将选中的 '+selected.size+' 个文件移入本地相册回收站。';$('#deleteDialog').showModal()}
+function deleteDialog(){if(!selected.size)return;$('#deleteText').textContent='将选中的 '+selected.size+' 个文件移入本地相册回收站，30 天后永久删除。手机和 U 盘保留原件。同步时跳过相同内容，恢复后取消对应记录。';$('#deleteDialog').showModal()}
 async function mutate(path,body,dialog){if(busy)return;busy=true;document.body.classList.add('busy');try{await api(path,body);if(dialog)$(dialog).close();selected.clear();selecting=false;await load();toast('操作完成')}catch(e){toast(e.message);await load()}finally{busy=false;document.body.classList.remove('busy')}}
 async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();$('#title').textContent=labels.trash;$('#subtitle').textContent='移入满 30 天后自动永久删除，请及时恢复。';$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');$('#count').textContent=trash.length+' 个文件';$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
 document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
  if(card){rememberPage();person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
- const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
+ const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return selecting||e.ctrlKey||e.metaKey?pickAlbum(a):navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
 $('#search').addEventListener('input',e=>{selected.clear();query=e.target.value;limit=PAGE;render()});$('#clear').onclick=()=>{selected.clear();$('#search').value='';query='';render()};$('#sort').onchange=()=>{limit=PAGE;render();scrollTo(0,0)};$('#select').onclick=()=>{selecting=!selecting;if(!selecting)selected.clear();refreshSelection()};$('#all').onclick=()=>{for(const x of filtered)selected.add(x.id);refreshSelection()};$('#cancelSelect').onclick=()=>{selected.clear();selecting=false;refreshSelection()};$('#move').onclick=moveDialog;$('#delete').onclick=deleteDialog;$('#confirmMove').onclick=()=>mutate('/api/move',{ids:[...selected],album:$('#newAlbum').value.trim()||$('#albumSelect').value},'#moveDialog');$('#confirmDelete').onclick=()=>mutate('/api/delete',{ids:[...selected]},'#deleteDialog');$('#trashnav').onclick=()=>navigate('trash');$('#refresh').onclick=async()=>{try{await api('/api/rescan',{});toast('正在扫描新增文件…');setTimeout(load,1000)}catch(e){toast(e.message)}};$('#closeViewer').onclick=closeViewer;$('#viewer').addEventListener('cancel',e=>{e.preventDefault();if(!$('#fileMenu').hidden){fileMenu(false);return}if(!sampleBusy){if($('#boxLayer'))exitSample();else closeViewer()}});$('#viewerMove').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();moveDialog()};$('#viewerDelete').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();deleteDialog()};document.addEventListener('keydown',e=>{if(touring||$('#boxLayer')||$('#correction').open||!$('#viewer').open)return;if(e.key==='ArrowLeft')openViewer(viewIndex-1);if(e.key==='ArrowRight')openViewer(viewIndex+1)});
 const art={
  all:'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M3 17l5-5 4 4 5-6 4 5 M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',

@@ -497,7 +497,7 @@ impl App {
                 u.colored_label(muted(u), format!("{} 个相册", self.albums.len()));
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                if list {
+                if list || self.mode == Albums {
                     let sel = u.add(
                         Button::new(
                             RichText::new(if self.selecting { "完成" } else { "选择" }).color(
@@ -1015,8 +1015,11 @@ impl App {
                                     Color32::WHITE,
                                 );
                         }
-                        if response.clicked() {
-                            if self.selecting || u.input(|i| i.modifiers.ctrl) {
+                        if response.clicked() || response.secondary_clicked() {
+                            if response.secondary_clicked()
+                                || self.selecting
+                                || u.input(|i| i.modifiers.ctrl)
+                            {
                                 self.selecting = true;
                                 if !self.selection.remove(&p.id) {
                                     self.selection.insert(p.id.clone());

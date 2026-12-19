@@ -108,6 +108,14 @@ impl App {
             });
         }
         let mut chosen = None;
+        let mut picked = HashSet::new();
+        if !people && self.selecting {
+            for id in &self.selection {
+                if let Some(&idx) = self.index.get(id) {
+                    picked.insert(self.photos[idx].album.clone());
+                }
+            }
+        }
         if cards.is_empty() {
             u.label(if people && self.groups.is_null() {
                 "正在读取本机人物索引…"
@@ -206,7 +214,58 @@ impl App {
                         if self.dialog.kind.is_empty() && self.tour == 0 {
                             res.clone().on_hover_text(name);
                         }
-                        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        if !people && self.selecting {
+                            let active = picked.contains(name);
+                            let center = cover.min + vec2(21., 21.);
+                            painter.circle_filled(
+                                center,
+                                12.,
+                                if active {
+                                    accent(u)
+                                } else {
+                                    Color32::from_black_alpha(110)
+                                },
+                            );
+                            painter.circle_stroke(
+                                center,
+                                12.,
+                                Stroke::new(1.5_f32, Color32::WHITE),
+                            );
+                            if active {
+                                painter.rect_stroke(
+                                    cover,
+                                    18,
+                                    Stroke::new(3_f32, accent(u)),
+                                    StrokeKind::Inside,
+                                );
+                                painter.text(
+                                    center,
+                                    Align2::CENTER_CENTER,
+                                    "\u{e73e}",
+                                    FontId::proportional(15.),
+                                    u.visuals().panel_fill,
+                                );
+                            }
+                        }
+                        let res = res.on_hover_cursor(CursorIcon::PointingHand);
+                        if !people
+                            && (res.secondary_clicked()
+                                || (res.clicked()
+                                    && (self.selecting || u.input(|i| i.modifiers.ctrl))))
+                        {
+                            self.selecting = true;
+                            let remove = picked.contains(name);
+                            for &idx in &self.filtered {
+                                let p = &self.photos[idx];
+                                if p.album == *name {
+                                    if remove {
+                                        self.selection.remove(&p.id);
+                                    } else {
+                                        self.selection.insert(p.id.clone());
+                                    }
+                                }
+                            }
+                        } else if res.clicked() {
                             chosen = Some((name.clone(), gid.clone()))
                         }
                     }
@@ -599,7 +658,7 @@ impl App {
  u.strong(&p.name);u.label(format!("{}   {}    {}",p.date,p.place,p.source));u.label(fmt_size(p.size));let path=PathBuf::from(&self.root).join(&p.path).display().to_string();u.label(&path);
  if u.button("复制路径").clicked(){c.copy_text(path)}
  }},
- "移入回收站"=>{u.label(format!("将把电脑上选中的 {count} 项移入本地回收站，保留 30 天后自动永久删除。手机和 U 盘上的文件不受影响。"));if action(u,"确认移入回收站"){self.post("delete",json!({"ids":self.dialog.ids}))}},
+ "移入回收站"=>{u.label(format!("将把电脑上选中的 {count} 项移入本地回收站，保留 30 天后自动永久删除。手机和 U 盘保留原件。同步时跳过相同内容，恢复后取消对应记录。"));if action(u,"确认移入回收站"){self.post("delete",json!({"ids":self.dialog.ids}))}},
  "恢复文件"=>{u.label("恢复到原始目录，已有同名文件时不覆盖。");if action(u,"确认恢复"){self.post("restore",json!({"ids":self.dialog.ids}))}},
  "移动到相册"=>{u.label(format!("移动 {count} 个电脑原文件，同名文件不会覆盖。"));
  ComboBox::from_id_salt("dest").width(456.).height(210.).truncate().selected_text(if self.dialog.text.is_empty(){"选择已有目录"}else{&self.dialog.text}).show_ui(u,|u|{for a in self.albums.keys(){if u.add_sized([426.,34.],Button::new(a).truncate().selected(self.dialog.text==*a)).on_hover_text(a).clicked(){self.dialog.text=a.clone();u.close_menu();}}});

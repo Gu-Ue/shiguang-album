@@ -1,5 +1,5 @@
 """Run with pythonw -I -S. Never follow links or delete unrecognized entries."""
-import json, os, re, stat, time, msvcrt
+import hashlib, json, os, re, stat, time, msvcrt
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +42,38 @@ def expired(folder, now):
     return (now - deleted >= KEEP and s.st_size == data.get('size') and
             s.st_mtime == data.get('mtime') and Path(data['path']).name == data['name'])
 
+def marker_dir(root):
+    directory=root.parent/'已删除指纹'
+    directory.mkdir(exist_ok=True)
+    if not ordinary(directory,True) or directory.resolve()!=directory:
+        raise ValueError('Unexpected fingerprint directory')
+    return directory
+
+def remember(root,rid,src):
+    if not re.fullmatch('[0-9a-f]{32}',rid):raise ValueError('Invalid trash id')
+    directory=marker_dir(root)
+    h=hashlib.sha256()
+    with src.open('rb') as f:
+        for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
+    mark=directory/(h.hexdigest()+'.'+rid+'.skip')
+    mark.touch(exist_ok=False)
+    return mark
+
+def forget(root,rid):
+    if not re.fullmatch('[0-9a-f]{32}',rid):raise ValueError('Invalid trash id')
+    for p in marker_dir(root).glob('*.'+rid+'.skip'):
+        if ordinary(p):p.unlink()
+
+def backfill(root):
+    with exclusive(root):
+        done={p.name.split('.')[1] for p in marker_dir(root).glob('*.skip') if re.fullmatch('[a-f0-9]{64}[.][a-f0-9]{32}[.]skip',p.name)}
+        for folder in root.iterdir():
+            if folder.name not in done and expired(folder,float('inf')):
+                remember(root,folder.name,folder/'原文件')
+
+def blocked(root,digest):
+    return any(marker_dir(root).glob(digest+'.*.skip'))
+
 def sweep(root,now):
     if not root.exists():
         return 0
@@ -52,6 +84,8 @@ def sweep(root,now):
         for folder in root.iterdir():
             try:
                 if expired(folder,now):
+                    if not any(marker_dir(root).glob('*.'+folder.name+'.skip')):
+                        remember(root,folder.name,folder/'原文件')
                     (folder/'原文件').unlink()
                     (folder/'记录.json').unlink()
                     folder.rmdir()

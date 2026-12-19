@@ -419,7 +419,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if SCANNING: raise ValueError('正在扫描，请稍后操作')
                 if self.path == '/api/restore':
-                    from trash_cleanup import exclusive
+                    from trash_cleanup import exclusive, forget
                     with exclusive(TRASH):
                         for key in body.get('ids',[]):
                             if not re.fullmatch('[a-f0-9]{32}',key): raise ValueError('无效记录')
@@ -428,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
                             dest=safe_path(('' if record.get('multiRoot') else PHONE)+record['path'])
                             if dest.exists(): raise ValueError('原位置已有同名文件，未覆盖：'+record['path'])
                             dest.parent.mkdir(parents=True,exist_ok=True)
-                            shutil.move(str(folder/'原文件'),str(dest)); (folder/'记录.json').unlink(); folder.rmdir()
+                            shutil.move(str(folder/'原文件'),str(dest)); forget(TRASH,key); (folder/'记录.json').unlink(); folder.rmdir()
                             results.append(key)
                 elif self.path in ('/api/delete','/api/move'):
                     album=body.get('album','').strip().replace('\\','/')
@@ -442,9 +442,15 @@ class Handler(BaseHTTPRequestHandler):
                             rid=secrets.token_hex(16); folder=TRASH/rid; folder.mkdir()
                             record=dict(it, multiRoot=True, trashId=rid, deletedAt=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
                             save_json(folder/'记录.json',record)
-                            try: shutil.move(str(src),str(folder/'原文件'))
-                            except Exception:
-                                (folder/'记录.json').unlink(); folder.rmdir(); raise
+                            from trash_cleanup import exclusive,remember
+                            with exclusive(TRASH):
+                                marker=None
+                                try:
+                                    marker=remember(TRASH,rid,src)
+                                    shutil.move(str(src),str(folder/'原文件'))
+                                except Exception:
+                                    if marker is not None:marker.unlink(missing_ok=True)
+                                    (folder/'记录.json').unlink(); folder.rmdir(); raise
                         else:
                             dest=destdir/src.name
                             if dest == src: continue

@@ -30,6 +30,33 @@ impl Run {
         let _ = fs::write(base().join("原生端/bench-state.json"), self.log.to_string());
     }
     pub fn layout_input(&self, raw: &mut RawInput) {
+        if std::env::args().any(|s| s == "--select-test") {
+            let k = self.stage;
+            let pos = match k {
+                2..=4 => pos2(80., 165.),
+                5..=7 => pos2(350., 240.),
+                8..=10 => pos2(625., 280.),
+                11..=13 => pos2(350., 280.),
+                14..=16 => pos2(80., 116.),
+                17..=19 => pos2(335., 265.),
+                _ => pos2(520., 270.),
+            };
+            raw.events.push(Event::PointerMoved(pos));
+            raw.modifiers.ctrl = matches!(k,8..=10|20..=22);
+            if k >= 3 && k % 3 != 2 {
+                raw.events.push(Event::PointerButton {
+                    pos,
+                    button: if matches!(k, 6 | 7 | 12 | 13 | 18 | 19) {
+                        PointerButton::Secondary
+                    } else {
+                        PointerButton::Primary
+                    },
+                    pressed: k % 3 == 0,
+                    modifiers: raw.modifiers,
+                });
+            }
+            return;
+        }
         if std::env::args().any(|s| s == "--nav-test") {
             let pos = match self.stage {
                 2..=4 => pos2(80., 165.),
@@ -83,6 +110,23 @@ impl Run {
             self.log["timeout"] = json!(self.stage);
             self.phase("aborted");
             c.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if std::env::args().any(|s| s == "--select-test") {
+            if !a.ready {
+                return;
+            }
+            self.log[self.stage.to_string()] = json!([
+                a.mode == Albums,
+                a.selecting,
+                a.selection.len(),
+                a.view.is_some()
+            ]);
+            if self.stage == 23 {
+                let _ = fs::write(base().join("原生端/select-test.json"), self.log.to_string());
+                c.send_viewport_cmd(ViewportCommand::Close);
+            }
+            self.stage += 1;
             return;
         }
         if std::env::args().any(|s| s == "--nav-test") {

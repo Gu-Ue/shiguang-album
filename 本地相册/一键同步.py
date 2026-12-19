@@ -29,6 +29,10 @@ def media():
             yield m[6],int(m[2]),int(m[3]),m[1]
 
 def transfer():
+    import trash_cleanup as trash
+    trash.backfill(app.TRASH)
+    excluded=[]
+    marks={p.name.split('.')[0] for p in trash.marker_dir(app.TRASH).glob('*.skip')}
     db=STATE/'已校验.json'
     known=json.loads(db.read_text('utf8')) if db.exists() else {}
     sizes=collections.defaultdict(list)
@@ -56,6 +60,9 @@ def transfer():
                     continue
             h=adb('shell','sha256sum '+shlex.quote(remote),timeout=600).split()[0]
             if not re.fullmatch('[a-f0-9]{64}',h):raise IOError('手机原件校验失败')
+            if h in marks and trash.blocked(app.TRASH,h):
+                excluded.append(rel)
+                continue
             dst=next((x for x in sizes[size] if backup.digest(x)==h),None)
             if dst is None:
                 dst=f;i=1
@@ -66,7 +73,11 @@ def transfer():
                     tmp=Path(folder)/'copy.bin'
                     adb('pull','-a',remote,tmp.name,cwd=folder,timeout=3600)
                     if tmp.stat().st_size!=size or backup.digest(tmp)!=h:raise IOError('传输校验不通过')
-                    tmp.rename(dst)
+                    with trash.exclusive(app.TRASH):
+                        if trash.blocked(app.TRASH,h):
+                            excluded.append(rel)
+                            continue
+                        tmp.rename(dst)
                 count+=1;total+=size;sizes[size].append(dst)
             else:skipped+=1
             known[key]=dict(target=dst.relative_to(app.ROOT).as_posix(),stat=backup.stamp(dst),sha256=h)
@@ -76,7 +87,15 @@ def transfer():
             if failed>=3 and adb('get-state')!='device':raise
     backup.save(db,known)
     backup.save(STATE/'待重试.json',errors)
-    return count,skipped,failed,total,other
+    history=backup.STATE/'传输记录.jsonl'
+    usb=[]
+    if history.exists() and marks:
+        for line in history.read_text('utf8').splitlines():
+            if line.strip():
+                path,digest=json.loads(line)
+                if digest in marks:usb.append(path)
+    backup.save(STATE/'已删除待核对.json',{'手机跳过':excluded,'U盘历史匹配（未复核）':sorted(set(usb))})
+    return count,skipped,failed,total,other,len(excluded),len(set(usb))
 
 def scan():
     base='http://127.0.0.1:18764'
@@ -148,8 +167,9 @@ def main():
     with (STATE/'导入锁').open('ab') as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         try:
-            if adb('shell','getprop ro.product.model')!='PERM10':raise RuntimeError('请连接已授权的 OPPO')
-            n,skip,err,size,other=transfer()
+            if adb('get-state')!='device':raise RuntimeError('请连接已授权的手机')
+            n,skip,err,size,other,ignored,archived=transfer()
+            log(f'已删除内容跳过 {ignored} 项，U 盘历史记录匹配 {archived} 项（未复核）。未删除设备文件。')
             log(f'电脑新增 {n} 项（{size/1000000:.2f} MB），已存在 {skip} 项，不支持格式 {other} 项，待重试 {err} 项')
             failed=bool(err)
             scan()
