@@ -191,6 +191,29 @@ def item(key):
         if key not in INDEX: raise ValueError('文件不存在，请刷新相册')
         return INDEX[key].copy()
 
+def write_thumbnail(p, video, out):
+    if video:
+        import imageio_ffmpeg
+        result=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', '-i', str(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
+        if result.returncode or not out.is_file() or not out.stat().st_size:
+            raise ValueError('无法生成视频封面')
+        return
+    with Image.open(io.BytesIO(visual_search.preview(p)) if p.suffix.lower()=='.nef' else p) as im:
+        # A square bound commutes with EXIF rotation. Let Pillow draft JPEGs
+        # before exif_transpose loads a full-resolution copy into memory.
+        if im.format=='JPEG':
+            im.thumbnail((480,480))
+            im = ImageOps.exif_transpose(im)
+        else:
+            im = ImageOps.exif_transpose(im)
+            im.thumbnail((480,480))
+        if im.mode != 'RGB':
+            bg = Image.new('RGB', im.size, '#efefef')
+            if im.mode == 'RGBA': bg.paste(im, mask=im.getchannel('A'))
+            else: bg.paste(im.convert('RGB'))
+            im = bg
+        im.save(out, 'JPEG', quality=82)
+
 def thumbnail(key):
     it = item(key)
     out = DATA / '缩略图' / (key + '-' + str(int(it['mtime'])) + '.jpg')
@@ -198,20 +221,18 @@ def thumbnail(key):
     with THUMBS:
         if out.exists(): return out
         p = safe_path(it['path'])
-        if it['video']:
-            import imageio_ffmpeg
-            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', '-i', str(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
-            if not out.exists(): raise ValueError('无法生成视频封面')
-        else:
-            with Image.open(io.BytesIO(visual_search.preview(p)) if p.suffix.lower()=='.nef' else p) as im:
-                im = ImageOps.exif_transpose(im)
-                im.thumbnail((480,480))
-                if im.mode != 'RGB':
-                    bg = Image.new('RGB', im.size, '#efefef')
-                    if im.mode == 'RGBA': bg.paste(im, mask=im.getchannel('A'))
-                    else: bg.paste(im.convert('RGB'))
-                    im = bg
-                im.save(out, 'JPEG', quality=82)
+        # The final name is shared with the phone bridge and review previews.
+        # Never publish a partial file, even on a timeout or concurrent read.
+        temp = out.with_name('.'+secrets.token_hex(16)+'.jpg')
+        try:
+            write_thumbnail(p,it['video'],temp)
+            try:
+                temp.rename(out)
+            except FileExistsError:
+                # Another producer published a complete preview on Windows.
+                if not out.is_file(): raise
+        finally:
+            temp.unlink(missing_ok=True)
     return out
 
 FIT_SLOTS = threading.Semaphore(2)

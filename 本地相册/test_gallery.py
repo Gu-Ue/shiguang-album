@@ -1,0 +1,196 @@
+"""Offscreen gallery regression. Uses an anonymous Qt profile and synthetic loopback responses.
+Run with Python 3.11 and the same PySide6 runtime as the desktop client.
+"""
+import datetime as dt
+import json
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+CHECKS = r"""(()=>{
+ const passed=[]
+ function check(ok,label){if(!ok)throw Error(label);passed.push(label)}
+ const tiles=()=>Array.from(document.querySelectorAll('.tile'))
+ const press=(el,key,extra={})=>el.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key,...extra}))
+ const click=(el,extra={})=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,...extra}))
+ const input=text=>{$('#search').value=text;$('#search').dispatchEvent(new Event('input'))}
+ const sort=value=>{$('#sort').value=value;$('#sort').dispatchEvent(new Event('change'))}
+ try{
+  navigate('all');sort('new')
+  const grid=sheet.node.getBoundingClientRect()
+  const top=scrollY+grid.top,next=sheet.headers[1].y
+  scrollTo(0,top+next-20);updateSheet()
+  check($('.pinDay h2').title===filtered[0].date.slice(0,10)&&parseFloat($('.pinDay').style.top)<0,'day push')
+  scrollTo(0,top+next+5);updateSheet()
+  check($('.pinDay h2').title===filtered[sheet.rows[sheet.days[1]].start].date.slice(0,10),'day change')
+  sort('old');scrollTo(0,sheet.node.getBoundingClientRect().top+50);updateSheet()
+  check($('.pinDay h2').title===filtered[0].date.slice(0,10),'oldest first')
+  sort('name');check(!$('.datehead')&&$('.fileCaption'),'filename sort')
+  sort('new');check(!$('.fileCaption')&&tiles().length<60,'windowed grid')
+  click(tiles()[1],{ctrlKey:true});click(tiles()[5],{shiftKey:true})
+  check(selected.size===5&&tiles()[3].getAttribute('aria-pressed')==='true','range')
+  click(tiles()[7],{ctrlKey:true});click(tiles()[9],{ctrlKey:true,shiftKey:true})
+  check(selected.size===8,'add range')
+  scrollTo(0,30000);updateSheet();scrollTo(0,0);updateSheet()
+  check(tiles().filter(el=>el.getAttribute('aria-pressed')==='true').length===8,'remount')
+  $('#cancelSelect').click()
+  check(!selecting&&!selected.size&&!$('.tile[aria-pressed]'),'cancel')
+  $('#showSearch').focus();press($('#showSearch'),'/')
+  check(document.activeElement===$('#search')&&!$('.search').hidden,'shortcut')
+  input('海岸 照片')
+  check(filtered.length>0&&filtered.every(x=>!x.video&&x.album.includes('海岸')),'terms')
+  input('no such item');$('#resetFilter').click()
+  check(!query&&filtered.length===library.length&&document.activeElement===$('#search'),'clear')
+  press($('#search'),'Escape',{isComposing:true});check(!$('.search').hidden,'IME')
+  press($('#search'),'Escape');check($('.search').hidden&&document.activeElement===$('#showSearch'),'Escape')
+  navigate('albums');searchBar(true,true);input('no such album')
+  check(!!$('#resetFilter')&&$('#content').textContent.includes('没有找到匹配的相册'),'empty albums')
+  $('#resetFilter').click()
+  const cards=document.querySelectorAll('.album')
+  click(cards[0],{ctrlKey:true});click(cards[2],{shiftKey:true})
+  check(document.querySelectorAll('.album[aria-pressed=true]').length===3,'album range')
+  $('#cancelSelect').click()
+  navigate('docs');check(filtered.length===1&&documentIds.has(filtered[0].id),'document filter')
+  navigate('visual');ranking=new Map(library.slice(0,80).map((x,i)=>[x.id,i]));render()
+  check(filtered.length===60&&!$('.datehead')&&rail.hidden,'visual top 60')
+  navigate('all');openViewer(0)
+  check($('#stage img').hasAttribute('data-fit'),'fit')
+  zoomTo(2);check($('#stage img').getAttribute('src').startsWith('/media/'),'full')
+  closeViewer()
+  touring=true;openViewer(filtered.findIndex(x=>x.video))
+  check($('#stage video').muted,'muted video element')
+  closeViewer();touring=false
+  navigate('all');startGuide();guideAt(guideSteps.length-1);endGuide()
+  check(!touring&&!$('#tutorial').open&&mode==='all'&&!selected.size,'guide restore')
+  return {passed}
+ }catch(e){return {passed,error:String(e),line:e.stack}}
+})()"""
+
+
+def run():
+    os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+    os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--disable-gpu --disable-background-networking --no-proxy-server'
+    sys.path.insert(0, str(BASE / '桌面端' / 'runtime'))
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QUrl
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+
+    html = (BASE / 'index.html').read_text(encoding='utf8')
+    html, hits = re.subn(r'(?<=id="priorDocHints">).*?(?=</script>)', '[]', html, flags=re.S)
+    assert hits == 1
+    page = html.encode()
+    items = []
+    for i in range(1200):
+        video = i % 11 == 2
+        album = ['海岸', '山谷', '湖边', '公园'][i // 8 % 4]
+        date = dt.datetime(2025, 10, 18) - dt.timedelta(days=i // 8, seconds=i % 8)
+        name = f"spring{i}.{'mp4' if video else 'jpg'}"
+        items.append(dict(id=f'{i+1:024x}', name=name, path=album+'/'+name, album=album,
+                          date=str(date), video=video, size=2400000, dateSource='test', seconds=61))
+    payload = json.dumps(dict(ready=True, items=items, documents=[items[10]['id']],
+                              revision=1, root='mock', token='mock')).encode()
+    state = {'mode': 'offline', 'requests': 0}
+    stop = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            code, mime = 200, 'application/json'
+            if self.path == '/':
+                body, mime = page, 'text/html; charset=utf-8'
+            elif self.path == '/api/session':
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                self.wfile.write(b':mock\n\n')
+                stop.wait(30)
+                return
+            elif self.path == '/api/status':
+                body = b'{"revision":1,"visual":{}}'
+            elif self.path == '/api/library':
+                state['requests'] += 1
+                time.sleep(.18)
+                if state['mode'] == 'offline':
+                    code, body = 503, b'{"error":"offline"}'
+                elif state['mode'] == 'waiting':
+                    body = b'{"ready":false}'
+                else:
+                    body = payload
+            elif self.path == '/api/people':
+                body = b'{"groups":[],"done":0,"total":0}'
+            elif self.path.startswith(('/media/', '/thumb/', '/fit/')) and not self.path.endswith('007'):
+                body = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="10"/></svg>'
+                mime = 'image/svg+xml'
+            else:
+                code, body = 404, b''
+            self.send_response(code)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 64
+
+    app = QApplication([])
+    view = QWebEngineView()
+    view.resize(1280, 800)
+    assert view.page().profile().isOffTheRecord()
+
+    def wait_until(predicate):
+        end = time.monotonic() + 10
+        while not predicate():
+            if time.monotonic() > end:
+                raise TimeoutError('Timed out waiting for the mock page')
+            app.processEvents()
+            time.sleep(.005)
+
+    def js(code):
+        results = []
+        view.page().runJavaScript(code, results.append)
+        wait_until(lambda: bool(results))
+        return results[0]
+
+    with Server(('127.0.0.1', 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            view.show()
+            view.load(QUrl(f'http://127.0.0.1:{server.server_port}/#mock'))
+            wait_until(lambda: js("!!document.querySelector('#retryLibrary')"))
+            assert state['requests'] == 1, state
+            state['mode'] = 'waiting'
+            js("$('#retryLibrary').click()")
+            wait_until(lambda: js("$('#content').textContent.includes('正在读取拍摄时间')"))
+            state['mode'] = 'ready'
+            wait_until(lambda: js("!!$('.tile .fallback') && $('.tile img')?.naturalWidth>0"))
+            assert js("$('.tile .fallback').closest('button').getAttribute('aria-label').includes('预览不可用')")
+            result = json.loads(js('JSON.stringify(' + CHECKS + ')'))
+            assert 'error' not in result, result
+            print('PASS: load, retry, pending, preview error and', len(result['passed']), 'gallery checks')
+            for width in (320, 390, 680, 760, 1280):
+                view.resize(width, 800)
+                wait_until(lambda: js('innerWidth') == width)
+                js("navigate('all');$('#select').click();$('.tile').click()")
+                assert js("document.documentElement.scrollWidth<=innerWidth && $('#title').clientHeight<50"), width
+                assert js("$('#selectionbar').getBoundingClientRect().right<=innerWidth"), width
+            print('PASS: 5 viewport widths')
+        finally:
+            stop.set()
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+            server.shutdown()
+
+
+if __name__ == '__main__':
+    run()
