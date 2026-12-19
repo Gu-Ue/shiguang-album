@@ -62,7 +62,7 @@ final class Space {
   scan(Build.VERSION.SDK_INT>=29?MediaStore.Video.Media.getContentUri("external_primary"):MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true);
   check();
   m.updateDocs(true);
-  key=get("start").getString("key");
+  JSONObject snapshot=get("start-v2");key=snapshot.getString("key");version=snapshot.getString("version");
   Set<Long> sizes=new HashSet<>();
   for(Vault.Item x:v.list)sizes.add(x.size);
   int i=0,unread=0;
@@ -83,7 +83,7 @@ final class Space {
   }
   Map<String,List<Vault.Item>> matches=new HashMap<>();
   for(Vault.Item x:v.list){
-   String hash=hashes.optString(x.tag,"");
+   String hash=hashes.optString(x.key(),"");
    if(hash.length()==64)matches.computeIfAbsent(hash,k->new ArrayList<>()).add(x);
   }
   StringBuilder excluded=new StringBuilder();
@@ -132,7 +132,7 @@ final class Space {
  }
  long generation,finished,batchSize;
  int clipCount;
- String key;
+ String key,version;
  boolean current(){
   return Build.VERSION.SDK_INT>=30 && !stopped && finished>0 && !candidates.isEmpty()
     && android.os.SystemClock.elapsedRealtime()-finished<180000
@@ -142,8 +142,13 @@ final class Space {
   if(eligible.isEmpty()||!current())throw new IOException("本次核对已失效，请重新检查");
   m.updateDocs(true);
   HashSet<Uri> selected=new HashSet<>(eligible);
-  for(Entry a:candidates)if(selected.contains(a.uri)&&blocked(a))throw new IOException("保留状态已更新，请重新检查");
-  if(!get("confirm/"+key).optBoolean("ok"))throw new IOException("电脑备份状态有变，请重新检查");
-  if(!current())throw new IOException("手机媒体库有变化，请重新检查");
+  int verified=0;
+  for(Entry a:candidates)if(selected.contains(a.uri)){
+   check();
+   try{if(!blocked(a)&&a.hash.equals(fingerprint(a)))verified++;}
+   catch(InterruptedException e){throw e;}catch(Exception unavailable){}
+  }
+  VersionKey.check(selected.size(),verified,current());
+  VersionKey.check(selected.size(),verified,get("confirm/"+key+"/"+version).optBoolean("ok")&&current());
  }
 }

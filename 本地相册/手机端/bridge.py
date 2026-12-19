@@ -85,7 +85,16 @@ class Server(ThreadingHTTPServer):
         s.settimeout(25)
         return self.ctx.wrap_socket(s,server_side=True,do_handshake_on_connect=False),a
     def handle_error(self,*args):pass
+def catalog_row(tags,key):
+    tag,sep,stamp=key.partition('-')
+    row=tags.get(tag)
+    if row and row.get('version') and (not sep or stamp==row['version']):
+        return row
+
 class Handler(BaseHTTPRequestHandler):
+    def upgrade(self):
+        return self.reply(dict(ok=False,error='请升级手机端到 1.9.4 或更高版本后重新核对'),status=426)
+
     protocol_version='HTTP/1.0'
     def log_message(self,*a):pass
     def reply(self,body=b'',mime='application/json',status=200):
@@ -114,12 +123,18 @@ class Handler(BaseHTTPRequestHandler):
             prefix='/sync/'+st.sync_job+'/'
             st.last_request=time.monotonic()
             if hasattr(st,'review'):
-                if self.path==prefix+'review':return self.reply(st.review)
-                if self.path==prefix+'check':return self.reply(dict(ok=st.valid()))
+                if self.path in (prefix+'check',prefix+'review'):return self.upgrade()
+                if self.path==prefix+'review-v2':
+                    return self.reply(dict(rows=st.review,version=st.review_version))
+                if self.path.startswith(prefix+'check/'):
+                    try:ok=self.path==prefix+'check/'+st.review_version and st.valid()
+                    except (OSError,ValueError):ok=False
+                    st.checked=ok
+                    return self.reply(dict(ok=ok))
                 if self.path==prefix+'cancel':
                     st.receipt='手机核对已结束，未提交删除'
                     return self.reply(dict(ok=True))
-                if self.path==prefix+'submitted':
+                if self.path==prefix+'submitted' and getattr(st,'checked',False):
                     st.receipt='请在手机上确认系统回收站请求，重新检查可查看剩余项目'
                     return self.reply(dict(ok=True))
                 return self.reply(status=404)
@@ -133,8 +148,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(status=404)
         if self.path=='/places':return self.reply({k:v for k,v in places.read().items() if v and k in tags})
         if self.path=='/documents':return self.reply(hints())
-        if self.path=='/verify/start':return self.reply(st.audit.begin(rows))
-        if self.path.startswith('/verify/confirm/'):return self.reply(dict(ok=st.audit.unchanged(self.path.split('/')[-1])))
+        if self.path=='/verify/start':return self.upgrade()
+        if self.path=='/verify/start-v2':return self.reply(st.audit.begin(rows))
+        if self.path.startswith('/verify/confirm/'):
+            parts=self.path.split('/')[3:]
+            if len(parts)!=2 or not all(parts):return self.upgrade()
+            return self.reply(dict(ok=st.audit.unchanged(*parts)))
         if self.path.startswith('/verify/'):return self.reply(st.audit.status(self.path[8:]))
         if self.path=='/people':
             groups=app.people.list_groups(app.INDEX.copy())['groups']
@@ -149,18 +168,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/ping':return self.reply({'count':len(rows)})
         if self.path.startswith('/batch/'):
             ids=self.path[7:].split(',')
-            if len(ids)>48 or not all(k in tags for k in ids):return self.reply(status=400)
+            if len(ids)>48 or not all(catalog_row(tags,k) for k in ids):return self.reply(status=400)
             data=io.BytesIO()
             with zipfile.ZipFile(data,'w') as z:
                 for k in ids:
-                    try:z.writestr(k,compact(app.thumbnail(tags[k]['id'])))
+                    row=catalog_row(tags,k)
+                    try:z.writestr(k,compact(app.thumbnail(row['id'],row['version'])))
                     except Exception:continue
             return self.reply(data.getvalue(),'application/zip')
-        if not self.path.startswith('/media/') or self.path[7:] not in tags:return self.reply(status=404)
-        row=tags[self.path[7:]]
-        it=app.item(row['id'])
-        p=app.safe_path(it['path'])
-        if not p.is_file() or p.stat().st_mtime!=it['mtime'] or p.stat().st_size!=row['size']:return self.reply(status=409)
+        if not self.path.startswith('/media/'):return self.reply(status=404)
+        row=catalog_row(tags,self.path[7:])
+        if not row:return self.reply(status=409)
+        try:it,p=app.checked_item(row['id'],row['version'])
+        except (ValueError,OSError,KeyError):return self.reply(status=409)
         if not it['video']:
             if p.suffix.lower()=='.nef':return self.reply(app.visual_search.preview(p),'image/jpeg')
             with p.open('rb') as f:kind=f.read(12)[4:]

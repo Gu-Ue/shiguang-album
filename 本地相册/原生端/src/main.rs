@@ -28,6 +28,22 @@ fn flag(v: &Value) -> bool {
 fn n(v: &Value) -> usize {
     v.as_u64().unwrap_or_default() as usize
 }
+fn row_versions(rows: &Value, id: &str, version: &str) -> Value {
+    let mut out = json!({});
+    for row in arr(rows) {
+        out[st(&row[id])] = row[version].clone();
+    }
+    out
+}
+fn selected_versions(snapshot: &HashMap<String, String>, body: &Value) -> Value {
+    let mut out = json!({});
+    for id in arr(&body["ids"]).iter().chain(body.get("id")).filter_map(Value::as_str) {
+        if let Some(stamp) = snapshot.get(id) {
+            out[id] = json!(stamp);
+        }
+    }
+    out
+}
 fn fmt_size(v: usize) -> String {
     if v > 1073741824 {
         format!("{:.2} GB", v as f64 / 1073741824.)
@@ -89,6 +105,7 @@ fn date_label(d: &str) -> String {
 }
 struct Photo {
     id: String,
+    version: String,
     name: String,
     path: String,
     album: String,
@@ -130,6 +147,7 @@ impl Photo {
             video,
             search,
             id: st(&v["id"]),
+            version: st(&v["version"]),
             album: st(&v["album"]),
             size: n(&v["size"]),
             secs: n(&v["seconds"]),
@@ -473,6 +491,7 @@ impl App {
         self.ready = true;
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
+        self.images.versions = self.photos.iter().map(|p| (p.id.clone(), p.version.clone())).collect();
         self.index.clear();
         self.folders.clear();
         self.albums.clear();
@@ -566,8 +585,26 @@ impl App {
         }
         self.rebuild();
     }
-    fn post(&mut self, k: &str, b: Value) {
+    fn post(&mut self, k: &str, mut b: Value) {
         if self.busy.is_empty() {
+            if k == "person-name" || k == "person-correct" && flag(&b["undo"]) {
+                b["peopleVersion"] = self.groups["revision"].clone();
+            } else if k == "restore" {
+                b["versions"] = row_versions(&self.trash, "trashId", "trashVersion");
+            } else if k == "cross-review" && b["action"] == "remove" {
+                b["versions"] = row_versions(&self.dialog.cross["items"], "key", "version");
+            } else if matches!(k, "move" | "delete" | "person-sample" | "person-correct") {
+                b["versions"] = selected_versions(&self.images.versions, &b);
+            }
+            if b["versions"].is_object() {
+                let field = if k == "cross-review" { "keys" } else { "ids" };
+                let missing = arr(&b[field]).iter().chain(b.get("id"))
+                    .filter(|id| st(&b["versions"][st(id)]).is_empty()).count();
+                if missing > 0 {
+                    self.say(format!("有 {missing} 项缺少版本，整批未执行。请升级并重启相册服务，刷新后重新选择。"));
+                    return;
+                }
+            }
             self.busy = k.into();
             self.client.post(k, b);
         }
@@ -588,7 +625,11 @@ impl App {
                     if self.ready || busy {
                         self.say(err)
                     }
-                    if busy && matches!(op.as_str(), "move" | "delete" | "restore") {
+                    if busy && matches!(op.as_str(), "move" | "delete" | "restore" | "cross-review" | "person-sample" | "person-correct" | "person-name") {
+                        self.close_view();
+                        self.dialog = Default::default();
+                        self.selection.clear();
+                        self.selecting = false;
                         self.client.get("library");
                         self.client.get("trash")
                     }
@@ -628,7 +669,7 @@ impl App {
                     }
                     self.status = v
                 }
-                "trash" => self.trash = v,
+                "trash" if self.dialog.kind != "恢复文件" => self.trash = v,
                 "backup-status" => self.backup = v,
                 "phone" => {
                     if flag(&self.phone["running"]) && !flag(&v["running"]) {
@@ -663,7 +704,7 @@ impl App {
                     self.selecting = false;
                     self.client.get("library");
                     self.client.get("trash");
-                    self.say(format!("已处理 {} 项", n(&v["completed"])))
+                    self.say(format!("已处理 {} 项", arr(&v["completed"]).len()))
                 }
                 "person-name" | "person-sample" | "person-correct" => {
                     if flag(&v["confirm"]) {
@@ -822,5 +863,27 @@ fn main() {
         Box::new(move |cc| Ok(Box::new(App::new(cc, bench)))),
     ) {
         let _ = fs::write(base().join("原生端/启动错误.txt"), e.to_string());
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    #[test]
+    fn binds_selection_and_sample_to_displayed_items() {
+        let snapshot = HashMap::from([("a".into(), "old".into()), ("b".into(), "v".into())]);
+        assert_eq!(selected_versions(&snapshot, &json!({"ids":["a","missing"]})), json!({"a":"old"}));
+        assert_eq!(selected_versions(&snapshot, &json!({"id":"b"})), json!({"b":"v"}));
+        assert_eq!(row_versions(&json!([{"trashId":"r","trashVersion":"s"}]),"trashId","trashVersion"), json!({"r":"s"}));
+        assert_eq!(row_versions(&json!([{"key":"u","version":"v"}]),"key","version"), json!({"u":"v"}));
+    }
+    #[test]
+    fn texture_keys_are_versioned() {
+        let mut images = Images::new(Context::default());
+        assert_eq!(images.versioned("a"),"a?v=unknown");
+        images.versions.insert("a".into(),"1".into());
+        let first = images.versioned("a");
+        images.versions.insert("a".into(),"2".into());
+        assert_ne!(first,images.versioned("a"));
     }
 }

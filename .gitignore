@@ -30,6 +30,8 @@
 !/本地相册/手机端/AndroidManifest.xml
 !/本地相册/手机端/KeepSelectionTest.java
 !/本地相册/手机端/PageMotionTest.java
+!/本地相册/手机端/VersionKeyTest.java
+!/本地相册/手机端/src/VersionKey.java
 !/本地相册/手机端/build.py
 !/本地相册/手机端/src/Cleanup.java
 !/本地相册/手机端/src/KeepSelection.java

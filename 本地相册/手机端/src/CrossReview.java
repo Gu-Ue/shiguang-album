@@ -14,6 +14,7 @@ final class CrossReview {
  final List<Space.Entry> choices=new ArrayList<>();
  final Set<Uri> picked=new LinkedHashSet<>();
  JSONObject rows;
+ String version;
  long generation;
  int protectedCount,unread;
  CrossReview(Main owner,String id){m=owner;s=new Space(m);prefix="sync/"+id+"/";}
@@ -47,7 +48,7 @@ final class CrossReview {
   m.jobs.execute(()->{
    try{
     if(Build.VERSION.SDK_INT<30||!m.allowed())throw new IOException("请先在释放空间中授权读取原件");
-    rows=request("review");
+    JSONObject snapshot=request("review-v2");rows=snapshot.getJSONObject("rows");version=snapshot.getString("version");
     HashSet<Long> sizes=new HashSet<>();
     for(Iterator<String> it=rows.keys();it.hasNext();)sizes.add(rows.getJSONArray(it.next()).getJSONObject(0).getLong("size"));
     generation=MediaStore.getGeneration(m,"external_primary");
@@ -99,9 +100,14 @@ final class CrossReview {
   m.note("正在复核所选原件…");
   m.jobs.execute(()->{
    try{
-    if(picked.isEmpty()||!current())throw new IOException();
-    for(Space.Entry a:choices)if(picked.contains(a.uri)&&(!safe(a)||!a.hash.equals(s.fingerprint(a))))throw new IOException();
-    if(!request("check").getBoolean("ok"))throw new IOException();
+    VersionKey.check(picked.size(),picked.size(),current());
+    int verified=0;
+    for(Space.Entry a:choices)if(picked.contains(a.uri)){
+     try{if(safe(a)&&a.hash.equals(s.fingerprint(a)))verified++;}
+     catch(Exception unavailable){}
+    }
+    VersionKey.check(picked.size(),verified,current());
+    VersionKey.check(picked.size(),verified,request("check/"+version).getBoolean("ok")&&current());
     m.ui(()->{
      try{
       if(!m.foreground||!current())throw new IOException();
@@ -110,7 +116,7 @@ final class CrossReview {
       finish("submitted");
      }catch(Exception e){finish("cancel");m.toast("无法提交，请重新检查");}
     });
-   }catch(Exception e){m.ui(()->{finish("cancel");m.toast("连接或内容已变化，请重新检查。未提交删除。");});}
+   }catch(Exception e){m.ui(()->{finish("cancel");m.toast("整批未提交，请刷新后重新选择。"+m.reason(e));});}
   });
  }
 }

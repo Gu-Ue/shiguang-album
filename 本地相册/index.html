@@ -395,7 +395,11 @@ body.sidebarClosed:not(.guiding){--edge:0px}
  :is(#deskTools,#crossPanel,#hub) .sheetTop h2{font-size:20px}
  #hub .linkHero{margin:10px 0;padding:12px}
 }
+/* Maintain legibility of dark navigation and secondary controls. */
+:root[data-theme=dark] :is(.nav:not(.active),#guide,#folders summary,#phoneHub:not(.active),#manage,#showSearch,#display){color:#fff;font-weight:550}
+:root[data-theme=dark] :is(#count,#showSearch kbd,.nav:not(.active) small){color:#d4e2da}
 </style>
+
 <body class="starting">
 <aside>
  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="38" height="38" aria-hidden="true">
@@ -749,7 +753,38 @@ async function nativePlay(x){
 $('#native').onclick=()=>{const v=$('#stage video');if(v)v.pause();nativePlay(filtered[viewIndex])}
 
 function toast(text){$('#toast').textContent=text;clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>$('#toast').textContent='',5500)}
-async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Album-Token':token},body:JSON.stringify(body)}:{});const data=await r.json();if(!r.ok)throw Error(data.error||'操作失败');return data}
+let fileVersions=new Map(),reviewVersions={}
+function resource(id){return id+'?v='+(fileVersions.get(id)||'unknown')}
+function versionedBody(path,body){
+ if(path==='/api/person-name'||path==='/api/person-correct'&&body.undo)return {...body,peopleVersion:peopleData?.revision}
+ if(path==='/api/restore')return {...body,versions:Object.fromEntries(trash.filter(x=>body.ids.includes(x.trashId)).map(x=>[x.trashId,x.trashVersion]))}
+ if(path==='/api/cross-review'&&body.action==='remove')return {...body,versions:reviewVersions}
+ if(['/api/move','/api/delete','/api/person-correct','/api/person-sample'].includes(path)){
+  const versions=Object.fromEntries((body.ids||[body.id]).map(id=>[id,fileVersions.get(id)]))
+  return {...body,versions}
+ }
+ return body
+}
+async function api(path,body){
+ const payload=body&&versionedBody(path,body)
+ if(payload?.versions){
+  const ids=body.keys||body.ids||[body.id]
+  const missing=ids.filter(k=>!payload.versions[k]).length
+  if(missing)throw Object.assign(Error('有 '+missing+' 项缺少版本，整批未执行。请升级并重启相册服务，刷新后重新选择。'),{conflict:true})
+ }
+ const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Album-Token':token},body:JSON.stringify(payload)}:{})
+ const data=await r.json()
+ if(!r.ok){
+  if(r.status===409&&path.startsWith('/api/person-')){
+   if($('#correction').open)$('#correction').close()
+   if($('#viewer').open)closeViewer()
+   selected.clear();selecting=false;pickAnchor=null;refreshSelection()
+   toast(data.error);await load()
+  }
+  throw Object.assign(Error(data.error||'操作失败'),{conflict:r.status===409})
+ }
+ return data
+}
 function galleryState(title,detail,action='',id=''){
  const panel=document.createElement('section')
  panel.className='galleryState'
@@ -804,9 +839,12 @@ async function load(){
    loadTimer=setTimeout(load,1500)
    return
   }
+  // A late rescan must never retarget an open selection, viewer or confirmation.
+  if(revision>=0&&(selecting||selected.size||document.querySelector('dialog[open]')))return
   document.body.classList.remove('starting')
   revision=d.revision
   library=d.items
+  fileVersions=new Map(library.map(x=>[x.id,x.version]))
   ordered.clear();albumCache=sourceCache=null
   videoCount=library.reduce((n,x)=>n+Number(!!x.video),0)
   documentIds=new Set(d.documents||JSON.parse($('#priorDocHints').textContent))
@@ -930,7 +968,7 @@ function drawTargets(){
  $('#targetFaces').innerHTML=groups.map(g=>{
   const exists=adding&&g.present===correctionIds.length
   const label=exists?'已添加':adding&&g.present?'已有 '+g.present+' / '+correctionIds.length+' 张':g.ids.length+' 张照片'
-  return `<button class="face" data-target="${g.id}" ${exists?'disabled':''} aria-pressed="${adding?chosenPeople.has(g.id):correctionTarget===g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${g.cover}"></div><strong>${esc(g.name||'未命名')}</strong><span>${label}</span></button>`
+  return `<button class="face" data-target="${g.id}" ${exists?'disabled':''} aria-pressed="${adding?chosenPeople.has(g.id):correctionTarget===g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${resource(g.cover)}"></div><strong>${esc(g.name||'未命名')}</strong><span>${label}</span></button>`
  }).join('')||'<p>没有匹配的人物</p>'
 }
 
@@ -1001,7 +1039,7 @@ function showPeople(){
  const gg=groups.filter(g=>(showSingles||g.edited||g.ids.length>1||g.name)&&g.name.toLowerCase().includes(query.toLowerCase().trim()))
  $('#count').textContent=gg.length+' 组人物'
  $('#singles').textContent=showSingles?'隐藏单张分组':'显示单张分组'
- $('#content').innerHTML='<div class="faces">'+gg.map(g=>`<button class="face" data-person="${g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${g.cover}"></div><strong>${esc(g.name||'未命名')}</strong><span>${g.ids.length} 张照片</span></button>`).join('')+'</div>'+(!gg.length?'<div class="empty">暂无匹配的人物，可尝试显示单张分组</div>':'')
+ $('#content').innerHTML='<div class="faces">'+gg.map(g=>`<button class="face" data-person="${g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${resource(g.cover)}"></div><strong>${esc(g.name||'未命名')}</strong><span>${g.ids.length} 张照片</span></button>`).join('')+'</div>'+(!gg.length?'<div class="empty">暂无匹配的人物，可尝试显示单张分组</div>':'')
 }
 document.addEventListener('load',e=>{
  const im=e.target
@@ -1049,7 +1087,7 @@ function stopMedia(){
 function playMode(v,x,compat){
  if(!v.isConnected)return
  const webm=!v.canPlayType('video/mp4; codecs="avc1.42E01E"')&&v.canPlayType('video/webm; codecs="vp8, opus"')
- const url=(compat?(webm?'/webm/':'/play/'):'/media/')+x.id
+ const url=(compat?(webm?'/webm/':'/play/'):'/media/')+resource(x.id)
  v.muted=true
  $('#compat').textContent=compat?'原始播放':'兼容播放'
  v.src=url
@@ -1220,7 +1258,7 @@ const nearPhotos='IntersectionObserver' in window?new IntersectionObserver(event
  }
 },{rootMargin:'760px 0px'}):null
 function thumb(x,windowed=false){
- return `<img ${windowed&&nearPhotos?'data-preview':'src'}="/thumb/${x.id}" loading="lazy" decoding="async" alt="" data-thumb>`
+ return `<img ${windowed&&nearPhotos?'data-preview':'src'}="/thumb/${resource(x.id)}" loading="lazy" decoding="async" alt="" data-thumb>`
 }
 $('#content').addEventListener('error',e=>{
  const im=e.target
@@ -1818,7 +1856,7 @@ function presentPhoto(x){
  else{
   const small=new Image()
   small.onload=()=>draw(small)
-  small.src='/thumb/'+x.id
+  small.src='/thumb/'+resource(x.id)
  }
  const status=document.createElement('button')
  status.className='photoStatus';status.textContent='正在加载原图…';status.disabled=true
@@ -1837,7 +1875,7 @@ function presentPhoto(x){
   status.disabled=false
   status.onclick=()=>openViewer(viewIndex)
  }
- const original='/media/'+x.id
+ const original='/media/'+resource(x.id)
  const pixels=n=>Math.min(9999,Math.max(480,Math.ceil(n*devicePixelRatio)))
  const fit=/\.jpe?g$/i.test(x.name)&&x.size>=1200000
  im.fullSize=()=>{
@@ -1848,7 +1886,7 @@ function presentPhoto(x){
  if(fit){
   status.textContent='正在加载高清预览…'
   im.dataset.fit='1'
-  im.src='/fit/'+pixels(stage.clientWidth-130)+'x'+pixels(stage.clientHeight)+'/'+x.id
+  im.src='/fit/'+pixels(stage.clientWidth-130)+'x'+pixels(stage.clientHeight)+'/'+resource(x.id)
  }else im.src=original
 }
 function openViewer(index,compatible=false){if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复适应窗口" aria-label="恢复适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open)$('#viewer').showModal()
@@ -1896,7 +1934,24 @@ function moveDialog(){
  $('#moveDialog').showModal()
 }
 function deleteDialog(){if(!selected.size)return;$('#deleteText').textContent='将选中的 '+selected.size+' 个文件移入本地相册回收站，30 天后永久删除。手机和 U 盘保留原件。同步时跳过相同内容，恢复后取消对应记录。';$('#deleteDialog').showModal()}
-async function mutate(path,body,dialog){if(busy)return;busy=true;document.body.classList.add('busy');try{await api(path,body);if(dialog)$(dialog).close();selected.clear();selecting=false;await load();toast('操作完成')}catch(e){toast(e.message);await load()}finally{busy=false;document.body.classList.remove('busy')}}
+async function mutate(path,body,dialog){
+ if(busy)return
+ busy=true;document.body.classList.add('busy')
+ try{
+  let message='操作完成'
+  try{await api(path,body)}
+  catch(e){
+   message=e.message
+   if(!e.conflict&&dialog){$(dialog).close();toast(message);return}
+  }
+  if(dialog)$(dialog).close()
+  selected.clear();selecting=false;pickAnchor=null;refreshSelection()
+  await load()
+  toast(message)
+ }finally{
+  busy=false;document.body.classList.remove('busy')
+ }
+}
 async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();$('#title').textContent=labels.trash;$('#subtitle').textContent='移入满 30 天后自动永久删除，请及时恢复。';$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');$('#count').textContent=trash.length+' 个文件';$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
 document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
  if(card){rememberPage();person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
@@ -2045,11 +2100,15 @@ async function reviewCall(action,keys){
  $('#crossPhone').disabled=$('#crossScan').disabled=true
  try{
  const result=await api('/api/cross-review',{action,keys,confirm:action==='remove'?'USB_PERMANENT':undefined})
+ reviewVersions=Object.fromEntries(result.items.map(row=>[row.key,row.version]))
  $('#crossPhoneInfo').textContent=result.phone||''
  detail.textContent=(result.count==null?'':'电脑删除记录 '+result.count+' 项 · ')+result.message
  for(const row of result.items){
   const line=document.createElement('label')
-  line.innerHTML='<input type="checkbox" value="'+row.key+'">'+(row.thumb?'<img loading="lazy" width="52" height="52" src="/thumb/review-'+row.key+'">':'')+'<span>'+esc(row.path)+'</span>'
+  const blank='<small>无预览</small>'
+  const cover=row.thumb&&row.version?'<img loading="lazy" width="52" height="52" alt="无预览" src="/thumb/review-'+row.key+'?v='+row.version+'">':blank
+  line.innerHTML='<input type="checkbox" value="'+row.key+'">'+cover+'<span>'+esc(row.path)+'</span>'
+  line.querySelector('img')?.addEventListener('error',e=>{e.target.outerHTML=blank})
   list.append(line)
  }
  $('#crossActions').hidden=!result.items.length;updateReview()

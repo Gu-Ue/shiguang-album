@@ -74,7 +74,7 @@ def add_sample(items,body,p):
         if (stat.st_size,stat.st_mtime)!=(it['size'],it['mtime']):raise ValueError('照片已变化，请刷新后重试')
         edits=history()
         anchor=secrets.token_hex(12)
-        edits.append(dict(action=anchor,sample=dict(id=k,name=name,box=box,size=it['size'],mtime=it['mtime'],**result)))
+        edits.append(dict(action=anchor,sample=dict(id=k,name=name,box=box,version=it.get('version'),size=it['size'],mtime=it['mtime'],**result)))
         save_edits(edits)
         data=list_groups(items)
         g=next(g for g in data['groups'] if g['name']==name)
@@ -87,7 +87,7 @@ def save_edits(edits):
     os.replace(tmp,EDITS)
     version=None
 
-def add_templates(groups,edits,photos,names,faces):
+def add_templates(groups,edits,photos,names,faces,items):
     import numpy as np
     templates=[]
     for e in edits:
@@ -96,7 +96,7 @@ def add_templates(groups,edits,photos,names,faces):
         sample=e['sample']
         k=sample['id']
         g=dict(id=a,name=names.get(a,sample['name']),anchors=[a],members=[],ids=[],quality=-1)
-        if photos.get(k)==(sample['size'],sample['mtime']):
+        if photos.get(k)==(sample['size'],sample['mtime']) and (not sample.get('version') or items[k].get('version')==sample['version']):
             g['members'].append((k,'sample:'+a,sample['box'],2.0))
             g.update(ids=[k],cover=k,box=sample['box'],quality=2.0)
         templates.append((g,sample,np.asarray(sample['vec'],dtype='f')))
@@ -137,7 +137,7 @@ def add_templates(groups,edits,photos,names,faces):
 
 
 
-def apply_edits(groups,edits,photos):
+def apply_edits(groups,edits,photos,items):
     # Group IDs can change after a rescan. Resolve targets by their original face anchors.
     destinations={a:g for g in groups for a in g['anchors']}
     overrides={}
@@ -149,12 +149,15 @@ def apply_edits(groups,edits,photos):
                 if dst is None:continue
                 for k in assignment['ids']:
                     if photos.get(k)!=tuple(edit['photos'][k]):continue
+                    if edit.get('versions',{}).get(k) and items[k].get('version')!=edit['versions'][k]:continue
                     # Each manually assigned person gets a distinct membership, even without a detected face.
                     ref=f"manual:{edit['action']}:{n}:{k}"
                     dst['members'].append((k,ref,[.25,.25,.5,.5],-.5))
             continue
         dest=next((destinations[a] for a in edit['to'] if a in destinations),None)
         for key in edit['faces']:
+            binding=edit.get('bindings',{}).get(key)
+            if binding and items.get(binding[0],{}).get('version')!=binding[1]:continue
             if dest is None and edit['to']: overrides.pop(key,None)
             else: overrides[key]=dest
     original=[(g,g.pop('members')) for g in groups]
@@ -199,6 +202,7 @@ def correct(items,body):
                 if missing:additions.append(dict(anchors=g['anchors'],ids=missing))
             if not additions:return current
             edits.append(dict(action=secrets.token_hex(12),add=additions,
+                              versions={k:items[k].get('version') for k in ids},
                               photos={k:[items[k]['size'],items[k]['mtime']] for k in ids}))
         else:
             src=groups.get(body.get('source'))
@@ -210,6 +214,8 @@ def correct(items,body):
             if target is not None and (not dst or dst is src):
                 raise ValueError('请选择其他人物')
             edits.append(dict(action=secrets.token_hex(12),to=dst['anchors'] if dst else [],
+                              bindings={face:[k,items[k]['version']] for k,face,_,_ in src['members']
+                                        if k in ids and items[k].get('version')},
                               faces=[face for k,face,_,_ in src['members'] if k in ids]))
         save_edits(edits)
         return list_groups(items)
@@ -221,7 +227,7 @@ def list_groups(items):
     photos={k:(x['size'],x['mtime']) for k,x in items.items() if not x['video']}
     with lock:
         if not DB.exists():return dict(groups=[],total=len(photos),done=0)
-        stamp=(DB.stat().st_mtime_ns,photos,EDITS.stat().st_mtime_ns if EDITS.exists() else 0)
+        stamp=(DB.stat().st_mtime_ns,photos,{k:x.get('version') for k,x in items.items()},EDITS.stat().st_mtime_ns if EDITS.exists() else 0)
         if stamp!=version:
             names=labels()
             faces=[]
@@ -263,7 +269,7 @@ def list_groups(items):
                 if f['score']>g['quality']:
                     g.update(cover=k,box=f['box'],quality=f['score'])
             edits=history()
-            add_templates(groups,edits,photos,names,faces)
+            add_templates(groups,edits,photos,names,faces,items)
             merged={}
             for g in groups:
                 key=('name',g['name']) if g['name'] else ('id',g['id'])
@@ -275,8 +281,8 @@ def list_groups(items):
                     other['members']+=g['members']
                     if g['quality']>other['quality']:
                         for prop in ('cover','box','quality'): other[prop]=g[prop]
-            groups=sorted(apply_edits(list(merged.values()),edits,photos),key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
-            signature=[(g['id'],g['name'],g['ids']) for g in groups]
+            groups=sorted(apply_edits(list(merged.values()),edits,photos,items),key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
+            signature=[(g['id'],g['name'],[(k,items[k].get('version')) for k in g['ids']]) for g in groups]
             revision=hashlib.sha256(json.dumps([signature,edits[-1]['action'] if edits else None]).encode()).hexdigest()
             cache=dict(groups=groups,revision=revision,canUndo=bool(edits),total=len(photos),done=done,failed=failed)
             version=stamp

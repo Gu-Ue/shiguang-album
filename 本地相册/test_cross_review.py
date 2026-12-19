@@ -26,8 +26,36 @@ if __name__=="__main__":
      (dest/'1.jpg').write_bytes(b'changed')
      c.tr.forget(trash,f'{2:032x}')
      body['confirm']='USB_PERMANENT'
+     try:c.handle(trash,body);raise AssertionError()
+     except c.fv.Conflict as e:assert '升级' in str(e)
+     body['versions']={row['key']:row['version'] for row in scan['items']}
+     try:c.handle(trash,body);raise AssertionError()
+     except c.fv.Conflict as e:assert len(e.result['conflicts'])==2 and not e.result['completed']
+     assert len(list(dest.iterdir()))==4
+     def fresh():
+      items=c.handle(trash,dict(action='scan'))['items']
+      body.update(keys=[r['key'] for r in items],versions={r['key']:r['version'] for r in items})
+     fresh()
+     from unittest.mock import patch
+     mark=next(c.tr.marker_dir(trash).glob('*.'+f'{0:032x}'+'.skip'))
+     saved=mark.read_bytes()
+     mark.write_text('{}','utf8')
+     try:c.handle(trash,body);raise AssertionError()
+     except c.fv.Conflict as e:assert len(e.result['conflicts'])==1 and not e.result['completed']
+     assert len(list(dest.iterdir()))==4
+     mark.write_bytes(saved)
+     fresh()
+     original=c.fv.Pin.pending_delete
+     def interrupted(pin,pending):
+      if pending and pin.key==body['keys'][1]:raise OSError()
+      original(pin,pending)
+     with patch.object(c.fv.Pin,'pending_delete',interrupted):
+      try:c.handle(trash,body);raise AssertionError()
+      except c.fv.Conflict as e:assert not e.result['completed']
+     assert len(list(dest.iterdir()))==4
+     fresh()
      print(c.handle(trash,body)['message'])
-     assert sorted(x.name for x in dest.iterdir())==['1.jpg','2.jpg','3.jpg']
+     assert sorted(x.name for x in dest.iterdir())==['1.jpg']  # a fresh scan backfills the still-present third trash record
      try:c.handle(trash,body);raise AssertionError()
      except ValueError:pass
      print('PASS')

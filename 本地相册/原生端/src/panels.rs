@@ -690,7 +690,12 @@ impl App {
  let mut checked=review.targets.contains(&key);
  if review.confirm&&!checked{continue}
  u.horizontal(|ui|{
- if flag(&row["thumb"]){let(r,_)=ui.allocate_exact_size(vec2(54.,54.),Sense::hover());if ui.is_rect_visible(r){thumb(ui,&mut self.images,&format!("review-{key}"),r,None);}}
+ if flag(&row["thumb"]) && !st(&row["version"]).is_empty() {
+     let (r,_) = ui.allocate_exact_size(vec2(54.,54.),Sense::hover());
+     if ui.is_rect_visible(r) {
+         thumb(ui,&mut self.images,&format!("review-{key}?v={}",st(&row["version"])),r,None);
+     }
+ } else {ui.weak("无预览");}
  if ui.add_enabled(!review.confirm,Checkbox::new(&mut checked,st(&row["path"]))).changed(){
  if checked{review.targets.insert(key);}else{review.targets.remove(&key);}
  }

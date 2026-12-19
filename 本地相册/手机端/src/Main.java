@@ -752,7 +752,7 @@ public class Main extends Activity {
     FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.TOP|Gravity.RIGHT);cp.setMargins(0,dp(4),dp(4),0);cell.addView(check,cp);
    }
 
-   Vault.Item x=shown.get(i);ImageView iv=(ImageView)cell.getChildAt(0);iv.setTag(x.tag);iv.setContentDescription(x.name);
+   Vault.Item x=shown.get(i);ImageView iv=(ImageView)cell.getChildAt(0);iv.setTag(x.key());iv.setContentDescription(x.name);
    TextView badge=(TextView)cell.getChildAt(1);badge.setVisibility(x.video?View.VISIBLE:View.GONE);
    if(x.video){
     int t=x.seconds;
@@ -760,8 +760,8 @@ public class Main extends Activity {
     badge.setText((cols>4?"":"▶ ")+duration);
    }
    cell.setTag(x);updateMark(cell,x);
-   Bitmap thumb=cache.get(x.tag);iv.setImageBitmap(thumb);
-   if(thumb==null)images.execute(()->{if(!x.tag.equals(iv.getTag()))return;Bitmap im=vault.thumb(x);if(im!=null){cache.put(x.tag,im);ui(()->{if(x.tag.equals(iv.getTag()))iv.setImageBitmap(im);});}});
+   Bitmap thumb=cache.get(x.key());iv.setImageBitmap(thumb);
+   if(thumb==null)images.execute(()->{if(!x.key().equals(iv.getTag()))return;Bitmap im=vault.thumb(x);if(im!=null){cache.put(x.key(),im);ui(()->{if(x.key().equals(iv.getTag()))iv.setImageBitmap(im);});}});
    return cell;
   }
   void updateMark(FrameLayout cell,Vault.Item x){
@@ -997,11 +997,11 @@ public class Main extends Activity {
   Vault.Item item=sequence.get(i);
   Zoom page=new Zoom();
   stage.addView(page,new FrameLayout.LayoutParams(-1,-1));
-  Bitmap bitmap=cache.get(item.tag);
+  Bitmap bitmap=cache.get(item.key());
   if(bitmap!=null)page.putPreview(bitmap);
   else images.execute(()->{
    Bitmap b=vault.thumb(item);if(b==null)return;
-   cache.put(item.tag,b);
+   cache.put(item.key(),b);
    ui(()->{if(page.getParent()==stage)page.putPreview(b);});
   });
   return page;

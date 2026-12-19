@@ -17,9 +17,11 @@ import java.util.zip.*;
 
 final class Vault {
  static class Item {
-  String id,tag,name,album,date; long size,offset; boolean video; int bytes,seconds;
+  String id,tag,name,album,date,previewKey;
+  String key(){return previewKey;}
+  long size,offset; boolean video; int bytes,seconds;
   Item(JSONObject j)throws Exception {
-   id=j.getString("id");tag=j.getString("tag");name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
+   id=j.getString("id");tag=j.getString("tag");previewKey=VersionKey.preview(tag,j.has("version")?j.optString("version",""):null);name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
    if(date.length()<10||date.charAt(4)!='-'||date.charAt(7)!='-')throw new IOException("预览日期格式不正确");
    if(!tag.matches("[0-9a-f]{32}")||!id.matches("[0-9a-f]{24}")||size<=0)throw new IOException("预览目录格式错误");
    offset=j.optLong("offset",-1);bytes=j.optInt("bytes",0);seconds=j.optInt("seconds",0);
@@ -78,7 +80,7 @@ final class Vault {
    long max=input.getChannel().size()-12-len;
    for(Item x:items){
     if(x.bytes<=0||x.bytes>2000000||x.offset<0||x.offset>max-x.bytes)throw new IOException("离线包不完整");
-    map.put(x.tag,x);
+    map.put(x.key(),x);
    }
    if(stream!=null)stream.close();
    stream=input;packed=map;base=12L+len;
@@ -86,10 +88,10 @@ final class Vault {
    pref.edit().putString("pack",uri.toString()).commit();
   }catch(Exception e){input.close();throw e;}
  }
- File small(Item x){return new File(folder,x.tag+".jpg");}
+ File small(Item x){return new File(folder,x.key()+".jpg");}
  synchronized byte[] blob(Item x)throws Exception {
   if(small(x).isFile())return read(new FileInputStream(small(x)),2000000);
-  Item entry=packed.get(x.tag);
+  Item entry=packed.get(x.key());
   if(entry==null)return read(new FileInputStream(small(x)),2000000);
   ByteBuffer b=ByteBuffer.allocate(entry.bytes);
   FileChannel ch=stream.getChannel();
@@ -201,7 +203,7 @@ final class Vault {
   int n=c.getResponseCode();
   if(n!=((start>=0)?206:200)){
    c.disconnect();
-   throw new IOException(n==503?"电脑正在准备画面索引，请稍后再试":n==401?"请用电脑上的新配对码连接":n==403?"配对码错误或过期，请在电脑上换新码":n==404||n==409?"目录有变化，请刷新同步":"连接失败 "+n);
+   throw new IOException(n==426?"请升级手机端后重新核对":n==503?"电脑正在准备画面索引，请稍后再试":n==401?"请用电脑上的新配对码连接":n==403?"配对码错误或过期，请在电脑上换新码":n==404||n==409?"目录有变化，请刷新同步":"连接失败 "+n);
   }
   return c;
  }
@@ -242,7 +244,7 @@ final class Vault {
   for(Item x:next){
    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
    try{if(validPreview(blob(x)))continue;}catch(Exception ignored){}
-   need.add(x.tag);
+   need.add(x.key());
   }
   for(int i=0;i<need.size();i+=32){
    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
@@ -263,7 +265,7 @@ final class Vault {
   return need.size();
  }
  Bitmap original(Item x)throws Exception{
-  byte[] data=get("media/"+x.tag,100000000);
+  byte[] data=get("media/"+x.key(),100000000);
   BitmapFactory.Options opts=new BitmapFactory.Options();
   opts.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,opts);
   if(opts.outWidth<1)throw new IOException("手机无法解码此格式");
@@ -289,7 +291,7 @@ final class Vault {
     }
     if(block==null||p<start||p>=start+block.length){
      long end=Math.min(x.size-1,p+1048575);
-     byte[] data=read(request(address(),"media/"+x.tag,token(),null,p,end).getInputStream(),1048576);
+     byte[] data=read(request(address(),"media/"+x.key(),token(),null,p,end).getInputStream(),1048576);
      if(data.length!=end-p+1)throw new EOFException();
      start=p;block=data;if(p==0)first=data;
     }

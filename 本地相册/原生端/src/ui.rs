@@ -53,6 +53,7 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
         13
     };
     p.rect_filled(r, round, ui.visuals().faint_bg_color);
+    let key = images.versioned(key);
     if let Some((id, size)) = images.image(format!("/thumb/{key}")) {
         let mut crop = r.size() * (size / r.size()).min_elem();
         let mut center = size * 0.5;

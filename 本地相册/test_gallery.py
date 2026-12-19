@@ -33,6 +33,10 @@ CHECKS = r"""(()=>{
   sort('name');check(!$('.datehead')&&$('.fileCaption'),'filename sort')
   sort('new');check(!$('.fileCaption')&&tiles().length<60,'windowed grid')
   click(tiles()[1],{ctrlKey:true});click(tiles()[5],{shiftKey:true})
+  const ids=[...selected],body=versionedBody('/api/delete',{ids})
+  check(ids.every(id=>body.versions[id]&&body.versions[id]===library.find(x=>x.id===id).version),'selection versions')
+  check(versionedBody('/api/person-sample',{id:ids[0]}).versions[ids[0]]===body.versions[ids[0]],'sample version')
+  check(thumb(filtered[0]).includes('?v='+filtered[0].version),'versioned preview')
   check(selected.size===5&&tiles()[3].getAttribute('aria-pressed')==='true','range')
   click(tiles()[7],{ctrlKey:true});click(tiles()[9],{ctrlKey:true,shiftKey:true})
   check(selected.size===8,'add range')
@@ -59,7 +63,7 @@ CHECKS = r"""(()=>{
   navigate('visual');ranking=new Map(library.slice(0,80).map((x,i)=>[x.id,i]));render()
   check(filtered.length===60&&!$('.datehead')&&rail.hidden,'visual top 60')
   navigate('all');openViewer(0)
-  check($('#stage img').hasAttribute('data-fit'),'fit')
+  check($('#stage img').hasAttribute('data-fit')&&$('#stage img').src.endsWith('?v='+filtered[0].version),'fit')
   zoomTo(2);check($('#stage img').getAttribute('src').startsWith('/media/'),'full')
   closeViewer()
   touring=true;openViewer(filtered.findIndex(x=>x.video))
@@ -90,7 +94,7 @@ def run():
         album = ['海岸', '山谷', '湖边', '公园'][i // 8 % 4]
         date = dt.datetime(2025, 10, 18) - dt.timedelta(days=i // 8, seconds=i % 8)
         name = f"spring{i}.{'mp4' if video else 'jpg'}"
-        items.append(dict(id=f'{i+1:024x}', name=name, path=album+'/'+name, album=album,
+        items.append(dict(version=f'{i+1:032x}', id=f'{i+1:024x}', name=name, path=album+'/'+name, album=album,
                           date=str(date), video=video, size=2400000, dateSource='test', seconds=61))
     payload = json.dumps(dict(ready=True, items=items, documents=[items[10]['id']],
                               revision=1, root='mock', token='mock')).encode()
@@ -100,6 +104,13 @@ def run():
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_POST(self):
+            state['post'] = (self.path,json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            self.send_response(409)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(error='冲突 1 项，请刷新后重新选择')).encode())
 
         def do_GET(self):
             code, mime = 200, 'application/json'
@@ -125,7 +136,7 @@ def run():
                     body = payload
             elif self.path == '/api/people':
                 body = b'{"groups":[],"done":0,"total":0}'
-            elif self.path.startswith(('/media/', '/thumb/', '/fit/')) and not self.path.endswith('007'):
+            elif self.path.startswith(('/media/', '/thumb/', '/fit/')) and not self.path.split('?')[0].endswith('007'):
                 body = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="10"/></svg>'
                 mime = 'image/svg+xml'
             else:
@@ -177,6 +188,20 @@ def run():
             result = json.loads(js('JSON.stringify(' + CHECKS + ')'))
             assert 'error' not in result, result
             print('PASS: load, retry, pending, preview error and', len(result['passed']), 'gallery checks')
+            js("navigate('all');$('#select').click();$('.tile').click()")
+            key = js("[...selected][0]")
+            stamp = js("fileVersions.get([...selected][0])")
+            for row in items:
+                row['version'] = 'f'*32
+            payload = json.dumps(dict(ready=True,items=items,documents=[],revision=2,root='mock',token='mock')).encode()
+            js("load()")
+            wait_until(lambda: js("!libraryPending"))
+            assert js("fileVersions.get([...selected][0])") == stamp
+            js("$('#delete').click();$('#confirmDelete').click()")
+            wait_until(lambda: js("!busy&&!selecting&&$('#toast').textContent.includes('冲突 1 项')"))
+            assert state['post'] == ('/api/delete',dict(ids=[key],versions={key:stamp}))
+            assert js("!$('#deleteDialog').open&&!selected.size&&fileVersions.get(library[0].id)==='f'.repeat(32)")
+            print('PASS: selection survives a late rescan, POST binds original, 409 clears and reloads')
             for width in (320, 390, 680, 760, 1280):
                 view.resize(width, 800)
                 wait_until(lambda: js('innerWidth') == width)

@@ -12,7 +12,7 @@ def export():
     dest=RELEASE/'时光相册-离线预览.sgalbum'
     payload=bytearray()
     for i,row in enumerate(rows):
-        blob=compact(app.thumbnail(row['id']))
+        blob=compact(app.thumbnail(row['id'],row['version']))
         row['offset']=len(payload)
         row['bytes']=len(blob)
         payload.extend(blob)

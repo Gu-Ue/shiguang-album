@@ -138,6 +138,7 @@ struct Animation {
     texture: Option<TextureHandle>,
 }
 pub struct Images {
+    pub versions: HashMap<String, String>,
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
     fail: HashSet<String>,
@@ -149,6 +150,13 @@ pub struct Images {
     pub full: String,
 }
 impl Images {
+    pub fn versioned(&self, key: &str) -> String {
+        if key.starts_with("review-") {
+            return key.into();
+        }
+        let stamp = self.versions.get(key).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("unknown");
+        format!("{key}?v={stamp}")
+    }
     pub fn new(ctx: Context) -> Self {
         let queue = Arc::new(Mutex::new(Vec::<Job>::new()));
         let (tx, rx) = mpsc::sync_channel(5);
@@ -171,6 +179,7 @@ impl Images {
         }
         Self {
             gif: None,
+            versions: HashMap::new(),
             cache: HashMap::new(),
             queue,
             workers,

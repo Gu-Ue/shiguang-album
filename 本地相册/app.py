@@ -4,6 +4,9 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import visual_search, io, stat, people, places
 from PIL import Image, ImageOps
+from types import SimpleNamespace
+import album_batch
+import file_versions as fv
 
 def document_ids():
     try: flags=json.loads((DATA/'证件保护.json').read_text('utf8'))
@@ -136,10 +139,12 @@ def scan():
             # Preserve existing phone thumbnail keys without colliding with other sources.
             identity=rel[len(PHONE):] if rel.startswith(PHONE) else '/'+rel
             key = hashlib.sha256(identity.encode()).hexdigest()[:24]
+            stamp = fv.version(key, st)
             cached = old.get(key)
+            if cached and cached.get('version', stamp) != stamp: cached = None
             if cached and not cached.get('heifChecked') and p.suffix.lower() in ('.png','.heic','.heif'): cached=None
             if cached and cached.get('size') == st.st_size and cached.get('mtime') == st.st_mtime:
-                new[key] = dict(cached,path=rel,album=rel.rsplit('/',1)[0])
+                new[key] = dict(cached,version=stamp,path=rel,album=rel.rsplit('/',1)[0])
                 continue
             date = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
             source = '文件修改时间'
@@ -163,7 +168,7 @@ def scan():
                         date = datetime(int(vals[0]), int(vals[1]), int(vals[2]), *[int(x or 0) for x in vals[3:]]).strftime('%Y-%m-%d %H:%M:%S')
                         source = '文件名日期'
                     except ValueError: pass
-            new[key] = dict(id=key, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix(), size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True)
+            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix(), size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True)
         for row in new.values():
             if row['video'] and 'seconds' not in row:row['seconds']=movie_length(ROOT/row['path'])
         if DATA==APP/'数据' and ROOT==APP.parent:
@@ -214,23 +219,41 @@ def write_thumbnail(p, video, out):
             im = bg
         im.save(out, 'JPEG', quality=82)
 
-def thumbnail(key):
+def checked_item(key, expected=None):
     it = item(key)
-    out = DATA / '缩略图' / (key + '-' + str(int(it['mtime'])) + '.jpg')
-    if out.exists(): return out
-    with THUMBS:
-        if out.exists(): return out
-        p = safe_path(it['path'])
+    if expected is not None and expected != it.get('version'):
+        raise ValueError('文件版本已变化，请刷新相册')
+    p = safe_path(it['path'])
+    fv.check(p, key, it.get('version'))
+    return it, p
+
+def thumbnail(key, expected=None):
+    it = item(key)
+    stamp = it.get('version')
+    if expected is not None and expected != stamp:
+        raise ValueError('文件版本已变化，请刷新相册')
+    out = DATA / '缩略图' / fv.thumb_name(key, stamp)
+    p = safe_path(it['path'])
+    # Validate warm hits against an opened source, without decoding or hashing it.
+    if out.is_file():
+        with fv.Pin(p, key, stamp, modify=False):
+            fv.check_cache(out)
+            return out
+    with THUMBS, fv.Pin(p, key, stamp, modify=False) as guard:
+        if out.is_file():
+            fv.check_cache(out)
+            return out
         # The final name is shared with the phone bridge and review previews.
         # Never publish a partial file, even on a timeout or concurrent read.
         temp = out.with_name('.'+secrets.token_hex(16)+'.jpg')
         try:
             write_thumbnail(p,it['video'],temp)
+            guard.verify()
             try:
                 temp.rename(out)
             except FileExistsError:
                 # Another producer published a complete preview on Windows.
-                if not out.is_file(): raise
+                fv.check_cache(out)
         finally:
             temp.unlink(missing_ok=True)
     return out
@@ -275,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Accept-Ranges','bytes')
         self.send_header('Content-Length',str(max(0,end-start+1)))
         if range_header: self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
-        self.send_header('Cache-Control','private, max-age=3600' if '缩略图' in p.parts else 'no-cache')
+        self.send_header('Cache-Control','private, no-cache' if '缩略图' in p.parts else 'no-cache')
         self.end_headers()
         try:
             with p.open('rb') as f:
@@ -328,7 +351,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
                 self.send_error(403); return
-            path=urllib.parse.urlparse(self.path).path
+            address=urllib.parse.urlparse(self.path)
+            path=address.path
+            expected=urllib.parse.parse_qs(address.query,keep_blank_values=True).get('v',[None])[0]
             if path == '/api/session':return self.page_connection()
             if path == '/':
                 with LOCK:start_search()
@@ -354,18 +379,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/library':
                 with LOCK: return self.send_json(dict(revision=REVISION,ready=READY, scanning=SCANNING, token=TOKEN, documents=document_ids(), items=list(INDEX.values()), root=str(ROOT)))
             if path == '/api/trash':
-                entries=[]
-                for p in TRASH.glob('*/记录.json'):
-                    try: entries.append(json.loads(p.read_text(encoding='utf-8')))
-                    except Exception: pass
-                return self.send_json(entries)
+                return self.send_json(album_batch.trash_entries(TRASH))
             if path.startswith('/thumb/review-'):
                 import cross_review
-                return self.serve_file(cross_review.image(TRASH,path[14:]),'image/jpeg')
-            if path.startswith('/thumb/'): return self.serve_file(thumbnail(path.split('/')[-1]),'image/jpeg')
+                return self.serve_file(cross_review.image(TRASH,path[14:],expected),'image/jpeg')
+            if path.startswith('/thumb/'): return self.serve_file(thumbnail(path.split('/')[-1],expected),'image/jpeg')
             fit=re.fullmatch(r'/fit/([0-9]{3,4})x([0-9]{3,4})/([a-f0-9]{24})',path)
             if fit:
-                it=item(fit[3]);p=safe_path(it['path'])
+                it,p=checked_item(fit[3],expected)
                 if it['video']:return self.send_error(404)
                 try:blob=fit_jpeg(p,max(640,int(fit[1])),max(480,int(fit[2])))
                 except (ValueError,OSError):blob=None
@@ -377,8 +398,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return self.wfile.write(blob)
             if path.startswith(('/media/','/play/','/webm/')):
-                it=item(path.split('/')[-1])
-                p=safe_path(it['path'])
+                it,p=checked_item(path.split('/')[-1],expected)
                 if path.startswith(('/play/','/webm/')) and it['video']: return self.compatible_video(p,path.startswith('/webm/'))
                 convert=False
                 if not it['video']:
@@ -409,7 +429,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('X-Album-Token') != TOKEN: raise ValueError('请刷新页面后重试')
             if self.headers.get('Origin') not in (None, f'http://127.0.0.1:{self.server.server_port}'): raise ValueError('无效来源')
             length=int(self.headers.get('Content-Length',0))
-            if length>1000000: raise ValueError('请求过大')
+            if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
             if self.path=='/api/cross-review':
                 if ROOT!=APP.parent or DATA!=APP/'数据' or not READY:raise ValueError('请先打开正式相册并等待扫描完成')
@@ -429,73 +449,73 @@ class Handler(BaseHTTPRequestHandler):
                 p=safe_path(item(body.get('id'))['path'])
                 if not p.is_file(): raise ValueError('文件已移动，请刷新相册')
                 return self.send_json({'ok':True,'selected':reveal_file(p)})
-            if self.path == '/api/person-sample' and ENGINE:
-                it=item(body['id'])
-                if it['video']:raise ValueError('请在照片上框选')
-                return self.send_json(people.add_sample(INDEX.copy(),body,safe_path(it['path'])))
-            if self.path == '/api/person-correct' and ENGINE:
-                return self.send_json(people.correct(INDEX.copy(),body))
-            if self.path == '/api/person-name' and ENGINE:
-                name=body.get('name','').strip()
-                if len(name)>40:raise ValueError('名字不能超过 40 个字符')
-                people.rename(body['id'],name)
-                return self.send_json({'ok':True})
+            if self.path in ('/api/person-sample','/api/person-name','/api/person-correct'):
+                if not ENGINE:
+                    if not body.get('versions') and not body.get('peopleVersion'):raise ValueError(fv.UPGRADE)
+                    raise ValueError('人物功能未就绪')
+                with LOCK:
+                    if SCANNING:
+                        ids=body.get('ids') or [body.get('id')]
+                        raise fv.Conflict(ids,ids,reason='正在扫描，暂时无法确认版本')
+                    with people.lock:
+                        result=person_change(self.path,body)
+                return self.send_json(result)
             if self.path == '/api/visual':
                 if not ENGINE: raise ValueError('画面搜索未启用')
                 return self.send_json(ENGINE.query(body['text']))
             if self.path == '/api/rescan':
                 threading.Thread(target=scan,daemon=True).start(); return self.send_json({'ok':True})
-            results=[]
+            if self.path not in ('/api/delete','/api/move','/api/restore'):
+                raise ValueError('无效操作')
             with LOCK:
-                if SCANNING: raise ValueError('正在扫描，请稍后操作')
-                if self.path == '/api/restore':
-                    from trash_cleanup import exclusive, forget
-                    with exclusive(TRASH):
-                        for key in body.get('ids',[]):
-                            if not re.fullmatch('[a-f0-9]{32}',key): raise ValueError('无效记录')
-                            folder=TRASH/key
-                            record=json.loads((folder/'记录.json').read_text(encoding='utf-8'))
-                            dest=safe_path(('' if record.get('multiRoot') else PHONE)+record['path'])
-                            if dest.exists(): raise ValueError('原位置已有同名文件，未覆盖：'+record['path'])
-                            dest.parent.mkdir(parents=True,exist_ok=True)
-                            shutil.move(str(folder/'原文件'),str(dest)); forget(TRASH,key); (folder/'记录.json').unlink(); folder.rmdir()
-                            results.append(key)
-                elif self.path in ('/api/delete','/api/move'):
-                    album=body.get('album','').strip().replace('\\','/')
-                    if self.path == '/api/move':
-                        if not album or Path(album).anchor or any(p in ('..','.') or p.startswith('.') for p in album.split('/')) or album.startswith('复制记录'): raise ValueError('请输入有效的相册目录')
-                        destdir=safe_path(album)
-                        if destdir.exists() and not destdir.is_dir(): raise ValueError('目标不是文件夹')
-                    for key in body.get('ids',[]):
-                        it=item(key); src=safe_path(it['path'])
-                        if self.path == '/api/delete':
-                            rid=secrets.token_hex(16); folder=TRASH/rid; folder.mkdir()
-                            record=dict(it, multiRoot=True, trashId=rid, deletedAt=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-                            save_json(folder/'记录.json',record)
-                            from trash_cleanup import exclusive,remember
-                            with exclusive(TRASH):
-                                marker=None
-                                try:
-                                    marker=remember(TRASH,rid,src)
-                                    shutil.move(str(src),str(folder/'原文件'))
-                                except Exception:
-                                    if marker is not None:marker.unlink(missing_ok=True)
-                                    (folder/'记录.json').unlink(); folder.rmdir(); raise
-                        else:
-                            dest=destdir/src.name
-                            if dest == src: continue
-                            if dest.exists(): raise ValueError('目标已有同名文件，未覆盖：'+src.name)
-                            destdir.mkdir(parents=True,exist_ok=True); shutil.move(str(src),str(dest))
-                        INDEX.pop(key,None); results.append(key)
-                else: raise ValueError('无效操作')
-                save_json(DATA/'索引.json',INDEX)
+                if SCANNING or not READY:
+                    ids=album_batch.keys(body)
+                    raise fv.Conflict(ids,ids,reason='正在扫描，暂时无法确认版本')
+                try:
+                    results=album_batch.run(batch_context(),self.path[5:],body)
+                except OSError as e:
+                    ids=album_batch.keys(body)
+                    raise fv.Conflict(ids,ids,reason='无法锁定相册或回收站') from e
+                for key in results:
+                    INDEX.pop(key,None)
                 REVISION+=1
-            scan()
-            self.send_json({'ok':True,'completed':results})
-        except Exception as e:
-            if self.path in ('/api/delete','/api/move','/api/restore') and self.headers.get('X-Album-Token') == TOKEN and not SCANNING:
+            try:
                 scan()
+            except Exception:
+                return self.send_json(dict(error=f'已完成 {len(results)} 项，刷新目录失败，请重新扫描。',
+                                           completed=results,remaining=[]),409)
+            self.send_json({'ok':True,'completed':results})
+        except fv.Conflict as e:
+            if self.path in ('/api/delete','/api/move','/api/restore') and not SCANNING:
+                try:scan()
+                except Exception:pass
+            self.send_json(e.result,409)
+        except Exception as e:
             self.send_json({'error':str(e)},400)
+
+def batch_context():
+    return SimpleNamespace(TRASH=TRASH, PHONE=PHONE, safe_path=safe_path, item=item, save_json=save_json)
+
+def person_change(path,body):
+    items=INDEX.copy()
+    if path=='/api/person-name' or (path=='/api/person-correct' and body.get('undo')):
+        # These operations address a group/history revision, not an individual file.
+        if not body.get('peopleVersion'):raise ValueError(fv.UPGRADE)
+        current=people.list_groups(items)
+        if current.get('revision')!=body['peopleVersion']:
+            raise ValueError('人物分组已变化，请刷新后重新选择。')
+        if path=='/api/person-name':
+            name=body.get('name','').strip()
+            if len(name)>40:raise ValueError('名字不能超过 40 个字符')
+            people.rename(body['id'],name)
+            return {'ok':True}
+        return people.correct(items,body)
+    if path=='/api/person-sample':
+        body=dict(body,ids=[body['id']])
+    with album_batch.person_files(batch_context(),body):
+        if path=='/api/person-sample':
+            return people.add_sample(items,body,safe_path(items[body['id']]['path']))
+        return people.correct(items,body)
 
 def reveal_file(p):
     """Use the Shell's absolute item identifier, then check selection in the folder view."""

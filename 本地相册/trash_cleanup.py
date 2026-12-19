@@ -3,6 +3,10 @@ import hashlib, json, os, re, stat, time, msvcrt
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+if __name__=='__main__':
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+import file_versions as fv
 
 ROOT = Path(__file__).resolve().parent / '数据' / '回收站'
 KEEP = 30 * 86400
@@ -39,6 +43,8 @@ def expired(folder, now):
         return False
     deleted = datetime.strptime(data['deletedAt'],'%Y-%m-%d %H:%M:%S').timestamp()
     s = original.stat()
+    if 'version' in data and (not data['version'] or data['version']!=fv.version(data['id'],s)):
+        return False
     return (now - deleted >= KEEP and s.st_size == data.get('size') and
             s.st_mtime == data.get('mtime') and Path(data['path']).name == data['name'])
 
@@ -49,13 +55,22 @@ def marker_dir(root):
         raise ValueError('Unexpected fingerprint directory')
     return directory
 
+def pin_original(folder):
+    data=json.loads((folder/'记录.json').read_text('utf8'))
+    src=folder/'原文件'
+    stamp=data.get('version',fv.version(data['id'],src.lstat()))
+    return fv.Pin(src,data['id'],stamp)
+
 def remember(root,rid,src):
-    if not re.fullmatch('[0-9a-f]{32}',rid):raise ValueError('Invalid trash id')
-    directory=marker_dir(root)
-    h=hashlib.sha256()
-    with src.open('rb') as f:
-        for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
-    mark=directory/(h.hexdigest()+'.'+rid+'.skip')
+    if not re.fullmatch('[0-9a-f]{32}',rid) or src!=root/rid/'原文件':raise ValueError('Invalid trash id')
+    with pin_original(root/rid) as pin:
+        if not expired(root/rid,float('inf')):raise ValueError('回收站记录已变化')
+        return record_digest(root,rid,pin.digest())
+
+def record_digest(root,rid,digest):
+    if not re.fullmatch('[0-9a-f]{32}',rid) or not re.fullmatch('[0-9a-f]{64}',digest):
+        raise ValueError('Invalid fingerprint')
+    mark=marker_dir(root)/(digest+'.'+rid+'.skip')
     write_summary(root,rid,mark)
     return mark
 
@@ -98,9 +113,11 @@ def sweep(root,now):
         for folder in root.iterdir():
             try:
                 if expired(folder,now):
-                    if not any(marker_dir(root).glob('*.'+folder.name+'.skip')):
-                        remember(root,folder.name,folder/'原文件')
-                    (folder/'原文件').unlink()
+                    with pin_original(folder) as pin:
+                        if not expired(folder,now):continue
+                        if not any(marker_dir(root).glob('*.'+folder.name+'.skip')):
+                            record_digest(root,folder.name,pin.digest())
+                        pin.pending_delete(True)
                     (folder/'记录.json').unlink()
                     folder.rmdir()
                     count+=1

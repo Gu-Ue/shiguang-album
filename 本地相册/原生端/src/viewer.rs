@@ -378,6 +378,7 @@ impl App {
                 self.pan = pivot - (pivot - self.pan) * (z / self.zoom);
                 self.zoom = z;
                 let dims = r.size() * c.pixels_per_point();
+                let id = self.images.versioned(&id);
                 let fit = format!(
                     "/fit/{}x{}/{}",
                     (dims.x as usize).clamp(640, 9999),

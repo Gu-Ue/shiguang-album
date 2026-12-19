@@ -1,6 +1,8 @@
 """Explicit review only. Never accept device paths from the UI."""
-import json, secrets, time, threading, re, hashlib
-from pathlib import Path
+import json, secrets, time, threading, re
+from contextlib import ExitStack
+import album_batch
+import file_versions as fv
 import trash_cleanup as tr
 import 相册备份 as disk
 
@@ -21,6 +23,14 @@ def records(root):
         found.setdefault(h,[]).append(dict(row,rid=rid))
     return found
 
+def same_records(root,h,group):
+    directory=tr.marker_dir(root)
+    for v in group:
+        mark=directory/(h+'.'+v['rid']+'.skip')
+        if not tr.ordinary(mark) or dict(json.loads(mark.read_text('utf8')),rid=v['rid'])!=v:
+            return False
+    return bool(group)
+
 def disk_file(dest,rel):
     p=dest/rel
     if not p.is_relative_to(dest) or p.resolve()!=p or ':' in rel or not tr.ordinary(p):raise ValueError('备份路径异常')
@@ -39,49 +49,82 @@ def inspect(root,rows):
         if h not in rows:continue
         try:
             p=disk_file(dest,rel)
-            if disk.digest(p)!=h:skipped+=1;continue
+            key=secrets.token_hex(16)
+            stamp=fv.version(key,p.lstat())
+            with fv.Pin(p,key,stamp,modify=False) as pin:
+                if pin.digest()!=h:skipped+=1;continue
         except (ValueError,OSError):
             skipped+=1;continue
-        key=secrets.token_hex(16)
-        thumb=''
+        cover=None
         for row in rows[h]:
-            meta=root/row['rid']/'记录.json'
-            if meta.is_file():
-                info=json.loads(meta.read_text('utf8'))
-                name=info['id']+'-'+str(int(info['mtime']))+'.jpg'
-                if re.fullmatch('[a-f0-9]{24}-[0-9]+.jpg',name) and (root.parent/'缩略图'/name).is_file():thumb=name;break
-        preview[key]=(dest,rel,h,thumb)
-        out['items'].append(dict(key=key,path=rel,thumb=bool(thumb)))
+            try:
+                path=cover_path(root,row['rid'],h)
+                cover=(row['rid'],path)
+                break
+            except (ValueError,OSError,KeyError,TypeError,AttributeError):
+                continue
+        preview[key]=(dest,rel,h,cover,stamp,rows[h])
+        out['items'].append(dict(key=key,path=rel,thumb=bool(cover),version=stamp))
     disk.device(dest)
     expires=time.monotonic()+300
     return dict(out,message=f"U 盘已核实 {len(preview)} 项 · 缺失或内容不符 {skipped} 项")
 
-def image(root,key):
-    if key not in preview or not preview[key][3] or time.monotonic()>expires:raise ValueError('预览已失效')
-    return root.parent/'缩略图'/preview[key][3]
+def cover_path(root,rid,h):
+    info,stamp,_=album_batch.trash_item(root,rid)
+    if info.get('version')!=stamp or not tr.ordinary(tr.marker_dir(root)/(h+'.'+rid+'.skip')):
+        raise ValueError('封面已失效')
+    path=root.parent/'缩略图'/fv.thumb_name(info['id'],stamp)
+    if path.resolve()!=path or not tr.ordinary(path):raise ValueError('封面不可用')
+    return path
+
+def image(root,key,expected=None):
+    with gate:
+        if key not in preview or time.monotonic()>expires:raise ValueError('预览已失效')
+        dest,rel,h,cover,stamp,group=preview[key]
+        if not cover or expected is not None and expected!=stamp:raise ValueError('预览已失效')
+        fv.check(disk_file(dest,rel),key,stamp)
+        if not same_records(root,h,group) or cover_path(root,cover[0],h)!=cover[1]:
+            raise ValueError('封面已变化')
+        return cover[1]
 
 def remove(root,body):
     keys=body.get('keys')
-    if body.get('confirm')!='USB_PERMANENT' or not isinstance(keys,list) or not keys or len(set(keys))!=len(keys) or any(k not in preview for k in keys) or time.monotonic()>expires:raise ValueError('确认已失效，请重新核对')
-    count=0
+    if (body.get('confirm')!='USB_PERMANENT' or not isinstance(keys,list) or not keys or
+            not all(isinstance(k,str) for k in keys) or len(set(keys))!=len(keys)):
+        raise ValueError('确认已失效，请重新核对')
+    versions=fv.require_versions(body,keys)
     try:
-        for key in keys:
-            dest,rel,h,_=preview[key]
-            disk.device(dest)
-            with tr.exclusive(root):
-                if not tr.blocked(root,h):continue
-                p=disk_file(dest,rel)
-                before=p.stat()
-                if disk.digest(p)!=h:continue
-                disk.device(dest)
-                after=disk_file(dest,rel).stat()
-                if (before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_ino,after.st_size,after.st_mtime_ns):continue
-                p.unlink()
-                count+=1
-    except (ValueError,OSError,RuntimeError):
-        pass
+        with tr.exclusive(root), ExitStack() as stack:
+            plan,bad={},[]
+            for key in keys:
+                try:
+                    dest,rel,h,_,stamp,group=preview[key]
+                    disk.device(dest)
+                    if versions[key]!=stamp or time.monotonic()>expires or not same_records(root,h,group):
+                        raise ValueError()
+                    pin=stack.enter_context(fv.Pin(disk_file(dest,rel),key,stamp))
+                    if pin.digest()!=h:raise ValueError()
+                    plan[key]=(dest,h,pin,group)
+                except (KeyError,TypeError,ValueError,OSError,RuntimeError):
+                    bad.append(key)
+            if bad:raise fv.Conflict(bad,keys)
+            pending=[]
+            try:
+                for key,(dest,h,pin,group) in plan.items():
+                    disk.device(dest)
+                    if time.monotonic()>expires or not same_records(root,h,group):raise ValueError()
+                    pin.pending_delete(True)
+                    pending.append(key)
+            except Exception as err:
+                failed=[]
+                for k in reversed(pending):
+                    try:plan[k][2].pending_delete(False)
+                    except OSError:failed.append(k)
+                exc=fv.Conflict([key],keys,failed,'U 盘核对中断，请重新核对设备和删除结果')
+                exc.result['rollbackFailed']=failed
+                raise exc from err
     finally:preview.clear()
-    return dict(message=f'U 盘已永久删除 {count} 项，未执行 {len(keys)-count} 项。请重新核对。',items=[],phone=phone_status)
+    return dict(message=f'U 盘已永久删除 {len(keys)} 项，请重新核对。',completed=keys,items=[],phone=phone_status)
 
 def phone(root,rows):
     global phone_status,phone_active
@@ -90,14 +133,20 @@ def phone(root,rows):
     if not rows:raise ValueError('暂无可核对记录')
     adb=sync.adb
     version=re.search(r'versionCode=(\d+)',adb('shell','dumpsys package org.shiguang.album | grep versionCode'))
-    if not version or int(version[1])<17:raise ValueError('请连接 USB 并安装手机端 1.9.0')
+    if not version or int(version[1])<21:raise ValueError('请连接 USB 并升级手机端到 1.9.4 或更高版本')
     state=sync.bridge.State()
     if not state.tokens:raise ValueError('请先配对手机')
     state.catalog=([],{})
     state.sync_job=secrets.token_hex(16)
     state.review=rows
     state.receipt=None
-    state.valid=lambda:all(all((tr.marker_dir(root)/(h+'.'+v['rid']+'.skip')).exists() for v in group) for h,group in rows.items())
+    state.review_version=secrets.token_hex(16)
+    deadline=time.monotonic()+300
+    def valid():
+        with tr.exclusive(root):
+            if time.monotonic()>=deadline:return False
+            return all(same_records(root,h,group) for h,group in rows.items()) and time.monotonic()<deadline
+    state.valid=valid
     server=sync.bridge.Server(('127.0.0.1',0),state)
     port='tcp:'+str(server.server_port)
     try:
