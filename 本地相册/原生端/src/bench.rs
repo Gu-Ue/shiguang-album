@@ -35,14 +35,15 @@ impl Run {
             let pos = match k {
                 2..=4 => pos2(80., 165.),
                 5..=7 => pos2(350., 240.),
-                8..=10 => pos2(625., 280.),
+                8..=10 => pos2(870., 280.),
                 11..=13 => pos2(350., 280.),
                 14..=16 => pos2(80., 116.),
                 17..=19 => pos2(335., 265.),
-                _ => pos2(520., 270.),
+                _ => pos2(740., 270.),
             };
             raw.events.push(Event::PointerMoved(pos));
             raw.modifiers.ctrl = matches!(k,8..=10|20..=22);
+            raw.modifiers.shift = raw.modifiers.ctrl;
             if k >= 3 && k % 3 != 2 {
                 raw.events.push(Event::PointerButton {
                     pos,

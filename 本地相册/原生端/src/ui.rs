@@ -517,6 +517,7 @@ impl App {
                     }
                     if sel.clicked() {
                         self.selecting = !self.selecting;
+                        self.anchor_pick = None;
                         self.selection.clear()
                     }
                 }
@@ -694,6 +695,7 @@ impl App {
                         .collect()
                 }
                 if ui.button("清空").clicked() {
+                    self.anchor_pick = None;
                     self.selection.clear()
                 }
                 if !self.selection.is_empty() {
@@ -1021,8 +1023,28 @@ impl App {
                                 || u.input(|i| i.modifiers.ctrl)
                             {
                                 self.selecting = true;
-                                if !self.selection.remove(&p.id) {
-                                    self.selection.insert(p.id.clone());
+                                let mods = u.input(|i| i.modifiers);
+                                let start = self
+                                    .anchor_pick
+                                    .as_ref()
+                                    .filter(|_| mods.shift && response.clicked())
+                                    .and_then(|id| {
+                                        self.filtered.iter().position(|&i| self.photos[i].id == *id)
+                                    });
+                                if let Some(a) = start {
+                                    if !mods.ctrl {
+                                        self.selection.clear()
+                                    }
+                                    self.selection.extend(
+                                        self.filtered[a.min(j)..=a.max(j)]
+                                            .iter()
+                                            .map(|&i| self.photos[i].id.clone()),
+                                    );
+                                } else {
+                                    self.anchor_pick = Some(p.id.clone());
+                                    if !self.selection.remove(&p.id) {
+                                        self.selection.insert(p.id.clone());
+                                    }
                                 }
                             } else {
                                 open = Some(j)

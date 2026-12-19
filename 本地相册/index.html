@@ -337,6 +337,7 @@ body.sidebarClosed:not(.guiding){--edge:0px}
 .selecting .album[data-album] .cover:after{content:"";position:absolute;inset:10px auto auto 10px;width:22px;height:22px;display:grid;place-items:center;border-radius:50%;background:#0006;border:1.5px solid white;color:white;font-weight:bold;pointer-events:none}
 .album[data-album][aria-pressed=true] .cover{outline:3px solid var(--accent,var(--green));outline-offset:-3px}
 .selecting .album[data-album][aria-pressed=true] .cover:after{content:"✓";background:#17735c}
+#crossPanel{width:min(540px,92vw);max-height:88vh;overflow:auto}#crossPanel p{line-height:1.6;color:var(--muted)}#crossList{max-height:30vh;overflow:auto;margin:12px 0}#crossList label:not([hidden]){display:flex;align-items:center;gap:12px;padding:9px;cursor:pointer;border-radius:10px;overflow-wrap:anywhere}#crossList label:hover{background:var(--line)}#crossList img{border-radius:8px;object-fit:cover}#crossList input{width:18px;height:18px;flex:none;accent-color:#18765d}#crossDelete{background:#a63c37;color:white}
 </style>
 <aside>
  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="38" height="38" aria-hidden="true">
@@ -403,11 +404,23 @@ body.sidebarClosed:not(.guiding){--edge:0px}
  </section>
  <div id="linkError" role="alert"></div>
 </dialog>
+<dialog id="crossPanel">
+ <div class="sheetTop"><h2>跨设备删除同步</h2><button id="crossClose" aria-label="关闭">✕</button></div>
+ <h3>手机原件</h3><p>连接 USB 并解锁手机，在手机上勾选。保留、收藏和未核实的文件会跳过。</p>
+ <button id="crossPhone">在手机上核对</button><p id="crossPhoneInfo"></p>
+ <h3>U 盘备份　<button id="crossScan">重新核对</button></h3>
+ <p>仅列出登记备份中内容一致的文件。删除后无法从 U 盘恢复。</p>
+ <p id="crossInfo" role="status"></p>
+ <div id="crossList"></div>
+ <div id="crossActions" hidden><button id="crossApply">删除所选</button></div>
+ <div id="crossAsk" hidden><p id="crossWarn"></p><button id="crossCancel">返回核对</button> <button id="crossDelete">确认永久删除</button></div>
+</dialog>
 <dialog id="deskTools" aria-labelledby="deskToolsTitle">
  <div class="sheetTop"><h2 id="deskToolsTitle">相册管理</h2><button data-dismiss aria-label="关闭管理">✕</button></div>
  <div id="totalSide">正在读取相册…</div>
  <button id="refresh" class="tool"><i data-symbol="scan"></i>扫描新增文件<span>↻</span></button>
  <button id="trashnav" class="tool"><i data-symbol="bin"></i>相册回收站<span>›</span></button>
+ <button id="crossOpen" class="tool"><i data-symbol="bin"></i>跨设备删除同步<span>›</span></button>
  <button id="usbStatus" class="tool"><i data-symbol="disk"></i>U 盘备份<span>›</span></button>
  <section hidden id="usbReport"><strong id="usbTitle"></strong><progress id="usbProgress" max="1"></progress><p id="usbText"></p></section>
 </dialog>
@@ -498,7 +511,7 @@ const guideSteps=[
  ['[data-nav="albums"]','按原目录浏览','「我的相册」按文件所在的目录分组。把鼠标停在封面上可看完整目录，点封面进入。Ctrl 加滚轮或在「视图」中调整每行封面数量。','albums'],
  ['#display','调整视图','外观可选跟随系统、亮色或暗色。按文件名时，右侧只列出当前结果里有的开头，点击跳转。窗口较矮时可在字母上滚动。选时间顺序恢复日期和地点。在照片列表按住 Ctrl 滚动，或直接在缩略图大小区域滚动或拖动滑杆。'],
  ['#phoneHub','连接手机','无线看原图时点「开启只读连接」，已配对手机打开 App 就会重连。导入新照片请选择「数据线同步」，同步会保留手机原件。'],
- ['#manage','相册管理','这里集中放置扫描、回收站和 U 盘备份记录。'],
+ ['#manage','相册管理','在「跨设备删除同步」分别核对手机和 U 盘。手机长按预览，U 盘确认后永久删除。'],
  ['#sources','只看一个文件夹','这里可以打开手机、杭州、长隆等目录，包含下面的子文件夹。以后在相册目录下新建文件夹并放入照片，也会自动出现。'],
  ['[data-nav="all"]','沿时间线回看','日期按本地时间自动更新，跨日无需刷新。地点汇总当天有定位的照片。上下拖动右侧滑块，松开跳到该月。按文件名或相似度排序时隐藏时间轴。','all'],
  ['.search','组合筛选','输入文件名、文件夹、日期或类型。试试「长隆 视频」，空格分隔的条件需要同时满足。','filter'],
@@ -513,7 +526,7 @@ const guideSteps=[
  ['#zoom','放大照片看细节','滚动鼠标滚轮或使用加减按钮缩放。双击放大，再双击或点中间的百分比复位。放大后可按住照片拖动。','preview'],
  ['#reveal','在电脑上找到原件','点「打开并选中文件」，资源管理器会打开原目录并选中文件。「详情」里的「复制路径」能复制完整路径。','preview'],
  ['#compat','视频打不开时','电脑版默认用本机播放器。空格暂停，左右键跳转 5 秒。点「视图」可更改默认播放器。按住 Shift 点视频可在相册内查看详情。','video'],
- ['#selectionbar','批量整理','右键或 Ctrl 点选照片、相册，再点可取消。选相册仅包含当前筛选下的文件。移动会改变电脑中的实际位置，删除会移入相册回收站。这里只演示选择状态。','choose'],
+ ['#selectionbar','批量整理','右键或 Ctrl 点选起点，Shift 点选终点连续选择，Ctrl + Shift 追加一段。选相册仅包含当前筛选下的文件。移动会改变电脑中的实际位置，删除会移入相册回收站。这里只演示选择状态。','choose'],
  ['#trashnav','找回误删文件','进入相册回收站，30 天内点「恢复」可放回原位置，过期自动永久删除。同名文件不会被覆盖。'],
  ['#refresh','补充新照片','新文件通常会在前台浏览约一分钟内出现。也可以手动扫描。导入手机照片请双击「从手机导入相册.vbs」。'],
  ['#refresh','从手机一键同步','解锁已配对的手机，连接已授权 USB 调试的数据线，双击电脑「从手机导入相册.vbs」。程序校验原件、补齐手机预览，并在指定 U 盘接入时备份。等同步报告出现再拔线。不会自动删除手机原件。'],
@@ -1366,12 +1379,22 @@ $('#moreFile').onclick=()=>fileMenu($('#fileMenu').hidden)
 $('#viewer').addEventListener('click',e=>{if(e.target.id!=='moreFile')fileMenu(false)})
 $('#viewer').addEventListener('close',()=>fileMenu(false))
 function selectionUI(){
+ if(!selecting)pickAnchor=null
  $('#all').hidden=!selecting;$('#select').textContent=selecting?'完成':'选择';$('#selectionbar').hidden=!selected.size;$('#batchAdd').hidden=!!person||!selected.size||!library.some(x=>!x.video&&selected.has(x.id));$('#selectedCount').textContent='已选择 '+selected.size+' 项';document.body.classList.toggle('selecting',selecting);
 }
-function pickAlbum(card){
+let pickAnchor=null
+function interval(keys,key,e){
+ const a=selecting&&e?.shiftKey?keys.indexOf(pickAnchor):-1,b=keys.indexOf(key)
+ if(a<0||b<0){pickAnchor=key;return null}
+ if(!e.ctrlKey&&!e.metaKey)selected.clear()
+ return keys.slice(Math.min(a,b),Math.max(a,b)+1)
+}
+function pickAlbum(card,e){
  const items=filtered.filter(x=>x.album===card.dataset.album)
  if(!items.length)return
  selecting=true
+ const range=interval([...document.querySelectorAll('.album[data-album]')].map(c=>c.dataset.album),card.dataset.album,e)
+ if(range){const names=new Set(range);for(const x of filtered)if(names.has(x.album))selected.add(x.id);refreshSelection();return}
  const undo=selected.has(items[0].id)
  for(const x of items)undo?selected.delete(x.id):selected.add(x.id)
  refreshSelection()
@@ -1404,7 +1427,12 @@ function refreshSelection(){
   }
  }
 }
-function toggleSelect(id){selected.has(id)?selected.delete(id):selected.add(id);refreshSelection()}
+function toggleSelect(id,e){
+ const range=e?.shiftKey?interval(filtered.map(x=>x.id),id,e):null
+ if(range)for(const key of range)selected.add(key)
+ else{pickAnchor=id;selected.has(id)?selected.delete(id):selected.add(id)}
+ refreshSelection()
+}
 let scalePhoto=1,shiftX=0,shiftY=0,dragPhoto=null
 let sampleBox=null,boxStart=null,sampleBusy=false,sampleGroup=null
 function exitSample(){
@@ -1691,8 +1719,8 @@ async function mutate(path,body,dialog){if(busy)return;busy=true;document.body.c
 async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();$('#title').textContent=labels.trash;$('#subtitle').textContent='移入满 30 天后自动永久删除，请及时恢复。';$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');$('#count').textContent=trash.length+' 个文件';$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
 document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
  if(card){rememberPage();person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
- const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return selecting||e.ctrlKey||e.metaKey?pickAlbum(a):navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
-$('#search').addEventListener('input',e=>{selected.clear();query=e.target.value;limit=PAGE;render()});$('#clear').onclick=()=>{selected.clear();$('#search').value='';query='';render()};$('#sort').onchange=()=>{limit=PAGE;render();scrollTo(0,0)};$('#select').onclick=()=>{selecting=!selecting;if(!selecting)selected.clear();refreshSelection()};$('#all').onclick=()=>{for(const x of filtered)selected.add(x.id);refreshSelection()};$('#cancelSelect').onclick=()=>{selected.clear();selecting=false;refreshSelection()};$('#move').onclick=moveDialog;$('#delete').onclick=deleteDialog;$('#confirmMove').onclick=()=>mutate('/api/move',{ids:[...selected],album:$('#newAlbum').value.trim()||$('#albumSelect').value},'#moveDialog');$('#confirmDelete').onclick=()=>mutate('/api/delete',{ids:[...selected]},'#deleteDialog');$('#trashnav').onclick=()=>navigate('trash');$('#refresh').onclick=async()=>{try{await api('/api/rescan',{});toast('正在扫描新增文件…');setTimeout(load,1000)}catch(e){toast(e.message)}};$('#closeViewer').onclick=closeViewer;$('#viewer').addEventListener('cancel',e=>{e.preventDefault();if(!$('#fileMenu').hidden){fileMenu(false);return}if(!sampleBusy){if($('#boxLayer'))exitSample();else closeViewer()}});$('#viewerMove').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();moveDialog()};$('#viewerDelete').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();deleteDialog()};document.addEventListener('keydown',e=>{if(touring||$('#boxLayer')||$('#correction').open||!$('#viewer').open)return;if(e.key==='ArrowLeft')openViewer(viewIndex-1);if(e.key==='ArrowRight')openViewer(viewIndex+1)});
+ const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return selecting||e.ctrlKey||e.metaKey?pickAlbum(a,e):navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id,e)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
+$('#search').addEventListener('input',e=>{pickAnchor=null;selected.clear();query=e.target.value;limit=PAGE;render()});$('#clear').onclick=()=>{pickAnchor=null;selected.clear();$('#search').value='';query='';render()};$('#sort').onchange=()=>{limit=PAGE;render();scrollTo(0,0)};$('#select').onclick=()=>{selecting=!selecting;if(!selecting)selected.clear();refreshSelection()};$('#all').onclick=()=>{for(const x of filtered)selected.add(x.id);refreshSelection()};$('#cancelSelect').onclick=()=>{selected.clear();selecting=false;refreshSelection()};$('#move').onclick=moveDialog;$('#delete').onclick=deleteDialog;$('#confirmMove').onclick=()=>mutate('/api/move',{ids:[...selected],album:$('#newAlbum').value.trim()||$('#albumSelect').value},'#moveDialog');$('#confirmDelete').onclick=()=>mutate('/api/delete',{ids:[...selected]},'#deleteDialog');$('#trashnav').onclick=()=>navigate('trash');$('#refresh').onclick=async()=>{try{await api('/api/rescan',{});toast('正在扫描新增文件…');setTimeout(load,1000)}catch(e){toast(e.message)}};$('#closeViewer').onclick=closeViewer;$('#viewer').addEventListener('cancel',e=>{e.preventDefault();if(!$('#fileMenu').hidden){fileMenu(false);return}if(!sampleBusy){if($('#boxLayer'))exitSample();else closeViewer()}});$('#viewerMove').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();moveDialog()};$('#viewerDelete').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();deleteDialog()};document.addEventListener('keydown',e=>{if(touring||$('#boxLayer')||$('#correction').open||!$('#viewer').open)return;if(e.key==='ArrowLeft')openViewer(viewIndex-1);if(e.key==='ArrowRight')openViewer(viewIndex+1)});
 const art={
  all:'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M3 17l5-5 4 4 5-6 4 5 M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
  albums:'M6 3h12M4 7h16M3 11h18v10H3Z',dates:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
@@ -1810,6 +1838,45 @@ $('#density').oninput=e=>{
  if(k==='photo')followScroll()
 }
 $('#manage').onclick=()=>$('#deskTools').showModal()
+const reviewPanel=$('#crossPanel')
+function updateReview(){
+ const boxes=[...reviewPanel.querySelectorAll('input:checked')]
+ $('#crossApply').disabled=!boxes.length
+ $('#crossApply').textContent='删除所选（'+boxes.length+'）'
+ return boxes.map(b=>b.value)
+}
+async function reviewCall(action,keys){
+ const detail=$('#crossInfo'),list=$('#crossList')
+ list.replaceChildren();$('#crossPhoneInfo').textContent='';detail.textContent='正在核对，请保持设备连接…'
+ $('#crossActions').hidden=true;$('#crossAsk').hidden=true
+ $('#crossPhone').disabled=$('#crossScan').disabled=true
+ try{
+ const result=await api('/api/cross-review',{action,keys,confirm:action==='remove'?'USB_PERMANENT':undefined})
+ $('#crossPhoneInfo').textContent=result.phone||''
+ detail.textContent=(result.count==null?'':'电脑删除记录 '+result.count+' 项 · ')+result.message
+ for(const row of result.items){
+  const line=document.createElement('label')
+  line.innerHTML='<input type="checkbox" value="'+row.key+'">'+(row.thumb?'<img loading="lazy" width="52" height="52" src="/thumb/review-'+row.key+'">':'')+'<span>'+esc(row.path)+'</span>'
+  list.append(line)
+ }
+ $('#crossActions').hidden=!result.items.length;updateReview()
+ }catch(e){detail.textContent=e.message}
+ finally{$('#crossPhone').disabled=$('#crossScan').disabled=false}
+}
+$('#crossOpen').onclick=()=>{$('#deskTools').close();reviewPanel.showModal();reviewCall('scan')}
+$('#crossScan').onclick=()=>reviewCall('scan')
+$('#crossPhone').onclick=()=>reviewCall('phone')
+$('#crossList').onchange=updateReview
+function reviewAsk(on){
+ const keys=updateReview()
+ $('#crossAsk').hidden=!on;$('#crossActions').hidden=on
+ $('#crossWarn').textContent='确认永久删除这 '+keys.length+' 个 U 盘文件？'
+ for(const b of reviewPanel.querySelectorAll('input')){b.disabled=on;b.closest('label').hidden=on&&!b.checked}
+}
+$('#crossApply').onclick=()=>reviewAsk(true)
+$('#crossCancel').onclick=()=>reviewAsk(false)
+$('#crossDelete').onclick=()=>reviewCall('remove',updateReview())
+$('#crossClose').onclick=()=>reviewPanel.close()
 $('#deskTools [data-dismiss]').onclick=()=>$('#deskTools').close()
 for(const id of ['refresh','trashnav'])$('#'+id).addEventListener('click',()=>$('#deskTools').close())
 let usbTimer

@@ -110,6 +110,7 @@ impl App {
         }
         if self.selecting {
             if !forward {
+                self.anchor_pick = None;
                 self.selecting = false;
                 self.selection.clear()
             }

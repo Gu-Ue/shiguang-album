@@ -56,8 +56,18 @@ def remember(root,rid,src):
     with src.open('rb') as f:
         for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
     mark=directory/(h.hexdigest()+'.'+rid+'.skip')
-    mark.touch(exist_ok=False)
+    write_summary(root,rid,mark)
     return mark
+
+def write_summary(root,rid,mark):
+    data=json.loads((root/rid/'记录.json').read_text('utf8'))
+    tag=hashlib.sha256(f"{data['id']}:{data['mtime']}:{data['size']}".encode()).hexdigest()[:32]
+    hints=root.parent/'证件保护.json'
+    status=json.loads(hints.read_text('utf8')).get(tag,-1) if hints.exists() else -1
+    info=dict(size=data['size'],tag=tag,doc=status,video=data.get('video',False))
+    temp=mark.with_suffix('.part')
+    temp.write_text(json.dumps(info),'utf8')
+    temp.replace(mark)
 
 def forget(root,rid):
     if not re.fullmatch('[0-9a-f]{32}',rid):raise ValueError('Invalid trash id')
@@ -66,6 +76,10 @@ def forget(root,rid):
 
 def backfill(root):
     with exclusive(root):
+        for mark in marker_dir(root).glob('*.skip'):
+            if ordinary(mark) and not mark.stat().st_size and re.fullmatch('[a-f0-9]{64}[.][a-f0-9]{32}[.]skip',mark.name):
+                rid=mark.name.split('.')[1]
+                if (root/rid/'记录.json').is_file():write_summary(root,rid,mark)
         done={p.name.split('.')[1] for p in marker_dir(root).glob('*.skip') if re.fullmatch('[a-f0-9]{64}[.][a-f0-9]{32}[.]skip',p.name)}
         for folder in root.iterdir():
             if folder.name not in done and expired(folder,float('inf')):

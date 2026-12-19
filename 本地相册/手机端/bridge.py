@@ -113,6 +113,16 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(st,'sync_job',None):
             prefix='/sync/'+st.sync_job+'/'
             st.last_request=time.monotonic()
+            if hasattr(st,'review'):
+                if self.path==prefix+'review':return self.reply(st.review)
+                if self.path==prefix+'check':return self.reply(dict(ok=st.valid()))
+                if self.path==prefix+'cancel':
+                    st.receipt='手机核对已结束，未提交删除'
+                    return self.reply(dict(ok=True))
+                if self.path==prefix+'submitted':
+                    st.receipt='请在手机上确认系统回收站请求，重新检查可查看剩余项目'
+                    return self.reply(dict(ok=True))
+                return self.reply(status=404)
             if self.path.startswith(prefix):
                 result=self.path[len(prefix):]
                 if result=='start':st.started=True

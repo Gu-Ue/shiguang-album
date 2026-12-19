@@ -171,6 +171,7 @@ struct LayoutData {
 }
 #[derive(Default)]
 struct Dialog {
+    cross: Value,
     usb_tab: bool,
     kind: String,
     text: String,
@@ -210,6 +211,7 @@ struct App {
     host: String,
     layout: LayoutData,
     selecting: bool,
+    anchor_pick: Option<String>,
     selection: HashSet<String>,
     sort: usize,
     density: f32,
@@ -406,6 +408,7 @@ impl App {
             host: empty(),
             layout: Default::default(),
             selecting: false,
+            anchor_pick: None,
             selection: Default::default(),
             sort: n(&pref["sort"]).min(2),
             album_width: pref["albumWidth"]
@@ -540,6 +543,7 @@ impl App {
             jump: Some(0.),
             ..Default::default()
         };
+        self.anchor_pick = None;
         self.selection.clear();
         self.selecting = false;
     }
@@ -590,6 +594,13 @@ impl App {
                 }
             };
             match op.as_str() {
+                "cross-review" => {
+                    if self.dialog.kind == "跨设备删除同步" {
+                        self.dialog.cross = v;
+                        self.dialog.targets.clear();
+                        self.dialog.confirm = false;
+                    }
+                }
                 "library" => {
                     if self.tour == 0
                         && self.view.is_none()

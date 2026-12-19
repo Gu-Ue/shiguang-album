@@ -254,10 +254,29 @@ impl App {
                                     && (self.selecting || u.input(|i| i.modifiers.ctrl))))
                         {
                             self.selecting = true;
-                            let remove = picked.contains(name);
+                            let mods = u.input(|i| i.modifiers);
+                            let start = self
+                                .anchor_pick
+                                .as_ref()
+                                .filter(|_| mods.shift && res.clicked())
+                                .and_then(|id| cards.iter().position(|c| c.0 == *id));
+                            let mut range = HashSet::new();
+                            if let Some(a) = start {
+                                let end = cards.iter().position(|c| c.0 == *name).unwrap();
+                                range.extend(
+                                    cards[a.min(end)..=a.max(end)].iter().map(|c| c.0.as_str()),
+                                );
+                                if !mods.ctrl {
+                                    self.selection.clear()
+                                }
+                            } else {
+                                self.anchor_pick = Some(name.clone());
+                                range.insert(name.as_str());
+                            }
+                            let remove = start.is_none() && picked.contains(name);
                             for &idx in &self.filtered {
                                 let p = &self.photos[idx];
-                                if p.album == *name {
+                                if range.contains(p.album.as_str()) {
                                     if remove {
                                         self.selection.remove(&p.id);
                                     } else {
@@ -642,12 +661,48 @@ impl App {
  u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.usb_tab;let mut body=|u:&mut Ui|{u.set_width(464.);
  let count=self.dialog.ids.len();
  match k.as_str(){
+ "跨设备删除同步"=>{
+ u.strong("手机原件");
+ u.label("连接 USB 并解锁手机，在手机上勾选。保留、收藏和未核实的文件会跳过。");
+ if u.button("在手机上核对").clicked(){self.dialog.confirm=false;self.dialog.targets.clear();self.post("cross-review",json!({"action":"phone"}));}
+ if !self.dialog.cross["phone"].is_null(){u.label(st(&self.dialog.cross["phone"]));}
+ u.separator();
+ u.horizontal(|ui|{ui.strong("U 盘备份");if ui.button("重新核对").clicked(){self.dialog.confirm=false;self.dialog.targets.clear();self.post("cross-review",json!({"action":"scan"}));}});
+ u.label("仅列出登记备份中内容一致的文件。删除后无法从 U 盘恢复。");
+ let data=&self.dialog.cross;
+ if !data["count"].is_null(){u.label(format!("电脑删除记录 {} 项",n(&data["count"])));}
+ u.label(st(&data["message"]));
+ let chosen=self.dialog.targets.len();
+ if !arr(&data["items"]).is_empty(){
+ if self.dialog.confirm {
+ u.strong(format!("永久删除勾选的 {chosen} 个 U 盘文件？"));
+ u.horizontal(|ui|{if ui.button("返回核对").clicked(){self.dialog.confirm=false;}
+ if ui.button("确认永久删除").clicked(){self.post("cross-review",json!({"action":"remove","confirm":"USB_PERMANENT","keys":self.dialog.targets}));self.dialog.confirm=false;}});
+ }else{
+ if u.add_enabled(chosen>0,Button::new(format!("删除所选（{chosen}）"))).clicked(){self.dialog.confirm=true;}
+ }
+ let review=&mut self.dialog;
+ for row in arr(&review.cross["items"]){
+ let key=st(&row["key"]);
+ let mut checked=review.targets.contains(&key);
+ if review.confirm&&!checked{continue}
+ u.horizontal(|ui|{
+ if flag(&row["thumb"]){let(r,_)=ui.allocate_exact_size(vec2(54.,54.),Sense::hover());if ui.is_rect_visible(r){thumb(ui,&mut self.images,&format!("review-{key}"),r,None);}}
+ if ui.add_enabled(!review.confirm,Checkbox::new(&mut checked,st(&row["path"]))).changed(){
+ if checked{review.targets.insert(key);}else{review.targets.remove(&key);}
+ }
+ });
+ }
+ }
+ if self.busy=="cross-review"{u.spinner();u.label("正在核对，请勿拔出设备…");}
+ },
  "相册管理"=>{
  u.label(format!("{} 项    ·    {}",self.photos.len(),fmt_size(self.photos.iter().map(|p|p.size).sum())));
  u.horizontal(|u|{
  if action(u,"扫描新增文件"){self.post("rescan",json!({}));close=true}
  if u.button("相册回收站").clicked(){self.go(Trash);close=true}
  });
+ if u.button("跨设备删除同步  ›").clicked(){self.dialog("跨设备删除同步");self.post("cross-review",json!({"action":"scan"}));}
  u.separator();u.strong("U 盘备份");
  let b=&self.backup;
  if n(&b["total"])>0{u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
@@ -681,7 +736,7 @@ impl App {
  },_=>{}
  }
  };
- if matches!(k.as_str(),"连接手机"|"照片信息"|"相册管理"){ScrollArea::vertical().id_salt((&k,usb_tab)).min_scrolled_height((c.screen_rect().height()-190.).min(470.)).max_height((c.screen_rect().height()-190.).min(540.)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(u,body);}else{body(u);}
+ if matches!(k.as_str(),"连接手机"|"照片信息"|"相册管理"|"跨设备删除同步"){ScrollArea::vertical().id_salt((&k,usb_tab)).min_scrolled_height((c.screen_rect().height()-190.).min(470.)).max_height((c.screen_rect().height()-190.).min(540.)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(u,body);}else{body(u);}
  });
 
  });

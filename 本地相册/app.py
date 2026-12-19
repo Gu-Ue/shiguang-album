@@ -42,7 +42,7 @@ def supervise(server):
     while True:
         time.sleep(1)
         with LOCK:
-            if CONNECTED or SCANNING: continue
+            if CONNECTED or SCANNING or getattr(sys.modules.get('cross_review'),'phone_active',False): continue
             if CLOSED_AT is None:
                 if time.monotonic()-STARTED<180:continue
             elif time.monotonic()-CLOSED_AT<10:continue
@@ -336,6 +336,9 @@ class Handler(BaseHTTPRequestHandler):
                     try: entries.append(json.loads(p.read_text(encoding='utf-8')))
                     except Exception: pass
                 return self.send_json(entries)
+            if path.startswith('/thumb/review-'):
+                import cross_review
+                return self.serve_file(cross_review.image(TRASH,path[14:]),'image/jpeg')
             if path.startswith('/thumb/'): return self.serve_file(thumbnail(path.split('/')[-1]),'image/jpeg')
             fit=re.fullmatch(r'/fit/([0-9]{3,4})x([0-9]{3,4})/([a-f0-9]{24})',path)
             if fit:
@@ -385,6 +388,10 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>1000000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
+            if self.path=='/api/cross-review':
+                if ROOT!=APP.parent or DATA!=APP/'数据' or not READY:raise ValueError('请先打开正式相册并等待扫描完成')
+                import cross_review
+                return self.send_json(cross_review.handle(TRASH,body))
             if self.path=='/api/phone':
                 if ROOT!=APP.parent or not READY:raise ValueError('相册尚未就绪')
                 from phone_control import hub

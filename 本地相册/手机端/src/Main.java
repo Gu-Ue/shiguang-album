@@ -315,12 +315,15 @@ public class Main extends Activity {
  }
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);usbSync(intent);}
  void usbSync(Intent intent){
-  if(intent==null||!"org.shiguang.album.SYNC".equals(intent.getAction()))return;
+  if(intent==null)return;
+  boolean review="org.shiguang.album.REVIEW".equals(intent.getAction());
+  if(!review&&!"org.shiguang.album.SYNC".equals(intent.getAction()))return;
   String id=intent.getStringExtra("job");intent.removeExtra("job");
   if(id==null||!id.matches("[a-f0-9]{32}")||vault==null)return;
   if(busy||selection.active||viewer!=null&&viewer.isShowing()||spacePopup!=null&&spacePopup.isShowing()){
    toast("请先退出多选、预览或空间检查，再重试同步");return;
   }
+  if(review){new CrossReview(this,id).start();return;}
   busy=true;note("正在核对离线预览…");
   jobs.execute(()->{
    vault.usb.set(true);
@@ -625,6 +628,7 @@ public class Main extends Activity {
  }
  protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
+  if(req==84){vault.pref.edit().remove("report14").apply();toast(result==RESULT_OK?"系统已处理回收站请求":"已取消，请重新检查");return;}
   if(req==83){
    vault.pref.edit().remove("report14").apply();
    note(result==RESULT_OK?"系统已处理删除请求。请重新检查剩余原件。":"系统未确认删除，请重新检查。");
@@ -1077,6 +1081,7 @@ public class Main extends Activity {
    {"按年月滑动","日期随手机时间自动更新，跨日和切回相册都无需刷新。横线旁汇总当天地点。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。"},
    {"批量保留","点「选择」或长按缩略图进入多选。逐项勾选或全选当前结果，再点「添加保留」。"},
    {"取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。"},
+   {"跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。"},
    {"核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。"},
    {"看大图和视频","左右拖动预览，轻拨翻页，短拖松手回弹。双击或双指缩放，放大后拖动看细节，缩回后再翻页。连上电脑可看原图或播放视频。"}
   };
