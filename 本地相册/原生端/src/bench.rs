@@ -29,12 +29,95 @@ impl Run {
         self.at = Instant::now();
         let _ = fs::write(base().join("原生端/bench-state.json"), self.log.to_string());
     }
+    pub fn layout_input(&self, raw: &mut RawInput) {
+        if std::env::args().any(|s| s == "--nav-test") {
+            let pos = match self.stage {
+                2..=4 => pos2(80., 165.),
+                5..=7 => pos2(350., 210.),
+                8..=10 => pos2(340., 270.),
+                _ => pos2(110., 72.),
+            };
+            raw.events.push(Event::PointerMoved(pos));
+            let button = match self.stage {
+                3 | 4 | 6 | 7 | 9 | 10 => PointerButton::Primary,
+                12..=15 => PointerButton::Extra1,
+                16..=19 => PointerButton::Extra2,
+                _ => return,
+            };
+            raw.events.push(Event::PointerButton {
+                pos,
+                button,
+                pressed: matches!(self.stage, 3 | 6 | 9 | 12 | 14 | 16 | 18),
+                modifiers: Modifiers::default(),
+            });
+            return;
+        }
+        if !std::env::args().any(|s| s == "--layout-test") {
+            return;
+        }
+        let pos = pos2(18., 18.);
+        let modifiers = Modifiers::default();
+        if matches!(self.stage, 2 | 3 | 4 | 6 | 7 | 8) {
+            raw.events.push(Event::PointerMoved(pos));
+            if !matches!(self.stage, 2 | 6) {
+                raw.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: matches!(self.stage, 3 | 7),
+                    modifiers,
+                });
+            }
+        }
+        if self.stage == 10 {
+            raw.modifiers.ctrl = true;
+            raw.events.push(Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., 80.),
+                modifiers: raw.modifiers,
+            });
+        }
+    }
     pub fn step(&mut self, a: &mut App, c: &Context) {
         c.request_repaint();
         if self.born.elapsed().as_secs() > 80 {
             self.log["timeout"] = json!(self.stage);
             self.phase("aborted");
             c.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if std::env::args().any(|s| s == "--nav-test") {
+            if !a.ready {
+                return;
+            }
+            self.log[self.stage.to_string()] =
+                json!([a.mode == Albums, !a.album.is_empty(), a.view.is_some()]);
+            if self.stage == 20 {
+                let _ = fs::write(base().join("原生端/nav-test.json"), self.log.to_string());
+                c.send_viewport_cmd(ViewportCommand::Close);
+            }
+            self.stage += 1;
+            return;
+        }
+        if std::env::args().any(|s| s == "--layout-test") {
+            if !a.ready {
+                return;
+            }
+            self.log[self.stage.to_string()] = json!([
+                a.collapsed,
+                a.layout.width,
+                a.layout.cols,
+                a.album_width,
+                a.density
+            ]);
+            match self.stage {
+                0 => a.go(Albums),
+                12 => {
+                    let _ = fs::write(base().join("原生端/layout-test.json"), self.log.to_string());
+                    c.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => {}
+            }
+            self.stage += 1;
             return;
         }
         if std::env::args().any(|s| s == "--tour-test") {
@@ -131,7 +214,7 @@ impl Run {
                     }
                     if m == Visual {
                         a.visual = "猫".to_owned();
-                        a.rank = Some(vec![a.photos[0].id.clone()]);
+                        a.rank = Some(vec![a.photos[0].id.clone()].into());
                     }
                     a.rebuild();
                     let old = (
@@ -224,7 +307,7 @@ impl Run {
                     if !a.busy.is_empty() {
                         return;
                     }
-                    self.log["visual"] = json!(a.rank.as_ref().map(Vec::len));
+                    self.log["visual"] = json!(a.rank.as_ref().map(|r| r.len()));
                     a.go(Trash)
                 }
                 10 => {

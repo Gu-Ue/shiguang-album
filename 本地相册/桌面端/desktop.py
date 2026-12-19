@@ -207,6 +207,12 @@ def album(phone=False):
     web.setContextMenuPolicy(Qt.NoContextMenu)
     class AlbumWheelGuard(QObject):
         def eventFilter(self,target,event):
+            if event.type() in (QEvent.Type.MouseButtonPress,QEvent.Type.MouseButtonRelease,QEvent.Type.MouseButtonDblClick) and event.button() in (Qt.MouseButton.BackButton,Qt.MouseButton.ForwardButton):
+                if target is web or isinstance(target,QWidget) and web.isAncestorOf(target):
+                    if event.type()!=QEvent.Type.MouseButtonRelease:
+                        web.page().runJavaScript("window.albumNavigate?.("+("true" if event.button()==Qt.MouseButton.ForwardButton else "false")+")")
+                    event.accept()
+                    return True
             if event.type()==QEvent.Type.Wheel and event.modifiers() & Qt.ControlModifier:
                 if isinstance(target,QWidget) and (target is web or web.isAncestorOf(target)):
                     delta=event.angleDelta().y() or event.pixelDelta().y()

@@ -46,3 +46,10 @@ javac -encoding UTF-8 -d build src/KeepSelection.java src/PageMotion.java KeepSe
 java -cp build org.shiguang.album.KeepSelectionTest
 java -cp build org.shiguang.album.PageMotionTest
 ```
+
+## 桌面操作
+
+- 全部照片按日期分组，右侧可跳转。左栏可折叠。在「我的相册」按 Ctrl 滚轮可独立调整封面大小。
+- 鼠标侧键沿浏览历史后退或前进。打开大图后连续翻页只占一条记录。
+- 画面搜索沿用照片向量。输入「四人合照」等明确人数时，优先展示相似且已有检测人数相符的照片。未建立人物索引时仍可搜索。
+- 在 Windows 任务计划程序中可选配置登录时及每小时运行 Python，参数为 `-I -S "本地相册目录的绝对路径\trash_cleanup.py"`。该任务会永久清理应用回收站中已满 30 天并通过校验的文件。克隆源码不会自动注册任务。

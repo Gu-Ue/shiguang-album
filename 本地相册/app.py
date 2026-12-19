@@ -64,7 +64,8 @@ def start_search():
 REVISION = 0
 LAST_SCAN = 0
 def allowed(path):
-    return (path not in (APP,DATA) and not path.is_relative_to(APP) and not path.is_relative_to(DATA)
+    return (not (path == ROOT/'shiguang-album' and (path/'.git').exists())
+            and path not in (APP,DATA) and not path.is_relative_to(APP) and not path.is_relative_to(DATA)
             and not any(x.startswith('.') or x in ('复制记录','本地相册') for x in path.relative_to(ROOT).parts))
 
 def media_files():
@@ -418,15 +419,17 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if SCANNING: raise ValueError('正在扫描，请稍后操作')
                 if self.path == '/api/restore':
-                    for key in body.get('ids',[]):
-                        if not re.fullmatch('[a-f0-9]{32}',key): raise ValueError('无效记录')
-                        folder=TRASH/key
-                        record=json.loads((folder/'记录.json').read_text(encoding='utf-8'))
-                        dest=safe_path(('' if record.get('multiRoot') else PHONE)+record['path'])
-                        if dest.exists(): raise ValueError('原位置已有同名文件，未覆盖：'+record['path'])
-                        dest.parent.mkdir(parents=True,exist_ok=True)
-                        shutil.move(str(folder/'原文件'),str(dest)); (folder/'记录.json').unlink(); folder.rmdir()
-                        results.append(key)
+                    from trash_cleanup import exclusive
+                    with exclusive(TRASH):
+                        for key in body.get('ids',[]):
+                            if not re.fullmatch('[a-f0-9]{32}',key): raise ValueError('无效记录')
+                            folder=TRASH/key
+                            record=json.loads((folder/'记录.json').read_text(encoding='utf-8'))
+                            dest=safe_path(('' if record.get('multiRoot') else PHONE)+record['path'])
+                            if dest.exists(): raise ValueError('原位置已有同名文件，未覆盖：'+record['path'])
+                            dest.parent.mkdir(parents=True,exist_ok=True)
+                            shutil.move(str(folder/'原文件'),str(dest)); (folder/'记录.json').unlink(); folder.rmdir()
+                            results.append(key)
                 elif self.path in ('/api/delete','/api/move'):
                     album=body.get('album','').strip().replace('\\','/')
                     if self.path == '/api/move':

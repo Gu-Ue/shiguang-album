@@ -197,6 +197,22 @@ impl App {
                     v.widgets.hovered.bg_stroke = Stroke::NONE;
                 }
                 ui.horizontal(|u| {
+                    if self.view.is_none() && self.tour == 0 {
+                        let toggle = u
+                            .add_sized(
+                                [36., 32.],
+                                Button::new(RichText::new("\u{e700}").size(17.)).frame(false),
+                            )
+                            .on_hover_text(if self.collapsed {
+                                "展开侧栏"
+                            } else {
+                                "收起侧栏"
+                            });
+                        if toggle.clicked() {
+                            self.collapsed = !self.collapsed;
+                            self.save_settings();
+                        }
+                    }
                     let (r, res) = u.allocate_exact_size(
                         vec2(u.available_width() - 161., 34.),
                         Sense::click_and_drag(),
@@ -240,115 +256,119 @@ impl App {
         if self.view.is_some() {
             self.viewer(c)
         } else {
-            SidePanel::left("side")
-                .show_separator_line(false)
-                .exact_width(if c.screen_rect().width() > 1100. {
-                    218.
-                } else {
-                    184.
-                })
-                .resizable(false)
-                .frame(Frame::new().fill(panel).inner_margin(15))
-                .show(c, |u| {
-                    u.horizontal(|u| {
-                        u.add_space(6.);
-                        u.image((self.brand.id(), vec2(34., 34.)));
-                        title(u, "时光相册")
-                    });
-                    u.add_space(15.);
-                    let h = (u.available_height()
-                        - ((c.screen_rect().height() - 255.) / 11.).clamp(27., 42.) * 3.
-                        - 44.)
-                        .max(178.);
-                    ScrollArea::vertical()
-                        .id_salt(("navigation", self.tour > 0))
-                        .max_height(h)
-                        .auto_shrink([false, false])
-                        .show(u, |ui| {
-                            for (m, t, i) in NAV {
-                                if m == Trash {
-                                    continue;
-                                }
-                                if m == People {
-                                    ui.add_space(4.);
-                                    ui.separator();
-                                }
-                                let nav = chip(
-                                    ui,
-                                    &format!("{i}     {t}"),
-                                    (self.mode == m
-                                        && self.folder.is_empty()
-                                        && self.album.is_empty())
-                                        || (m == Albums && !self.album.is_empty()),
-                                );
-                                self.mark(t, nav.rect);
-                                if self.focus_rect == Some(nav.rect)
-                                    && !ui.clip_rect().contains_rect(nav.rect)
-                                {
-                                    nav.scroll_to_me(Some(Align::Center))
-                                }
-                                if nav.clicked() {
-                                    self.go(m)
-                                }
-                            }
-                            ui.separator();
-                            let mut folder = None;
-                            let key = ui.id().with("folders-open");
-                            let mut expanded =
-                                ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
-                            let fbutton = chip(ui, "\u{e838}     文件夹", !self.folder.is_empty());
-                            if fbutton.clicked() {
-                                expanded = !expanded;
-                                ui.data_mut(|d| d.insert_temp(key, expanded));
-                            }
-                            ui.painter().text(
-                                fbutton.rect.right_center() - vec2(15., 0.),
-                                Align2::CENTER_CENTER,
-                                if expanded { "\u{e70e}" } else { "\u{e70d}" },
-                                FontId::proportional(12.),
-                                muted(ui),
-                            );
-                            self.mark("文件夹", fbutton.rect);
-                            if self.tour == 3 {
-                                fbutton.scroll_to_me(Some(Align::Center));
-                            }
-                            if expanded {
-                                for (f, k) in &self.folders {
-                                    if chip(ui, &format!("{f}   {k}"), &self.folder == f).clicked()
+            if !self.collapsed || self.tour > 0 {
+                SidePanel::left("side")
+                    .show_separator_line(false)
+                    .exact_width(if c.screen_rect().width() > 1100. {
+                        218.
+                    } else {
+                        184.
+                    })
+                    .resizable(false)
+                    .frame(Frame::new().fill(panel).inner_margin(15))
+                    .show(c, |u| {
+                        u.horizontal(|u| {
+                            u.add_space(6.);
+                            u.image((self.brand.id(), vec2(34., 34.)));
+                            title(u, "时光相册")
+                        });
+                        u.add_space(15.);
+                        let h = (u.available_height()
+                            - ((c.screen_rect().height() - 255.) / 11.).clamp(27., 42.) * 3.
+                            - 44.)
+                            .max(178.);
+                        ScrollArea::vertical()
+                            .id_salt(("navigation", self.tour > 0))
+                            .max_height(h)
+                            .auto_shrink([false, false])
+                            .show(u, |ui| {
+                                for (m, t, i) in NAV {
+                                    if m == Trash {
+                                        continue;
+                                    }
+                                    if m == People {
+                                        ui.add_space(4.);
+                                        ui.separator();
+                                    }
+                                    let nav = chip(
+                                        ui,
+                                        &format!("{i}     {t}"),
+                                        (self.mode == m
+                                            && self.folder.is_empty()
+                                            && self.album.is_empty())
+                                            || (m == Albums && !self.album.is_empty()),
+                                    );
+                                    self.mark(t, nav.rect);
+                                    if self.focus_rect == Some(nav.rect)
+                                        && !ui.clip_rect().contains_rect(nav.rect)
                                     {
-                                        folder = Some(f.clone())
+                                        nav.scroll_to_me(Some(Align::Center))
+                                    }
+                                    if nav.clicked() {
+                                        self.go(m)
+                                    }
+                                }
+                                ui.separator();
+                                let mut folder = None;
+                                let key = ui.id().with("folders-open");
+                                let mut expanded =
+                                    ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+                                let fbutton =
+                                    chip(ui, "\u{e838}     文件夹", !self.folder.is_empty());
+                                if fbutton.clicked() {
+                                    expanded = !expanded;
+                                    ui.data_mut(|d| d.insert_temp(key, expanded));
+                                }
+                                ui.painter().text(
+                                    fbutton.rect.right_center() - vec2(15., 0.),
+                                    Align2::CENTER_CENTER,
+                                    if expanded { "\u{e70e}" } else { "\u{e70d}" },
+                                    FontId::proportional(12.),
+                                    muted(ui),
+                                );
+                                self.mark("文件夹", fbutton.rect);
+                                if self.tour == 3 {
+                                    fbutton.scroll_to_me(Some(Align::Center));
+                                }
+                                if expanded {
+                                    for (f, k) in &self.folders {
+                                        if chip(ui, &format!("{f}   {k}"), &self.folder == f)
+                                            .clicked()
+                                        {
+                                            folder = Some(f.clone())
+                                        }
+                                    }
+                                }
+                                if let Some(f) = folder {
+                                    self.go(All);
+                                    self.folder = f;
+                                    self.rebuild()
+                                }
+                            });
+                        u.separator();
+                        for (name, ic) in [
+                            ("连接手机", "\u{e8ea}"),
+                            ("相册管理", "\u{e713}"),
+                            ("使用教程", "\u{e897}"),
+                        ] {
+                            let btn = chip(u, &format!("{ic}     {name}"), false);
+                            self.mark(name, btn.rect);
+                            if btn.clicked() {
+                                if name == "使用教程" {
+                                    self.begin_guide();
+                                    c.request_repaint()
+                                } else {
+                                    self.dialog(name);
+                                    if name == "连接手机" {
+                                        self.phone_cmd("status")
+                                    } else {
+                                        self.client.get("backup-status")
                                     }
                                 }
                             }
-                            if let Some(f) = folder {
-                                self.go(All);
-                                self.folder = f;
-                                self.rebuild()
-                            }
-                        });
-                    u.separator();
-                    for (name, ic) in [
-                        ("连接手机", "\u{e8ea}"),
-                        ("相册管理", "\u{e713}"),
-                        ("使用教程", "\u{e897}"),
-                    ] {
-                        let btn = chip(u, &format!("{ic}     {name}"), false);
-                        self.mark(name, btn.rect);
-                        if btn.clicked() {
-                            if name == "使用教程" {
-                                self.begin_guide();
-                                c.request_repaint()
-                            } else {
-                                self.dialog(name);
-                                if name == "连接手机" {
-                                    self.phone_cmd("status")
-                                } else {
-                                    self.client.get("backup-status")
-                                }
-                            }
                         }
-                    }
-                });
+                    });
+            }
             CentralPanel::default()
                 .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(
                     if c.screen_rect().width() > 1100. {
@@ -505,11 +525,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 10.;
                     if list {
                         ui.strong("排列顺序");
-                        let options: &[&str] = if self.mode == Dates {
-                            &["从新到旧", "从旧到新"]
-                        } else {
-                            &["从新到旧", "从旧到新", "按文件名"]
-                        };
+                        let options = &["从新到旧", "从旧到新", "按文件名"];
                         if let Some(i) = segments(ui, options, self.order()) {
                             self.sort = i;
                             self.rebuild();
@@ -532,16 +548,28 @@ impl App {
                         self.appearance(ui.ctx());
                         self.save_settings()
                     }
-                    if list {
+                    if list || self.mode == Albums {
+                        let albums = self.mode == Albums;
                         ui.separator();
                         let resp = ui
                             .vertical(|u| {
-                                u.strong("缩略图大小");
+                                u.strong(if albums {
+                                    "相册封面大小"
+                                } else {
+                                    "缩略图大小"
+                                });
                                 u.spacing_mut().slider_width = 240.;
                                 if u.add(
-                                    Slider::new(&mut self.density, 115.0..=320.0)
-                                        .integer()
-                                        .suffix(" px"),
+                                    Slider::new(
+                                        if albums {
+                                            &mut self.album_width
+                                        } else {
+                                            &mut self.density
+                                        },
+                                        if albums { 125.0..=450.0 } else { 115.0..=320.0 },
+                                    )
+                                    .integer()
+                                    .suffix(" px"),
                                 )
                                 .changed()
                                 {
@@ -675,7 +703,7 @@ impl App {
             self.mark("批量", row.response.rect);
         }
     }
-    fn wheel(&mut self, u: &Ui, ctrl: bool) {
+    pub fn wheel(&mut self, u: &Ui, ctrl: bool) {
         if self.tour > 0 {
             return;
         }
@@ -689,20 +717,34 @@ impl App {
         if dy == 0. {
             return;
         }
+        let albums = self.mode == Albums;
         let w = self.layout.width;
         let cols = self.layout.cols;
+        let (gap, lo, hi) = if albums {
+            (23., 125., 450.)
+        } else {
+            (10., 115., 320.)
+        };
         if w <= 0. {
             return;
         }
-        let mut v = self.density;
+        let mut v = if albums {
+            self.album_width
+        } else {
+            self.density
+        };
         loop {
-            let next = (v + dy.signum() * 5.).clamp(115., 320.);
+            let next = (v + dy.signum() * 5.).clamp(lo, hi);
             if next == v {
                 break;
             }
             v = next;
-            if ((w + 10.) / (v + 10.)).floor() as usize != cols {
-                self.density = v;
+            if ((w + gap) / (v + gap)).floor().max(1.) as usize != cols {
+                if albums {
+                    self.album_width = v
+                } else {
+                    self.density = v
+                };
                 self.save_settings();
                 break;
             }

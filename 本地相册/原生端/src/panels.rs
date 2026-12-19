@@ -26,6 +26,20 @@ pub(crate) fn action(u: &mut Ui, s: &str) -> bool {
 impl App {
     pub fn cards(&mut self, u: &mut Ui) {
         let people = self.mode == People;
+        let gap = if people { 18. } else { 23. };
+        let width = u.available_width() - 14.;
+        if !people {
+            self.layout.width = width;
+            self.layout.cols = ((width + gap) / (self.album_width + gap)).floor().max(1.) as usize;
+            if self.dialog.kind.is_empty() && !u.ctx().memory(|m| m.any_popup_open()) {
+                self.wheel(u, true);
+            }
+        }
+        let cols = ((width + gap) / if people { 178. } else { self.album_width + gap })
+            .floor()
+            .max(1.) as usize;
+        let w = ((width + gap) / cols as f32).floor() - gap;
+        let h = if people { w } else { (w / 1.22).round() };
         let mut cards = vec![];
         let q = self.search.to_lowercase();
         if people {
@@ -93,13 +107,6 @@ impl App {
                 })
             });
         }
-        let gap = if people { 18. } else { 23. };
-        let width = u.available_width() - 14.;
-        let cols = ((width + gap) / if people { 178. } else { 259. })
-            .floor()
-            .max(1.) as usize;
-        let w = ((width + gap) / cols as f32).floor() - gap;
-        let h = if people { w } else { (w / 1.22).round() };
         let mut chosen = None;
         if cards.is_empty() {
             u.label(if people && self.groups.is_null() {
@@ -110,11 +117,11 @@ impl App {
             return;
         }
         let mut sc = ScrollArea::vertical().id_salt(("cards", people, self.tour > 0));
-        if self.layout.jump.take().is_some() {
-            sc = sc.vertical_scroll_offset(0.)
+        if let Some(y) = self.layout.jump.take() {
+            sc = sc.vertical_scroll_offset(y)
         }
         u.spacing_mut().item_spacing = vec2(gap, 16.);
-        sc.show_rows(u, h + 74., cards.len().div_ceil(cols), |u, range| {
+        let cards_area = sc.show_rows(u, h + 74., cards.len().div_ceil(cols), |u, range| {
             for row in range {
                 u.horizontal(|u| {
                     for (name, key, count, gid, b, videos) in
@@ -206,6 +213,7 @@ impl App {
                 });
             }
         });
+        self.layout.top = cards_area.state.offset.y;
         if let Some((name, gid)) = chosen {
             self.searching = false;
             self.search.clear();
@@ -223,6 +231,7 @@ impl App {
             u.label("回收站是空的");
             return;
         }
+        u.weak("移入满 30 天后自动永久删除，请及时恢复。");
         let mut restore = None;
         ScrollArea::vertical().show(u, |u| {
             for item in arr(&self.trash) {
@@ -590,7 +599,7 @@ impl App {
  u.strong(&p.name);u.label(format!("{}   {}    {}",p.date,p.place,p.source));u.label(fmt_size(p.size));let path=PathBuf::from(&self.root).join(&p.path).display().to_string();u.label(&path);
  if u.button("复制路径").clicked(){c.copy_text(path)}
  }},
- "移入回收站"=>{u.label(format!("将把电脑上选中的 {count} 项移入本地回收站，可恢复到原位置。手机原件不受影响。"));if action(u,"确认移入回收站"){self.post("delete",json!({"ids":self.dialog.ids}))}},
+ "移入回收站"=>{u.label(format!("将把电脑上选中的 {count} 项移入本地回收站，保留 30 天后自动永久删除。手机和 U 盘上的文件不受影响。"));if action(u,"确认移入回收站"){self.post("delete",json!({"ids":self.dialog.ids}))}},
  "恢复文件"=>{u.label("恢复到原始目录，已有同名文件时不覆盖。");if action(u,"确认恢复"){self.post("restore",json!({"ids":self.dialog.ids}))}},
  "移动到相册"=>{u.label(format!("移动 {count} 个电脑原文件，同名文件不会覆盖。"));
  ComboBox::from_id_salt("dest").width(456.).height(210.).truncate().selected_text(if self.dialog.text.is_empty(){"选择已有目录"}else{&self.dialog.text}).show_ui(u,|u|{for a in self.albums.keys(){if u.add_sized([426.,34.],Button::new(a).truncate().selected(self.dialog.text==*a)).on_hover_text(a).clicked(){self.dialog.text=a.clone();u.close_menu();}}});

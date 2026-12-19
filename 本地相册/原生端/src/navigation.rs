@@ -1,0 +1,183 @@
+use super::*;
+
+#[derive(PartialEq)]
+struct Route {
+    mode: Mode,
+    album: String,
+    folder: String,
+    person: String,
+    media: Option<String>,
+}
+pub struct Page {
+    route: Route,
+    search: String,
+    searching: bool,
+    visual: String,
+    rank: Option<std::sync::Arc<Vec<String>>>,
+    sort: usize,
+    top: f32,
+    singles: bool,
+}
+#[derive(Default)]
+pub struct Navigation {
+    back: Vec<Page>,
+    forward: Vec<Page>,
+}
+
+impl App {
+    fn route(&self) -> Route {
+        Route {
+            mode: self.mode,
+            album: self.album.clone(),
+            folder: self.folder.clone(),
+            person: self.person.clone(),
+            media: self
+                .view
+                .and_then(|j| self.filtered.get(j))
+                .map(|i| self.photos[*i].id.clone()),
+        }
+    }
+    fn page(&self) -> Page {
+        Page {
+            route: self.route(),
+            search: self.search.clone(),
+            searching: self.searching,
+            visual: self.visual.clone(),
+            rank: self.rank.clone(),
+            sort: self.sort,
+            top: self.layout.top,
+            singles: self.singles,
+        }
+    }
+    fn restore_page(&mut self, v: Page) {
+        self.close_view();
+        self.mode = v.route.mode;
+        self.folder = v.route.folder;
+        self.album = v.route.album;
+        self.person = v.route.person;
+        if !self.person.is_empty() && self.group().is_none() {
+            self.person.clear()
+        }
+        self.search = v.search;
+        self.searching = v.searching;
+        self.visual = v.visual;
+        self.rank = v.rank;
+        self.singles = v.singles;
+        self.sort = v.sort;
+        self.rebuild();
+        self.layout.jump = Some(v.top);
+        self.layout.top = v.top;
+        if self.mode == Trash {
+            self.client.get("trash")
+        }
+        if let Some(id) = v.route.media {
+            if let Some(j) = self.filtered.iter().position(|i| self.photos[*i].id == id) {
+                self.open(j, true)
+            } else {
+                self.say("文件已不在当前相册中")
+            }
+        }
+    }
+    fn travel(&mut self, forward: bool, c: &Context) {
+        if self.tour > 0 {
+            if forward {
+                self.visit(self.tour + 1)
+            } else if self.tour > 1 {
+                self.visit(self.tour - 1)
+            }
+            return;
+        }
+        if !self.busy.is_empty() {
+            return;
+        }
+        if c.memory(|m| m.any_popup_open()) {
+            c.memory_mut(|m| m.close_popup());
+            return;
+        }
+        if !self.dialog.kind.is_empty() {
+            if !forward {
+                self.dialog = Default::default()
+            }
+            return;
+        }
+        if self.sample {
+            if !forward {
+                self.sample = false;
+                self.face = None;
+                self.start = None
+            }
+            return;
+        }
+        if self.selecting {
+            if !forward {
+                self.selecting = false;
+                self.selection.clear()
+            }
+            return;
+        }
+        let dest = if forward {
+            self.nav.forward.pop()
+        } else {
+            self.nav.back.pop()
+        };
+        if let Some(v) = dest {
+            let current = self.page();
+            if forward {
+                self.nav.back.push(current)
+            } else {
+                self.nav.forward.push(current)
+            }
+            self.restore_page(v)
+        } else if !forward && self.view.is_some() {
+            self.close_view()
+        }
+    }
+    pub fn draw_navigable(&mut self, c: &Context) {
+        let side = c.input(|i| {
+            if i.pointer.button_pressed(PointerButton::Extra1) {
+                Some(false)
+            } else if i.pointer.button_pressed(PointerButton::Extra2) {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        if let Some(fwd) = side {
+            self.travel(fwd, c);
+            c.request_repaint()
+        }
+        let before = (self.ready
+            && self.tour == 0
+            && self.dialog.kind.is_empty()
+            && c.input(|i| {
+                i.pointer.primary_released()
+                    || i.key_pressed(Key::Escape)
+                    || i.key_pressed(Key::Enter)
+            }))
+        .then(|| self.page());
+        self.draw(c);
+        if let Some(old) = before {
+            if self.tour != 0 {
+                return;
+            }
+            let now = self.route();
+            if old.route == now || old.route.media.is_some() && now.media.is_some() {
+                return;
+            }
+            if self.nav.back.last().is_some_and(|p| p.route == now)
+                && (old.route.media.is_some()
+                    || !old.route.album.is_empty() && now.mode == Albums
+                    || !old.route.person.is_empty() && now.mode == People)
+            {
+                self.nav.back.pop();
+                self.nav.forward.push(old);
+            } else {
+                if self.nav.back.len() >= 64 {
+                    self.nav.back.remove(0);
+                }
+                self.nav.back.push(old);
+                self.nav.forward.clear();
+            }
+        }
+    }
+}

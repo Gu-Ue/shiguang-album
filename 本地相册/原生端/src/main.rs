@@ -12,6 +12,7 @@ mod io;
 use io::*;
 mod bench;
 mod guide;
+mod navigation;
 mod panels;
 mod ui;
 mod viewer;
@@ -141,7 +142,6 @@ impl Photo {
 enum Mode {
     All,
     Albums,
-    Dates,
     Videos,
     Docs,
     People,
@@ -149,10 +149,9 @@ enum Mode {
     Trash,
 }
 use Mode::*;
-const NAV: [(Mode, &str, &str); 8] = [
+const NAV: [(Mode, &str, &str); 7] = [
     (All, "全部照片", "\u{eb9f}"),
     (Albums, "我的相册", "\u{e8f1}"),
-    (Dates, "时间线", "\u{e823}"),
     (Videos, "视频", "\u{e714}"),
     (Docs, "疑似证件", "\u{e8d4}"),
     (People, "人物", "\u{e716}"),
@@ -200,7 +199,7 @@ struct App {
     folder: String,
     search: String,
     visual: String,
-    rank: Option<Vec<String>>,
+    rank: Option<std::sync::Arc<Vec<String>>>,
     person: String,
     singles: bool,
     groups: Value,
@@ -214,6 +213,8 @@ struct App {
     selection: HashSet<String>,
     sort: usize,
     density: f32,
+    album_width: f32,
+    collapsed: bool,
     theme: usize,
     inside: bool,
     dialog: Dialog,
@@ -231,6 +232,7 @@ struct App {
     hwnd: isize,
     player: Option<std::process::Child>,
     clip: String,
+    nav: navigation::Navigation,
     tour: usize,
     saved: Option<guide::Saved>,
     focus_rect: Option<Rect>,
@@ -406,6 +408,11 @@ impl App {
             selecting: false,
             selection: Default::default(),
             sort: n(&pref["sort"]).min(2),
+            album_width: pref["albumWidth"]
+                .as_f64()
+                .unwrap_or(236.)
+                .clamp(125., 450.) as f32,
+            collapsed: flag(&pref["collapsed"]),
             density: pref["density"].as_f64().unwrap_or(180.).clamp(115., 320.) as f32,
             theme: n(&pref["theme"]).min(2),
             inside: flag(&pref["inside"]),
@@ -424,6 +431,7 @@ impl App {
             hwnd,
             player: None,
             clip: empty(),
+            nav: Default::default(),
             tour: 0,
             saved: None,
             focus_rect: None,
@@ -444,7 +452,7 @@ impl App {
     }
     fn save_settings(&self) {
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside}).to_string());
+            let _=fs::write(prefs(),json!({"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {
@@ -493,11 +501,7 @@ impl App {
         self.rebuild();
     }
     fn order(&self) -> usize {
-        if self.mode == Dates && self.sort == 2 {
-            0
-        } else {
-            self.sort
-        }
+        self.sort
     }
     fn group(&self) -> Option<&Value> {
         arr(&self.groups["groups"])
@@ -631,7 +635,7 @@ impl App {
                 }
                 "visual" => {
                     if self.mode == Visual {
-                        self.rank = Some(arr(&v).iter().map(st).collect());
+                        self.rank = Some(arr(&v).iter().map(st).collect::<Vec<_>>().into());
                         self.rebuild()
                     }
                 }
@@ -704,6 +708,11 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+        if let Some(test) = &self.bench {
+            test.layout_input(raw)
+        }
+    }
     fn update(&mut self, c: &Context, _: &mut eframe::Frame) {
         if self.bench.is_none() {
             c.input(|i|{
@@ -721,7 +730,7 @@ impl eframe::App for App {
         }
         self.receive(c);
         self.images.update(c);
-        self.draw(c);
+        self.draw_navigable(c);
         if let Some(mut run) = self.bench.take() {
             run.step(self, c);
             self.bench = Some(run)

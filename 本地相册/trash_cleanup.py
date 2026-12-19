@@ -1,0 +1,64 @@
+"""Run with pythonw -I -S. Never follow links or delete unrecognized entries."""
+import json, os, re, stat, time, msvcrt
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent / '数据' / '回收站'
+KEEP = 30 * 86400
+
+@contextmanager
+def exclusive(root):
+    with (root.parent / '回收站.lock').open('a+b') as f:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+def ordinary(p, directory=False):
+    s = p.lstat()
+    if s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    return stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode) and s.st_nlink == 1
+
+def expired(folder, now):
+    if not re.fullmatch('[0-9a-f]{32}', folder.name) or not ordinary(folder, True):
+        return False
+    info, original = folder/'记录.json', folder/'原文件'
+    if set(folder.iterdir()) != {info,original} or not ordinary(info) or not ordinary(original):
+        return False
+    if info.stat().st_size > 65536 or now - info.stat().st_mtime < KEEP:
+        return False
+    data = json.loads(info.read_text('utf-8'))
+    if not isinstance(data,dict) or data.get('trashId') != folder.name or data.get('multiRoot') is not True:
+        return False
+    if not re.fullmatch('[0-9a-f]{24}',str(data.get('id',''))):
+        return False
+    deleted = datetime.strptime(data['deletedAt'],'%Y-%m-%d %H:%M:%S').timestamp()
+    s = original.stat()
+    return (now - deleted >= KEEP and s.st_size == data.get('size') and
+            s.st_mtime == data.get('mtime') and Path(data['path']).name == data['name'])
+
+def sweep(root,now):
+    if not root.exists():
+        return 0
+    if not ordinary(root.parent,True) or not ordinary(root,True) or root.resolve()!=root:
+        raise ValueError('Unexpected recycle directory')
+    count=0
+    with exclusive(root):
+        for folder in root.iterdir():
+            try:
+                if expired(folder,now):
+                    (folder/'原文件').unlink()
+                    (folder/'记录.json').unlink()
+                    folder.rmdir()
+                    count+=1
+            except (KeyError,TypeError,ValueError,OverflowError,OSError):
+                continue
+    return count
+
+if __name__=='__main__':
+    sweep(ROOT,time.time())

@@ -25,6 +25,50 @@ def pixels(p):
         a=np.asarray(im,dtype='f')/255
         return ((a-[.48145466,.4578275,.40821073])/[.26862954,.26130258,.27577711]).transpose(2,0,1).astype('f')
 
+import re
+
+def intent(text):
+    """One inference per query. Only use counts explicitly requested by the user."""
+    text=re.sub(r'^(?:请)?(?:帮我)?(?:搜一下|查找|找一下|找出|搜索)(?:一下)?','',text.strip()).strip() or text
+    compact=re.sub(r'\s+','',text)
+    match=re.fullmatch(r'([二两三四五六七八九2-9])个?人(?:的)?(?:合影|合照|合拍|集体照|合影照)',compact)
+    if match:
+        number='零一二三四五六七八九'
+        s=match[1].replace('两','二')
+        n=int(s) if s.isdigit() else number.index(s)
+        return ('两' if n==2 else number[n])+'个人的合照',n
+    if compact in ('海边','海岸','沙滩','海滩'):
+        return compact+'的照片',None
+    if compact in ('海边日落','海上日落','海边的日落'):
+        return '大海上的日落',None
+    return text,None
+
+def rerank_people(results,number):
+    # Rerank only a short list. Read summary numbers, never load face templates.
+    face_db=HERE/'数据'/'人物'/'faces.sqlite'
+    if not number or not results or not face_db.is_file():return results
+    subset=results[:160]
+    keys={row[1]:row for row in subset}
+    try:
+        with closing(sqlite3.connect(face_db.as_uri()+'?mode=ro',uri=True,timeout=0.025)) as db:
+            sql="""select a.media_id,size,t,avg(json_extract(f.value,'$.score')),
+                   min(json_extract(f.value,'$.box[2]')),max(json_extract(f.value,'$.box[2]'))
+                   from (select id as media_id,size,t,faces from files where id in (""" + ','.join('?'*len(keys)) + """)
+                   and json_array_length(faces)=?) as a, json_each(a.faces) f
+                   group by a.media_id"""
+            bonus={}
+            for key,size,t,quality,small,large in db.execute(sql,(*keys,number)):
+                row=keys[key]
+                if row[2:4]!=(size,t) or not large:continue
+                source=row[4].lower()
+                camera='/dcim/camera/' in '/'+source
+                scale=min(1.,(quality or 0)*1.5)*min(1.,2*small/large)
+                bonus[key]=(38+30*scale+24*camera)*(0.35 if 'screenshot' in source or '表情包' in source else 1.)
+    except (sqlite3.Error,TypeError,ValueError,KeyError):
+        return results
+    ranked=sorted(enumerate(subset),key=lambda pair:pair[0]-bonus.get(pair[1][1],0))
+    return [row for _,row in ranked]+results[len(subset):]
+
 class Search:
     def __init__(self):
         self.status={'done':0,'total':0,'failed':0}
@@ -118,10 +162,16 @@ class Search:
     def query(self,text):
         import numpy as np
         if not self.status['done']: raise ValueError(self.status.get('error','正在准备画面索引，请稍后再搜'))
-        ids=self.tokenizer.encode(text[:150]).ids
+        text,number=intent(text[:150])
+        ids=self.tokenizer.encode(text).ids
         q=self.infer(np.zeros((1,3,224,224),dtype='f'),ids,'text_embeds')[0]
         keys=self.keys
         with closing(sqlite3.connect(DB)) as db:
-            scores=[(float(np.frombuffer(v,dtype='f')@q),keys[p][0]) for p,s,t,v in db.execute('select * from photos') if p in keys and keys[p][1:]==(s,t)]
-        return [k for score,k in sorted(scores,reverse=True)]
+            if not number:
+                scores=[(float(np.frombuffer(v,dtype='f')@q),keys[p][0]) for p,s,t,v in db.execute('select * from photos') if p in keys and keys[p][1:]==(s,t)]
+                scores.sort(reverse=True)
+                return [k for score,k in scores]
+            scores=[(float(np.frombuffer(v,dtype='f')@q),keys[p][0],s,t,p) for p,s,t,v in db.execute('select * from photos') if p in keys and keys[p][1:]==(s,t)]
+        scores.sort(reverse=True)
+        return [r[1] for r in rerank_people(scores,number)]
 
