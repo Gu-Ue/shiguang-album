@@ -1,0 +1,256 @@
+use super::*;
+pub struct Saved {
+    mode: Mode,
+    album: String,
+    folder: String,
+    person: String,
+    search: String,
+    searching: bool,
+    visual: String,
+    rank: Option<Vec<String>>,
+    sort: usize,
+    selecting: bool,
+    selection: HashSet<String>,
+    top: f32,
+}
+type Step = (&'static str, &'static str, &'static str);
+const STEPS:&[Step]=&[
+("全部照片","从这里开始","这里汇总各个文件夹的照片和视频。教程会切换页面做演示，退出后回到刚才的位置。可按左右方向键翻页，按 Esc 退出。"),
+("我的相册","从封面进入相册","每个相册对应一个原目录。悬停在封面上看路径，点封面进入。点左上角「返回我的相册」回到封面列表。"),
+("文件夹","只看一个来源","展开「文件夹」，选择手机、杭州或长隆等目录。这里会包含子目录。想换回整个图库，点「全部照片」。"),
+("时间线","按日期浏览","新照片排在前面，每一天各有分隔线。有可靠地点时，日期旁会显示地点。也可以在「视图」中改为从旧到新。"),
+("索引","快速跳到某一年","点右侧年份，或拖动滑块预览时间，松开后跳转。索引根据当前照片生成。"),
+("视图","调节缩略图和外观","打开「视图」可切换亮色、暗色或跟随系统。拖动缩略图滑杆，或在滑杆上滚动。在照片列表按 Ctrl 加滚轮也能调整大小。"),
+("索引","按文件名找照片","在「视图」选择「按文件名」，右侧只列出实际出现的首字符。点击字母、数字或 # 跳转。切回时间顺序就能重新看到日期。"),
+("筛选","组合搜索","点击右上角「搜索」。输入文件名、日期、文件夹或类型，例如「长隆 视频」。空格分开的条件需要同时满足，点「清除」重置。"),
+("画面搜索","按画面内容查找","打开「画面搜索」，可以用自然语言描述想找的内容。也可以先进入一个相册，点「在这里搜画面」缩小范围。"),
+("描述","试试描述一张照片","输入「海边日落」「猫」或「多人合照」，按回车。结果按相似程度排列。新导入照片要等本机分析完成才能搜到。"),
+("预览","翻页与缩放","点照片进入预览。两侧箭头或键盘左右键可翻页。滚轮放大后可拖动，点击底部百分比恢复适应窗口。右上角 × 关闭预览。"),
+("打开并选中文件","定位电脑原件","点击「打开并选中文件」，在资源管理器里定位到原件。打开「详情」还能看日期、大小和路径，也可复制路径。"),
+("框选人脸","补上漏识别的人","点击「框选人脸」，拖动框住整张脸，再点「创建人物」输入名字。同名时留意合并提示。分组不会移动原文件。"),
+("添加到人物","一张合照，多个人物","点「添加到人物」，按名字搜索或选择头像，可同时勾选多人，最后确认归组。已有的人物分组也会保留。"),
+("人物","修正人物分组","点头像进入分组，可以改名、移出误认的照片或归到其他人物。找不到头像时勾选「包含单张分组」。有撤销记录时可以撤销上次修正。"),
+("选择","一次整理多张照片","点「选择」再点缩略图。全选只针对当前列表。可以批量添加到人物、移动到相册或移入回收站。下一步只演示选中状态。"),
+("批量","分组与移动的区别","「添加到人物」只改变人物归组。「移动到相册」会移动电脑原件，确认前请核对目标目录。移入回收站的文件可在相册管理中恢复。"),
+("视频","播放打不开的视频","在「视图」中选择本机播放器或相册内播放。遇到黑屏可在相册内切换「兼容播放」，也可点「本机播放」交给系统播放器。"),
+("疑似证件","检查重要资料","这里汇总本机初筛的候选项，可能有漏识别。需要随时在手机上用的文件，请在手机端标为保留，清理前再核对。"),
+("连接手机","无线查看原图","开启无线只读连接，首次在手机端输入电脑地址和配对码。已配对可自动重连。同名校园网也可能隔离设备，连不上可用数据线。"),
+("连接手机","用数据线同步","接好手机，在「连接手机」里点「开始一键同步」。同步会导入新原件、更新手机离线预览，保留手机原件。查看原图和播放视频需要连上电脑。"),
+("相册管理","扫描和恢复文件","新增目录后可用「扫描新增文件」刷新图库。误移入回收站时打开「相册回收站」，选中文件并恢复到原目录。"),
+("相册管理","核对 U 盘备份","查看备份进度和待备份数量。接入已登记的 U 盘后运行同步，再核对校验结果。完成教程后会回到原来的页面。")
+];
+const CHAPTERS: [(&str, usize); 5] = [
+    ("浏览", 1),
+    ("搜索", 8),
+    ("看图", 11),
+    ("整理", 15),
+    ("手机与备份", 20),
+];
+impl App {
+    pub fn mark(&mut self, key: &str, rect: Rect) {
+        if self.tour > 0 && STEPS[self.tour - 1].0 == key {
+            self.focus_rect = Some(rect);
+        }
+    }
+    pub fn begin_guide(&mut self) {
+        if !self.ready || !self.busy.is_empty() {
+            self.say("请等当前操作完成后再打开教程");
+            return;
+        }
+        self.saved = Some(Saved {
+            mode: self.mode,
+            album: self.album.clone(),
+            folder: self.folder.clone(),
+            person: self.person.clone(),
+            search: self.search.clone(),
+            searching: self.searching,
+            visual: self.visual.clone(),
+            rank: self.rank.take(),
+            sort: self.sort,
+            selecting: self.selecting,
+            selection: std::mem::take(&mut self.selection),
+            top: self.layout.top,
+        });
+        self.visit(1);
+    }
+    pub fn visit(&mut self, step: usize) {
+        if self.view.is_some() && (11..=14).contains(&step) {
+            self.tour = step;
+            self.focus_rect = None;
+            return;
+        }
+        if self.view.is_some() {
+            self.close_view()
+        }
+        self.focus_rect = None;
+        if step == 0 || step > STEPS.len() {
+            self.tour = 0;
+            if let Some(v) = self.saved.take() {
+                self.mode = v.mode;
+                self.album = v.album;
+                self.folder = v.folder;
+                self.person = v.person;
+                self.search = v.search;
+                self.searching = v.searching;
+                self.visual = v.visual;
+                self.rank = v.rank;
+                self.sort = v.sort;
+                self.rebuild();
+                self.selecting = v.selecting;
+                self.selection = v.selection;
+                self.selection.retain(|id| self.index.contains_key(id));
+                self.layout.jump =
+                    if self.mode == Albums || self.mode == People && self.person.is_empty() {
+                        None
+                    } else {
+                        Some(v.top)
+                    };
+            }
+            return;
+        }
+        self.tour = step;
+        self.sort = if step == 7 { 2 } else { 0 };
+        self.go(match step {
+            2 => Albums,
+            4 | 5 => Dates,
+            9 | 10 => Visual,
+            15 => People,
+            18 => Videos,
+            _ => All,
+        });
+        match step {
+            8 => self.searching = true,
+            11..=14 => {
+                if let Some(j) = self.filtered.iter().position(|i| {
+                    !self.photos[*i].video && !self.docs.contains(&self.photos[*i].id)
+                }) {
+                    self.open(j, true)
+                }
+            }
+            17 => {
+                self.selecting = true;
+                if let Some(i) = self.filtered.iter().find(|i| !self.photos[**i].video) {
+                    self.selection.insert(self.photos[*i].id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn guide(&mut self, c: &Context) {
+        let i = self.tour;
+        let (key, title, body) = STEPS[i - 1];
+        let screen = c.screen_rect();
+        let target = self
+            .focus_rect
+            .map(|r| r.expand(3.).intersect(screen))
+            .filter(|r| r.is_positive());
+        let painter = c.layer_painter(LayerId::new(Order::Middle, Id::new("guide-shade")));
+        let shade = |r: Rect| {
+            if r.is_positive() {
+                painter.rect_filled(r, 0, Color32::from_black_alpha(150));
+            }
+        };
+        if let Some(r) = target {
+            shade(Rect::from_min_max(
+                screen.min,
+                pos2(screen.right(), r.top()),
+            ));
+            shade(Rect::from_min_max(
+                pos2(screen.left(), r.bottom()),
+                screen.max,
+            ));
+            shade(Rect::from_min_max(
+                pos2(screen.left(), r.top()),
+                r.left_bottom(),
+            ));
+            shade(Rect::from_min_max(
+                r.right_top(),
+                pos2(screen.right(), r.bottom()),
+            ));
+            painter.rect_stroke(
+                r,
+                8,
+                Stroke::new(2_f32, Color32::from_rgb(100, 204, 166)),
+                StrokeKind::Outside,
+            );
+        } else {
+            shade(screen)
+        }
+        let offset = vec2(0., (310. - screen.height() / 2.).clamp(0., 36.));
+        let id = Id::new("guide");
+        let mut go = i;
+        let result = Modal::new(id)
+            .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
+            .frame(Frame::window(&c.style()).inner_margin(22))
+            .backdrop_color(Color32::TRANSPARENT)
+            .show(c, |u| {
+                u.set_width(422.);
+                u.spacing_mut().item_spacing = vec2(7., 12.);
+                u.horizontal(|u| {
+                    u.weak(format!("使用教程    {i} / {}", STEPS.len()));
+                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                        if u.button("退出教程").clicked() {
+                            go = 0
+                        }
+                    });
+                });
+                u.add(ProgressBar::new(i as f32 / STEPS.len() as f32).desired_height(4.));
+                u.horizontal(|u| {
+                    u.spacing_mut().button_padding = vec2(8., 5.);
+                    let active = CHAPTERS.iter().rposition(|(_, n)| *n <= i).unwrap();
+                    for (j, (name, step)) in CHAPTERS.iter().enumerate() {
+                        if u.selectable_label(j == active, *name).clicked() {
+                            go = *step
+                        }
+                    }
+                });
+                crate::ui::title(u, title);
+                u.allocate_ui(vec2(422., 72.), |u| {
+                    u.label(body);
+                    if target.is_none()
+                        && matches!(
+                            key,
+                            "索引" | "预览" | "打开并选中文件" | "添加到人物" | "框选人脸"
+                        )
+                    {
+                        u.weak("暂无可演示的照片，可继续下一步。");
+                    }
+                });
+                u.horizontal(|u| {
+                    if u.add_enabled(i > 1, Button::new("上一步")).clicked() {
+                        go = i - 1
+                    }
+                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                        if super::panels::action(
+                            u,
+                            if i == STEPS.len() {
+                                "完成"
+                            } else {
+                                "下一步"
+                            },
+                        ) {
+                            go = i + 1
+                        }
+                    });
+                });
+            });
+        if self.bench.is_some() && std::env::args().any(|s| s == "--tour-test") {
+            if let Some(r) = target {
+                if r.intersects(result.response.rect) {
+                    self.focus_rect = None
+                }
+            }
+        }
+        if result.should_close() {
+            go = 0
+        } else if c.input(|x| x.key_pressed(Key::ArrowRight)) {
+            go = i + 1
+        } else if i > 1 && c.input(|x| x.key_pressed(Key::ArrowLeft)) {
+            go = i - 1
+        }
+        if go != i {
+            self.visit(go);
+            c.request_repaint()
+        }
+    }
+}

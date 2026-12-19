@@ -1,0 +1,123 @@
+import os,sys
+"""Local-only controls for the existing paired HTTPS album bridge."""
+import sys,subprocess,threading,time,json,ipaddress
+from pathlib import Path
+BASE=Path(__file__).resolve().parent
+sys.path.insert(0,str(BASE/'手机端'))
+import bridge as b
+LOCK=threading.RLock()
+windows=0x08000000
+def options():
+    found=[]
+    for choice in b.addresses():
+        addr,name=choice.split(None,1)
+        ip=ipaddress.ip_address(addr)
+        if ip.is_private and not ip.is_loopback and not ip.is_link_local:found.append([addr,name])
+    last=b.STATE/'last-local.txt'
+    if last.exists():found.sort(key=lambda pair:pair[0]!=last.read_text().strip())
+    return found
+
+def adb(*args):
+    p=subprocess.run([os.environ.get('ALBUM_ADB','adb.exe'),'-s',os.environ.get('ALBUM_DEVICE',''),*args],capture_output=True,creationflags=windows,timeout=8)
+    if p.returncode:raise ValueError('请连接已授权的 OPPO，解锁并允许 USB 调试')
+    return p.stdout.decode('utf8','replace')
+
+class Hub:
+    def __init__(self):
+        self.servers=[];self.state=None;self.host='';self.revision=None
+        self.search_engine=None
+        self.usb_port=''
+        self.process=None;self.progress='';self.result=None
+    def stop(self):
+        if self.state:self.state.tokens=[];self.state.code=''
+        if self.usb_port:
+            try:
+                if 'tcp:18768 '+self.usb_port in adb('reverse','--list'):adb('reverse','--remove','tcp:18768')
+            except (OSError,ValueError,subprocess.TimeoutExpired):pass
+            self.usb_port=''
+        for server in self.servers:
+            server.shutdown();server.server_close()
+        self.servers=[];self.state=None;self.host=''
+    def usb(self):
+        if self.state:raise ValueError('请先停止无线连接')
+        if 'tcp:18768 ' in adb('reverse','--list'):raise ValueError('数据线端口已占用，请拔插数据线后重试')
+        st=b.State()
+        if not st.tokens:raise ValueError('请先完成一次无线配对')
+        st.refresh();st.engine=self.search_engine;st.code='';st.last_seen=0
+        tcp=b.Server(('127.0.0.1',0),st)
+        port='tcp:'+str(tcp.server_port)
+        try:adb('reverse','--no-rebind','tcp:18768',port)
+        except Exception:
+            tcp.server_close()
+            raise
+        self.state=st;self.usb_port=port
+        threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
+        self.servers.append(tcp)
+    def start(self,host):
+        if self.state:return
+        addrs=options()
+        if not addrs:raise ValueError('未找到可用的局域网，请检查网线或 Wi-Fi')
+        host=host or addrs[0][0]
+        if host not in [i[0] for i in addrs]:raise ValueError('网络地址已变，请重新选择')
+        b.identity()
+        st=b.State();st.refresh();st.engine=self.search_engine
+        if st.tokens:st.code=''
+        st.last_seen=0
+        peerfile=b.STATE/'peer.txt'
+        peer=peerfile.read_text().strip() if peerfile.exists() and st.tokens else ''
+        try:
+            if peer and not ipaddress.IPv4Address(peer).is_private:peer=''
+        except ValueError:peer=''
+        try:
+            tcp=b.Server((host,b.PORT),st)
+            threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
+            self.servers.append(tcp)
+            self.servers.append(b.Roaming(st,host,peer))
+            self.state=st;self.host=host
+            (b.STATE/'last-local.txt').write_text(host)
+        except Exception:
+            self.stop()
+            raise ValueError('连接端口不可用，请关闭旧版手机连接窗口后重试')
+    def sync(self):
+        if self.process is not None:return
+        self.progress='正在读取手机相册…';self.result=None
+        proc=subprocess.Popen([sys.executable,'-X','utf8','-u',str(BASE/'一键同步.py')],cwd=BASE,creationflags=windows,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding='utf8',errors='replace')
+        self.process=proc
+        def read():
+            lines=[]
+            for raw in proc.stdout:
+                line=raw.strip()
+                if line.startswith(('手机相册中','电脑新增','电脑相册共','手机已确认','指定 U 盘','U 盘','正在','已更新','同步中断','索引待','离线预览待','备份待')):
+                    self.progress=line;lines.append(line)
+            code=proc.wait()
+            with LOCK:
+                self.result={'ok':code==0,'lines':lines or ['请查看同步记录，确认手机已连接且没有其他导入任务。']}
+                self.process=None
+                self.revision=None
+        threading.Thread(target=read,daemon=True).start()
+    def handle(self,body,version):
+        with LOCK:
+            action=body.get('action','status')
+            if action=='start':self.start(body.get('host',''))
+            elif action=='usb':self.usb()
+            elif action=='stop':self.stop()
+            elif action=='pin':
+                if not self.state or self.usb_port:raise ValueError('请先开启无线连接')
+                self.state.renew()
+            elif action=='forget':
+                if not self.state:raise ValueError('请先开启连接')
+                self.state.forget();self.stop()
+            elif action=='sync':self.sync()
+            elif action!='status':raise ValueError('操作无效')
+            st=self.state
+            if st and self.revision!=version:st.refresh();self.revision=version
+            seconds=max(0,int(st.until-time.time())) if st and st.code and st.tries<8 else 0
+            receipt=BASE/'数据/手机导入/上次同步.txt'
+            pending=BASE/'数据/U盘备份/待备份.json'
+            return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=options(),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
+                        pin=st.code if seconds else '',seconds=seconds,last=st.last if st and st.last_seen else '',
+                        recent=bool(st and time.monotonic()-st.last_seen<65 and st.last_seen),
+                        running=bool(self.process),progress=self.progress,result=self.result,
+                        updated=receipt.read_text('utf8')[:16] if receipt.exists() else '',
+                        pending=len(json.loads(pending.read_text('utf8'))) if pending.exists() else None)
+hub=Hub()

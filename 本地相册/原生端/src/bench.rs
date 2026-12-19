@@ -1,0 +1,453 @@
+use super::*;
+pub struct Run {
+    born: Instant,
+    at: Instant,
+    stage: u32,
+    i: usize,
+    values: Vec<u64>,
+    pool: Vec<usize>,
+    log: Value,
+}
+impl Run {
+    pub fn new() -> Self {
+        Self {
+            born: Instant::now(),
+            at: Instant::now(),
+            stage: 0,
+            i: 0,
+            values: vec![],
+            pool: vec![],
+            log: json!({}),
+        }
+    }
+    fn phase(&mut self, name: &str) {
+        self.values.sort();
+        self.log[name] = json!(self.values);
+        self.values.clear();
+        self.stage += 1;
+        self.i = 0;
+        self.at = Instant::now();
+        let _ = fs::write(base().join("原生端/bench-state.json"), self.log.to_string());
+    }
+    pub fn step(&mut self, a: &mut App, c: &Context) {
+        c.request_repaint();
+        if self.born.elapsed().as_secs() > 80 {
+            self.log["timeout"] = json!(self.stage);
+            self.phase("aborted");
+            c.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if std::env::args().any(|s| s == "--tour-test") {
+            if !a.ready {
+                return;
+            }
+            if self.log.get("end").is_some() {
+                c.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
+            let output = base().join("原生端/tour-test.json");
+            if self.stage == 0 {
+                c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(890., 550.)));
+                a.go(All);
+                a.album = a
+                    .albums
+                    .iter()
+                    .max_by_key(|(_, v)| v.len())
+                    .unwrap()
+                    .0
+                    .clone();
+                a.searching = true;
+                a.search = "照片".into();
+                a.sort = 1;
+                a.rebuild();
+                a.selecting = true;
+                a.selection.insert(a.photos[a.filtered[0]].id.clone());
+                a.layout.jump = Some(530.);
+                self.stage = 1;
+                self.at = Instant::now();
+                return;
+            }
+            if self.at.elapsed().as_millis() < 370 {
+                return;
+            }
+            if self.stage == 1 {
+                self.log["start"] = json!([a.filtered.len(), a.layout.top]);
+                a.begin_guide();
+            } else if a.tour != 0 {
+                let step = a.tour;
+                self.log[step.to_string()] =
+                    json!(a
+                        .focus_rect
+                        .map(|r| [r.left(), r.top(), r.width(), r.height()]));
+                if [3, 5, 10, 11, 14, 17, 21].contains(&step) {
+                    if self.i == 0 {
+                        c.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+                        self.i = 1;
+                        return;
+                    }
+                    if let Some(im) = c.input(|i| {
+                        i.events.iter().find_map(|v| {
+                            if let Event::Screenshot { image, .. } = v {
+                                Some(image.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    }) {
+                        let bytes: Vec<u8> = im.pixels.iter().flat_map(|p| p.to_array()).collect();
+                        let _ = image::save_buffer(
+                            base().join(format!("原生端/test-tour-{step}.png")),
+                            &bytes,
+                            im.width() as u32,
+                            im.height() as u32,
+                            image::ColorType::Rgba8,
+                        );
+                    } else {
+                        return;
+                    }
+                    self.i = 0;
+                }
+                a.visit(step + 1);
+            } else {
+                self.log["end"] = json!([
+                    a.filtered.len(),
+                    a.layout.top,
+                    a.search,
+                    a.searching,
+                    a.selection.len(),
+                    a.selecting,
+                    a.sort,
+                    !a.album.is_empty()
+                ]);
+                for (m, label) in [
+                    (People, "people"),
+                    (Visual, "visual"),
+                    (Trash, "trash"),
+                    (Albums, "albums"),
+                ] {
+                    a.go(m);
+                    if m == People {
+                        a.person = st(&a.groups["groups"][0]["id"]);
+                    }
+                    if m == Visual {
+                        a.visual = "猫".to_owned();
+                        a.rank = Some(vec![a.photos[0].id.clone()]);
+                    }
+                    a.rebuild();
+                    let old = (
+                        a.person.clone(),
+                        a.visual.clone(),
+                        a.rank.clone(),
+                        a.filtered.clone(),
+                    );
+                    a.begin_guide();
+                    a.visit(11);
+                    a.visit(0);
+                    self.log[label] = json!(
+                        a.mode == m
+                            && old
+                                == (
+                                    a.person.clone(),
+                                    a.visual.clone(),
+                                    a.rank.clone(),
+                                    a.filtered.clone()
+                                )
+                            && a.view.is_none()
+                    );
+                }
+                let _ = fs::write(output, self.log.to_string());
+                c.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
+            self.stage += 1;
+            self.at = Instant::now();
+            return;
+        }
+        if std::env::args().any(|s| s == "--smoke") {
+            if self.born.elapsed().as_secs() > 60 {
+                c.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
+            if !a.ready || self.at.elapsed().as_millis() < 450 {
+                return;
+            }
+            let log = base().join("原生端/play-test.log");
+            match self.stage {
+                0 => {
+                    a.go(Albums);
+                    self.log["albums"] = json!(a.albums.len());
+                }
+                1 => a.go(People),
+                2 => {
+                    if a.groups.is_null() {
+                        return;
+                    }
+                    self.log["groups"] = json!(arr(&a.groups["groups"]).len());
+                    a.person = st(&a.groups["groups"][0]["id"]);
+                    a.rebuild()
+                }
+                3 => {
+                    self.log["person_items"] = json!(a.filtered.len());
+                    a.go(Docs);
+                    self.log["docs"] = json!(a.filtered.len())
+                }
+                4 => {
+                    a.go(All);
+                    a.sort = 2;
+                    a.rebuild();
+                }
+                5 => {
+                    self.log["letters"] = json!(a.layout.marks.len());
+                    a.search = "Camera".into();
+                    a.rebuild()
+                }
+                6 => {
+                    self.log["search"] = json!(a.filtered.len());
+                    a.dialog("连接手机");
+                    a.phone_cmd("status")
+                }
+                7 => {
+                    if !a.busy.is_empty() {
+                        return;
+                    }
+                    self.log["phone_status"] = json!(a.phone.is_object());
+                    a.dialog("相册管理");
+                    a.client.get("backup-status")
+                }
+                8 => {
+                    self.log["backup"] = json!(a.backup.is_object());
+                    a.dialog = Default::default();
+                    a.go(Visual);
+                    a.post("visual", json!({"text":"海边"}))
+                }
+                9 => {
+                    if !a.busy.is_empty() {
+                        return;
+                    }
+                    self.log["visual"] = json!(a.rank.as_ref().map(Vec::len));
+                    a.go(Trash)
+                }
+                10 => {
+                    self.log["trash"] = json!(a.trash.is_array());
+                    a.go(All);
+                    a.sort = 0;
+                    a.rebuild();
+                    let j = a
+                        .filtered
+                        .iter()
+                        .position(|&i| {
+                            a.photos[i].size > 1800000 && a.photos[i].name.ends_with(".jpg")
+                        })
+                        .unwrap();
+                    a.open(j, true)
+                }
+                11 => {
+                    if !a.images.loaded() && self.at.elapsed().as_secs() < 6 {
+                        return;
+                    }
+                    self.log["fit"] = json!(a.images.loaded());
+                    a.zoom = 2.;
+                }
+                12 => {
+                    if !a.images.loaded() && self.at.elapsed().as_secs() < 6 {
+                        return;
+                    }
+                    self.log["zoom"] =
+                        json!(a.images.loaded() && a.images.full.starts_with("/media/"));
+                    a.close_view();
+                    a.go(Videos);
+                    self.log["videos"] = json!(a.filtered.len());
+                    let _ = fs::write(&log, "");
+                    a.open(0, true)
+                }
+                13 | 14 => {
+                    if self.at.elapsed().as_secs() < 5 {
+                        return;
+                    }
+                    self.log[if self.stage == 13 { "video" } else { "compat" }] =
+                        json!(fs::read_to_string(&log).unwrap_or_default());
+                    if self.stage == 13 {
+                        a.stop_player();
+                        let _ = fs::write(log, "");
+                        a.play(true)
+                    } else {
+                        a.close_view();
+                        a.go(All);
+                        a.begin_guide()
+                    }
+                }
+                15 => {
+                    if self.at.elapsed().as_secs() < 3 {
+                        return;
+                    }
+                    c.send_viewport_cmd(ViewportCommand::Close);
+                }
+                _ => {}
+            }
+            self.stage += 1;
+            self.at = Instant::now();
+            let _ = fs::write(base().join("原生端/smoke.json"), self.log.to_string());
+            return;
+        }
+        if std::env::args().any(|s| s == "--design") {
+            if self.stage == 0 && a.ready {
+                a.theme = 2;
+                a.appearance(c);
+                self.stage = 1;
+                self.at = Instant::now();
+            }
+            if self.stage > 0 && self.at.elapsed().as_millis() > 700 {
+                c.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+                self.at = Instant::now();
+            }
+            if let Some(im) = c.input(|i| {
+                i.events.iter().find_map(|v| {
+                    if let Event::Screenshot { image, .. } = v {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                })
+            }) {
+                let bytes: Vec<u8> = im.pixels.iter().flat_map(|p| p.to_array()).collect();
+                let _ = image::save_buffer(
+                    base().join(format!("原生端/ui-{}.png", self.stage)),
+                    &bytes,
+                    im.width() as u32,
+                    im.height() as u32,
+                    image::ColorType::Rgba8,
+                );
+                if std::env::args().any(|s| s == "--dialogs") {
+                    self.stage += 1;
+                    a.dialog = Default::default();
+                    a.theme = 1;
+                    a.appearance(c);
+                    if self.stage == 2 {
+                        c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(890., 550.)));
+                    }
+                    match self.stage {
+                        2 => {}
+                        3 => {
+                            a.selection.insert(a.photos[0].id.clone());
+                            a.dialog("移动到相册");
+                        }
+                        4 => a.dialog("相册管理"),
+                        5 => a.dialog("连接手机"),
+                        6 => a.dialog("添加到人物"),
+                        7 => a.dialog("移入回收站"),
+                        8 => {
+                            a.go(All);
+                            if let Some(j) = a.filtered.iter().position(|i| {
+                                !a.photos[*i].video && a.photos[*i].name.starts_with("IMG")
+                            }) {
+                                a.open(j, true);
+                            }
+                        }
+                        9 => {
+                            a.sample = true;
+                        }
+                        _ => c.send_viewport_cmd(ViewportCommand::Close),
+                    }
+                } else if self.stage == 1 {
+                    a.theme = 1;
+                    a.appearance(c);
+                    c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(930., 620.)));
+                    self.stage = 2
+                } else {
+                    c.send_viewport_cmd(ViewportCommand::Close)
+                }
+            }
+            if self.born.elapsed().as_secs() > 30 {
+                c.send_viewport_cmd(ViewportCommand::Close)
+            }
+            return;
+        }
+        let elapsed = self.at.elapsed().as_millis() as u64;
+        match self.stage {
+            0 => {
+                if a.ready && a.images.count() > 0 {
+                    self.log["items"] = json!(a.photos.len());
+                    self.log["size"] = json!([c.screen_rect().width(), c.screen_rect().height()]);
+                    self.log["first"] = json!(elapsed);
+                    self.pool = a
+                        .filtered
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, &i)| {
+                            let p = &a.photos[i];
+                            (!p.video
+                                && p.size > 1800000
+                                && p.name.to_lowercase().ends_with(".jpg"))
+                            .then_some(j)
+                        })
+                        .take(12)
+                        .collect();
+                    if self.pool.is_empty() {
+                        c.send_viewport_cmd(ViewportCommand::Close);
+                        return;
+                    }
+                    self.phase("ready");
+                }
+            }
+            1 => {
+                if elapsed > 2200 {
+                    self.log["textures"] = json!(a.images.count());
+                    self.phase("grid")
+                }
+            }
+            2 => {
+                if self.i > 0 {
+                    self.values.push(elapsed)
+                }
+                self.i += 1;
+                a.layout.jump = Some(self.i as f32 * 38.);
+                self.at = Instant::now();
+                if self.i > 90 {
+                    self.phase("scroll")
+                }
+            }
+            3 => {
+                if elapsed >= 130 {
+                    let t = Instant::now();
+                    a.go(if self.i.is_multiple_of(2) {
+                        Videos
+                    } else {
+                        All
+                    });
+                    a.arrange(a.layout.width.max(c.screen_rect().width() - 319.));
+                    self.values.push(t.elapsed().as_micros() as u64);
+                    self.at = Instant::now();
+                    self.i += 1;
+                    if self.i >= 12 {
+                        self.phase("switch_us")
+                    }
+                }
+            }
+            4 => {
+                if elapsed >= 550 {
+                    a.open(self.pool[0], true);
+                    self.phase("before_open")
+                }
+            }
+            5 => {
+                if a.images.loaded() || elapsed > 4000 {
+                    self.values.push(elapsed);
+                    self.i += 1;
+                    if self.i == self.pool.len() {
+                        a.close_view();
+                        self.phase("photos")
+                    } else {
+                        a.open(self.pool[self.i], true);
+                        self.at = Instant::now()
+                    }
+                }
+            }
+            6 if elapsed >= 2400 => {
+                self.log["cached"] = json!(a.images.count());
+                self.phase("idle");
+                c.send_viewport_cmd(ViewportCommand::Close);
+            }
+            _ => {}
+        }
+    }
+}

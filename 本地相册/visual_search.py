@@ -1,0 +1,127 @@
+import io, os, sys, sqlite3, threading, traceback, time
+from pathlib import Path
+from contextlib import closing
+
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE/'数据'/'搜索依赖'))
+if os.name=='nt':
+    import ctypes
+    dlls=[ctypes.WinDLL(str(Path(os.environ['SystemRoot'])/'System32'/f)) for f in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')]
+from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
+register_heif_opener()
+DIR=HERE/'数据'/'画面搜索'
+DB=DIR/'clip-v1.sqlite'
+def preview(p):
+    import rawpy
+    with rawpy.imread(str(p)) as raw:
+        return raw.extract_thumb().data
+
+def pixels(p):
+    import numpy as np
+    with Image.open(io.BytesIO(preview(p)) if p.suffix.lower()=='.nef' else p) as im:
+        im.draft('RGB',(300,300))
+        im=ImageOps.exif_transpose(im).convert('RGB').resize((224,224),Image.Resampling.BICUBIC)
+        a=np.asarray(im,dtype='f')/255
+        return ((a-[.48145466,.4578275,.40821073])/[.26862954,.26130258,.27577711]).transpose(2,0,1).astype('f')
+
+class Search:
+    def __init__(self):
+        self.status={'done':0,'total':0,'failed':0}
+        self.lock=threading.Lock()
+        self.session=None
+        self._tokenizer=None
+        self.last_use=0.0
+        self.idle_seconds=60
+        self.keys={}
+        self.wake=threading.Event()
+        threading.Thread(target=self.worker,daemon=True).start()
+
+    def update(self,root,items):
+        self.root=root
+        current={x['path']:(x['id'],x['size'],x['mtime']) for x in items if not x['video']}
+        if current!=self.keys or (self.status.get('failed') and self.status['done']+self.status['failed']==len(current)):
+            self.keys=current
+            self.wake.set()
+
+    # Cache lookups and idle browsing must not instantiate the inference runtime.
+    @property
+    def tokenizer(self):
+        if self._tokenizer is None:
+            from tokenizers import Tokenizer
+            tok=Tokenizer.from_file(str(DIR/'tokenizer.json'))
+            tok.enable_truncation(max_length=52)
+            self._tokenizer=tok
+        return self._tokenizer
+
+    def model(self):
+        if self.session is None:
+            import onnxruntime as ort
+            opts=ort.SessionOptions()
+            opts.intra_op_num_threads=4
+            opts.inter_op_num_threads=1
+            opts.enable_cpu_mem_arena=False
+            opts.enable_mem_pattern=False
+            opts.add_session_config_entry('session.intra_op.allow_spinning','0')
+            self.session=ort.InferenceSession(str(DIR/'model.onnx'),opts,providers=['CPUExecutionProvider'])
+        return self.session
+
+    def worker(self):
+        try:
+            while True:
+                if not self.wake.wait(10):
+                    with self.lock:
+                        if time.monotonic()-self.last_use>=self.idle_seconds:
+                            self.session=None
+                            self._tokenizer=None
+                    continue
+                self.wake.clear()
+                with closing(sqlite3.connect(DB,timeout=20)) as db:
+                    self.index_batch(db)
+        except Exception:
+            self.status['error']='画面索引出错，请检查本地搜索组件'
+            (DIR/'错误.log').write_text(traceback.format_exc(),encoding='utf8')
+
+    def index_batch(self,db):
+        db.execute('create table if not exists photos(path text primary key,size integer,mtime real,vec blob)')
+        keys=self.keys
+        cached={p:(s,t) for p,s,t in db.execute('select path,size,mtime from photos')}
+        with db:
+            db.executemany('delete from photos where path=?',[(p,) for p in cached if p not in keys])
+        todo=[p for p,k in keys.items() if cached.get(p)!=k[1:]]
+        done=len(keys)-len(todo)
+        failed=0
+        self.status=dict(done=done,total=len(keys),failed=0)
+        for start in range(0,len(todo),4):
+            if self.wake.is_set(): break
+            names=[]; batch=[]
+            for path in todo[start:start+4]:
+                try:
+                    batch.append(pixels(self.root/path))
+                    names.append(path)
+                except Exception:
+                    failed+=1
+            if names:
+                import numpy as np
+                vec=self.infer(np.stack(batch),[101,102],'image_embeds')
+                with db:
+                    db.executemany('insert or replace into photos values(?,?,?,?)',[(p,*keys[p][1:],v.tobytes()) for p,v in zip(names,vec)])
+                done+=len(names)
+            self.status=dict(done=done,total=len(keys),failed=failed)
+
+    def infer(self,images,ids,output):
+        import numpy as np
+        with self.lock:
+            try:return self.model().run([output],dict(input_ids=np.array([ids],dtype=np.int64),attention_mask=np.ones((1,len(ids)),dtype=np.int64),pixel_values=images))[0]
+            finally:self.last_use=time.monotonic()
+
+    def query(self,text):
+        import numpy as np
+        if not self.status['done']: raise ValueError(self.status.get('error','正在准备画面索引，请稍后再搜'))
+        ids=self.tokenizer.encode(text[:150]).ids
+        q=self.infer(np.zeros((1,3,224,224),dtype='f'),ids,'text_embeds')[0]
+        keys=self.keys
+        with closing(sqlite3.connect(DB)) as db:
+            scores=[(float(np.frombuffer(v,dtype='f')@q),keys[p][0]) for p,s,t,v in db.execute('select * from photos') if p in keys and keys[p][1:]==(s,t)]
+        return [k for score,k in sorted(scores,reverse=True)]
+

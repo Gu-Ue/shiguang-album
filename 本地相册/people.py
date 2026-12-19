@@ -1,0 +1,283 @@
+"""Local face grouping. Only photo ids, crop boxes and user labels leave the server."""
+from contextlib import closing
+import json, sqlite3, threading, subprocess, sys, hashlib, os
+from pathlib import Path
+BASE=Path(__file__).resolve().parent
+D=BASE/'数据'/'人物'
+DB=D/'faces.sqlite'
+LABELS=D/'名字.json'
+lock=threading.RLock()
+proc=None
+cache=None
+version=None
+pending=None
+
+def refresh(items):
+    global proc,pending
+    photos={k:(x['size'],x['mtime']) for k,x in items.items() if not x['video']}
+    with lock:
+        if proc and proc.poll() is None:return
+        if photos==pending:return
+        if DB.exists():
+            with closing(sqlite3.connect(DB)) as db:
+                known={k:(s,t) for k,s,t in db.execute('select id,size,t from files where faces is not null')}
+            if known==photos:
+                pending=photos
+                return
+        proc=subprocess.Popen([sys.executable,str(BASE/'face_worker.py')],creationflags=0x08000000)
+        pending=photos
+
+def labels():
+    return json.loads(LABELS.read_text(encoding='utf8')) if LABELS.exists() else {}
+
+def rename(group,name):
+    global version
+    with lock:
+        g=next((g for g in (cache or {}).get('groups',[]) if g['id']==group),None)
+        if not g:raise ValueError('人物分组已更新，请重新打开人物相册')
+        names=labels()
+        samples={e['action'] for e in history() if 'sample' in e}
+        for key in g['anchors']:
+            if name or key in samples:names[key]=name
+            else:names.pop(key,None)
+        tmp=LABELS.with_suffix('.tmp')
+        tmp.write_text(json.dumps(names,ensure_ascii=False),encoding='utf8')
+        os.replace(tmp,LABELS)
+        version=None
+
+EDITS=D/'人物修正.json'
+
+def history():
+    return json.loads(EDITS.read_text(encoding='utf8')) if EDITS.exists() else []
+
+def add_sample(items,body,p):
+    import secrets,math
+    k=body['id']
+    it=items[k]
+    name=body.get('name','').strip()
+    if not name or len(name)>40:raise ValueError('请填写 1 至 40 个字符的人物名字')
+    box=[float(n) for n in body['box']]
+    x,y,w,h=box
+    if it['video'] or not all(math.isfinite(n) for n in box) or min(x,y)<0 or min(w,h)<=0 or x+w>1.00001 or y+h>1.00001:
+        raise ValueError('请在照片内框选一张脸')
+    payload=json.dumps(dict(path=str(p),box=box)).encode()
+    cmd=[sys.executable,str(BASE/'face_worker.py'),'--sample']
+    run=subprocess.run(cmd,input=payload,capture_output=True,timeout=40,creationflags=0x08000000)
+    if run.returncode:raise ValueError('无法运行本机人脸识别组件')
+    result=json.loads(run.stdout)
+    if 'error' in result:raise ValueError(result['error'])
+    with lock:
+        current=list_groups(items)
+        if not body.get('join') and any(g['name']==name for g in current['groups']):
+            return dict(confirm=True)
+        stat=p.stat()
+        if (stat.st_size,stat.st_mtime)!=(it['size'],it['mtime']):raise ValueError('照片已变化，请刷新后重试')
+        edits=history()
+        anchor=secrets.token_hex(12)
+        edits.append(dict(action=anchor,sample=dict(id=k,name=name,box=box,size=it['size'],mtime=it['mtime'],**result)))
+        save_edits(edits)
+        data=list_groups(items)
+        g=next(g for g in data['groups'] if g['name']==name)
+        return dict(group=g['id'],count=len(g['ids']),aligned=result['aligned'],people=data)
+
+def save_edits(edits):
+    global version
+    tmp=EDITS.with_suffix('.tmp')
+    tmp.write_text(json.dumps(edits),encoding='utf8')
+    os.replace(tmp,EDITS)
+    version=None
+
+def add_templates(groups,edits,photos,names,faces):
+    import numpy as np
+    templates=[]
+    for e in edits:
+        if 'sample' not in e:continue
+        a=e['action']
+        sample=e['sample']
+        k=sample['id']
+        g=dict(id=a,name=names.get(a,sample['name']),anchors=[a],members=[],ids=[],quality=-1)
+        if photos.get(k)==(sample['size'],sample['mtime']):
+            g['members'].append((k,'sample:'+a,sample['box'],2.0))
+            g.update(ids=[k],cover=k,box=sample['box'],quality=2.0)
+        templates.append((g,sample,np.asarray(sample['vec'],dtype='f')))
+    if not templates:return
+    # Match individual detections, not entire automatic clusters. Manual edits run last.
+    vectors={key:vec for _,_,key,vec in faces}
+    for src in groups:
+        kept=[]
+        for member in src['members']:
+            k,ref,box,score=member
+            vec=vectors[ref.split(':')[1]]
+            options=[]
+            for dst,sample,v in templates:
+                if src['name'] and src['name']!=dst['name']:continue
+                if k==sample['id']:
+                    # A selected face may already have a detection in an unnamed group.
+                    x,y,w,h=sample['box']
+                    a,b,c,d=box
+                    if x<a+c/2<x+w and y<b+d/2<y+h and min(w/c,h/d)<2.2:
+                        options.append((2.,dst))
+                    continue
+                similarity=float(v@vec)
+                if similarity>=(.48 if sample['aligned'] else .56):options.append((similarity,dst))
+            if not options:
+                kept.append(member)
+                continue
+            options.sort(key=lambda t:-t[0])
+            if len(options)>1 and options[0][1]['name']!=options[1][1]['name'] and options[0][0]-options[1][0]<.04:
+                kept.append(member)
+                continue
+            dst=options[0][1]
+            dst['members'].append(member)
+            if k not in dst['ids']:dst['ids'].append(k)
+            if score>dst['quality']:dst.update(quality=score,cover=k,box=box)
+        src['members']=kept
+        src['ids']=[m[0] for m in kept]
+    groups.extend(g for g,_,_ in templates)
+
+
+
+def apply_edits(groups,edits,photos):
+    # Group IDs can change after a rescan. Resolve targets by their original face anchors.
+    destinations={a:g for g in groups for a in g['anchors']}
+    overrides={}
+    for edit in edits:
+        if 'sample' in edit:continue
+        if 'add' in edit:
+            for n,assignment in enumerate(edit['add']):
+                dst=next((destinations[a] for a in assignment['anchors'] if a in destinations),None)
+                if dst is None:continue
+                for k in assignment['ids']:
+                    if photos.get(k)!=tuple(edit['photos'][k]):continue
+                    # Each manually assigned person gets a distinct membership, even without a detected face.
+                    ref=f"manual:{edit['action']}:{n}:{k}"
+                    dst['members'].append((k,ref,[.25,.25,.5,.5],-.5))
+            continue
+        dest=next((destinations[a] for a in edit['to'] if a in destinations),None)
+        for key in edit['faces']:
+            if dest is None and edit['to']: overrides.pop(key,None)
+            else: overrides[key]=dest
+    original=[(g,g.pop('members')) for g in groups]
+    for g,_ in original:
+        g.update(ids=[],members=[],quality=-1,edited=False)
+    for source,members in original:
+        for member in members:
+            k,face,box,quality=member
+            g=overrides.get(face,source)
+            if g is None:continue
+            if g is not source or face.startswith(('manual:','sample:')): g['edited']=True
+            g['members'].append(member)
+            if k not in g['ids']:g['ids'].append(k)
+            if quality>g['quality']:
+                g.update(cover=k,box=box,quality=quality)
+    return [g for g in groups if g['ids']]
+
+def correct(items,body):
+    global version
+    import secrets
+    with lock:
+        current=list_groups(items)
+        if body.get('revision')!=current['revision']:
+            raise ValueError('人物分组已更新，请重新打开人物相册再试')
+        edits=history()
+        groups={g['id']:g for g in cache['groups']}
+        if body.get('undo'):
+            if not edits:raise ValueError('没有可以撤销的修正')
+            edits.pop()
+        elif 'addTo' in body:
+            ids=list(dict.fromkeys(body.get('ids',[])))
+            targets=list(dict.fromkeys(body['addTo']))
+            if not ids or any(k not in items or items[k]['video'] for k in ids):
+                raise ValueError('请选择相册中现有的照片')
+            if not targets or any(t not in groups for t in targets):
+                raise ValueError('请重新选择人物')
+            additions=[]
+            for target in targets:
+                g=groups[target]
+                existing=set(g['ids'])
+                missing=[k for k in ids if k not in existing]
+                if missing:additions.append(dict(anchors=g['anchors'],ids=missing))
+            if not additions:return current
+            edits.append(dict(action=secrets.token_hex(12),add=additions,
+                              photos={k:[items[k]['size'],items[k]['mtime']] for k in ids}))
+        else:
+            src=groups.get(body.get('source'))
+            target=body['target']
+            dst=groups.get(target)
+            ids=set(body.get('ids',[]))
+            if not src or not ids or not ids.issubset(src['ids']):
+                raise ValueError('所选照片不属于当前人物')
+            if target is not None and (not dst or dst is src):
+                raise ValueError('请选择其他人物')
+            edits.append(dict(action=secrets.token_hex(12),to=dst['anchors'] if dst else [],
+                              faces=[face for k,face,_,_ in src['members'] if k in ids]))
+        save_edits(edits)
+        return list_groups(items)
+
+
+def list_groups(items):
+    global cache,version
+    import numpy as np
+    photos={k:(x['size'],x['mtime']) for k,x in items.items() if not x['video']}
+    with lock:
+        if not DB.exists():return dict(groups=[],total=len(photos),done=0)
+        stamp=(DB.stat().st_mtime_ns,photos,EDITS.stat().st_mtime_ns if EDITS.exists() else 0)
+        if stamp!=version:
+            names=labels()
+            faces=[]
+            done=failed=0
+            with closing(sqlite3.connect(DB,timeout=10)) as db:
+                for k,s,t,data in db.execute('select id,size,t,faces from files order by rowid'):
+                    if photos.get(k)!=(s,t):continue
+                    if data is None:
+                        failed+=1
+                        continue
+                    done+=1
+                    for f in json.loads(data):
+                        vec=np.array(f['vec'],dtype='f')
+                        key=hashlib.sha256(vec.tobytes()).hexdigest()[:24]
+                        faces.append((k,f,key,vec))
+            groups=[]
+            centers=np.zeros((len(faces),128),dtype='f')
+            for k,f,key,v in faces:
+                name=names.get(key,'')
+                best=-1
+                if groups:
+                    sim=np.einsum('ij,j->i',centers[:len(groups)],v)
+                    for i in np.argsort(-sim):
+                        if sim[i]<.46:break
+                        g=groups[i]
+                        if k in g['ids'] or (name and g['name'] and name!=g['name']):continue
+                        best=i
+                        break
+                if best<0:
+                    best=len(groups)
+                    groups.append(dict(id=key,ids=[],name=name,anchors=[],members=[],quality=-1,total=np.zeros(128,dtype='f')))
+                g=groups[best]
+                g['ids'].append(k)
+                g['anchors'].append(key)
+                g['members'].append((k,k+':'+key,f['box'],f['score']))
+                if name:g['name']=name
+                g['total']+=v
+                centers[best]=g['total']/np.linalg.norm(g['total'])
+                if f['score']>g['quality']:
+                    g.update(cover=k,box=f['box'],quality=f['score'])
+            edits=history()
+            add_templates(groups,edits,photos,names,faces)
+            merged={}
+            for g in groups:
+                key=('name',g['name']) if g['name'] else ('id',g['id'])
+                if key not in merged:merged[key]=g
+                else:
+                    other=merged[key]
+                    other['ids']=list(dict.fromkeys(other['ids']+g['ids']))
+                    other['anchors']+=g['anchors']
+                    other['members']+=g['members']
+                    if g['quality']>other['quality']:
+                        for prop in ('cover','box','quality'): other[prop]=g[prop]
+            groups=sorted(apply_edits(list(merged.values()),edits,photos),key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
+            signature=[(g['id'],g['name'],g['ids']) for g in groups]
+            revision=hashlib.sha256(json.dumps([signature,edits[-1]['action'] if edits else None]).encode()).hexdigest()
+            cache=dict(groups=groups,revision=revision,canUndo=bool(edits),total=len(photos),done=done,failed=failed)
+            version=stamp
+        return dict(cache,groups=[{k:g[k] for k in ('id','ids','name','cover','box','edited')} for g in cache['groups']])

@@ -1,0 +1,1729 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>时光相册 · 本地照片与视频</title>
+<meta name="color-scheme" content="light dark">
+<script>
+const osScheme=matchMedia('(prefers-color-scheme: dark)')
+let themeChoice='system'
+try{
+ const saved=localStorage.getItem('album-appearance')
+ if(['dark','light'].includes(saved))themeChoice=saved
+}catch{}
+function systemAppearance(){
+ const resolved=themeChoice==='system'?(window.albumSystemTheme||(osScheme.matches?'dark':'light')):themeChoice
+ document.documentElement.dataset.theme=resolved
+ document.documentElement.style.colorScheme=resolved
+ if(window.albumSystemTheme)console.info('album-appearance:'+themeChoice)
+}
+osScheme.addEventListener('change',systemAppearance)
+systemAppearance()
+</script>
+<style>
+:root{--bg:#f6f5f1;--ink:#292d29;--muted:#838780;--line:#e4e5dd;--green:#41674d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px 'Segoe UI','Microsoft YaHei',sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;color:inherit;padding:9px 14px;border-radius:9px}button:hover{background:#e9eee7}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #90b798;outline-offset:2px}aside{position:fixed;inset:0 auto 0 0;width:238px;padding:33px 19px;background:#eeefe8;border-right:1px solid var(--line);overflow:auto}.brand{font:600 25px Georgia,'Microsoft YaHei',serif;padding:0 12px 8px}.brand span{color:var(--green);margin-right:9px}.tag{color:var(--muted);font-size:11px;letter-spacing:2px;margin:0 12px 34px}.nav{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;text-align:left;margin:4px 0;padding:12px}.nav.active{background:#dde6da;color:#284c34;font-weight:600}.nav i{font-style:normal;width:22px;font-size:18px}.nav small{margin-left:auto;color:var(--muted)}.label{font-size:11px;letter-spacing:2px;color:var(--muted);margin:26px 13px 12px}.local{padding:16px 12px;color:var(--muted);font-size:12px;line-height:1.9;border-top:1px solid var(--line);margin-top:30px}main{margin-left:238px;padding:36px 42px 100px;max-width:2100px}.top{display:flex;align-items:center;justify-content:space-between;gap:20px}.eyebrow{color:var(--green);font-size:11px;letter-spacing:2px}.top h1{font-size:32px;font-weight:500;margin:9px 0}.desc{color:var(--muted);line-height:1.7}.search{position:relative;display:flex;gap:8px;align-items:center}.search input{border:1px solid var(--line);border-radius:10px;padding:12px 16px;width:260px;background:#fff}.toolbar{display:flex;gap:9px;align-items:center;margin:28px 0 20px;flex-wrap:wrap}.toolbar .spacer{flex:1}.pill{color:var(--muted);font-size:12px}.primary{background:var(--green);color:#fff;border-color:var(--green)}.primary:hover{background:#34533e}.danger{color:#a34b40}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}.tile{position:relative;aspect-ratio:1;overflow:hidden;border-radius:10px;background:#e8e7e1;cursor:pointer;border:0;padding:0}.tile img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .25s}.tile:hover img{transform:scale(1.045)}.tile.selected{outline:4px solid var(--green);outline-offset:-4px}.tile .check{position:absolute;top:9px;left:9px;background:#fffC;border:1px solid #fff8;border-radius:50%;width:24px;height:24px;display:none;align-items:center;justify-content:center;color:#fff}body.selecting .tile .check{display:flex}.tile.selected .check{background:var(--green)}.badge{position:absolute;bottom:9px;right:9px;background:#181c18a8;color:white;border-radius:5px;padding:4px 7px;font-size:11px}.fallback{display:flex;height:100%;align-items:center;justify-content:center;flex-direction:column;gap:9px;color:#7f877d;font-size:12px;padding:14px}.fallback b{font-size:32px}.datehead{display:flex;align-items:baseline;gap:14px;margin:29px 0 13px}.datehead h2{font-size:19px;font-weight:500;margin:0}.datehead span{color:var(--muted);font-size:12px}.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:24px}.album{padding:0;background:transparent;border:0;text-align:left;border-radius:13px}.album:hover{background:transparent}.cover{aspect-ratio:1.22;border-radius:13px;overflow:hidden;background:#e3e5dc;position:relative}.cover img{width:100%;height:100%;object-fit:cover}.album h3{font-size:15px;font-weight:600;margin:11px 0 5px}.album p{font-size:12px;color:var(--muted);margin:4px 0;overflow-wrap:anywhere}.empty{padding:90px 20px;text-align:center;color:var(--muted);line-height:2}.loadmore{display:block;margin:30px auto}.selectionbar{position:fixed;bottom:24px;left:calc(50% + 119px);transform:translateX(-50%);background:#fff;box-shadow:0 8px 40px #27332326;border:1px solid var(--line);border-radius:14px;padding:12px 18px;display:flex;align-items:center;gap:12px;z-index:5;white-space:nowrap}.selectionbar[hidden]{display:none}.toast{position:fixed;bottom:25px;right:30px;background:#283e2d;color:#fff;padding:14px 21px;border-radius:10px;z-index:30;max-width:450px}.toast:empty{display:none}dialog{border:0;border-radius:16px;padding:28px;color:var(--ink);max-width:min(520px,95vw);box-shadow:0 20px 80px #0003}dialog::backdrop{background:#10181080}dialog h2{margin:0 0 16px;font-size:21px}dialog p{line-height:1.8;color:#747b72}dialog input,dialog select{width:100%;padding:12px;margin:8px 0;border:1px solid var(--line);border-radius:8px}dialog footer{display:flex;gap:10px;justify-content:flex-end;margin-top:22px}.viewer{max-width:none;width:100vw;height:100vh;max-height:none;border-radius:0;padding:0;background:#151815;color:white}.viewer::backdrop{background:#151815}.viewerbar{height:65px;display:flex;align-items:center;padding:10px 24px;gap:12px;background:#202520}.viewerbar .filename{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.viewer button{background:#303830;border-color:#485048;color:white}.stage{height:calc(100vh - 160px);display:flex;justify-content:center;align-items:center;position:relative}.stage img,.stage video{max-width:calc(100% - 130px);max-height:100%;object-fit:contain}.arrow{position:absolute;top:48%;font-size:25px;padding:12px 16px}.prev{left:20px}.next{right:20px}.details{text-align:center;color:#adb5aa;font-size:12px;padding:17px;line-height:1.8}.trashrow{display:flex;gap:15px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}.trashrow div{flex:1;overflow-wrap:anywhere}.trashrow small{color:var(--muted);line-height:2}.busy{pointer-events:none;opacity:.6}@media(max-width:850px){aside{width:180px;padding:25px 10px}.brand{font-size:21px}main{margin-left:180px;padding:25px 20px 100px}.top{align-items:flex-start;flex-direction:column}.search input{width:230px}.grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}.selectionbar{left:calc(50% + 90px)}.albums{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}}
+
+#sources span{overflow-wrap:anywhere}#visualForm{background:#e7ede3;border:1px solid #d9e2d4;margin-top:24px;padding:20px;border-radius:14px}
+#visualForm div{display:flex;flex-wrap:wrap;gap:8px}#visualQuery{flex:1;min-width:160px;border:1px solid #d5dfd1;border-radius:9px;padding:12px 15px}
+#visualStatus{display:block;margin-top:12px;color:#526b53;font-size:12px}
+#sort{border:1px solid var(--line);padding:9px;border-radius:9px;background:white}
+.top h1{overflow-wrap:anywhere}.top>div:first-child{min-width:0}
+
+.faces{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:18px}
+.face{border:0;background:transparent;min-width:0;overflow-wrap:anywhere}
+.face span{display:block;color:var(--muted);margin:6px}
+.portrait{position:relative;border-radius:50%;aspect-ratio:1;overflow:hidden;background:#e3e5dc;margin-bottom:14px}
+.portrait img{position:absolute;visibility:hidden}
+.details{overflow-wrap:anywhere;user-select:text}
+.viewerbar{flex-wrap:wrap}.viewerbar button{padding:8px 10px}
+@media(max-width:900px){.viewerbar{height:auto}.stage{height:calc(100vh - 220px)}}
+
+#guide{color:#35563d;font-weight:600;margin:0 0 14px;background:#e1e9dd}
+.guiding,.guiding aside{overflow:hidden}
+#tutorial{position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;background:transparent;border:0;margin:0;padding:0;box-shadow:none;border-radius:0;overflow:hidden}
+#tutorial::backdrop{background:transparent}
+#spotlight{position:absolute;border-radius:13px;box-shadow:0 0 0 3px #cfe9b6,0 0 0 300vmax #0e201ad4;pointer-events:none}
+#guideCard{position:absolute;width:min(360px,calc(100vw - 20px));max-height:calc(100vh - 24px);overflow:auto;background:#fffef9;border-radius:18px;box-shadow:0 12px 55px #0003;padding:22px 24px;color:#25392c}
+#guideCard header{display:flex;justify-content:space-between;align-items:center;color:#47684e;font-size:13px;font-weight:600}
+#guideSkip{background:none;border:0;padding:4px;color:#627568}
+#guideCard h2{margin:18px 0 6px;font-weight:600}
+#guideCard p{color:#526059;margin:0;font-size:14px;line-height:1.8}
+#guideCard footer{justify-content:space-between}
+#guideTrack{height:4px;border-radius:2px;background:#e6ede2;margin-top:11px}
+#guideProgress{height:100%;border-radius:2px;background:#52835a;transition:width .15s}
+#correction{width:min(640px,94vw);max-height:92vh;overflow:auto}
+#targetFaces:not([hidden]){display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px;max-height:42vh;overflow:auto;padding:4px}
+#targetFaces .face{padding:8px}
+#targetFaces [aria-pressed=true]{outline:3px solid var(--green);background:#e3eedd}
+#correctionError{color:#9b3b32}
+#selectionbar{max-width:95vw;flex-wrap:wrap}
+#stage{overflow:hidden}
+.quickPreview{position:absolute;width:calc(100% - 130px);height:100%;object-fit:contain;pointer-events:none}
+.photoStatus{position:absolute;top:14px;color:white;font-size:14px;border:0;border-radius:18px;background:#14231fcd;padding:7px 14px}
+.photoStatus:disabled{animation:showLoad .1s .24s both;pointer-events:none}
+@keyframes showLoad{from{opacity:0}to{opacity:1}}
+#stage img{user-select:none;touch-action:none;-webkit-user-drag:none}
+#stage .arrow{z-index:2}
+#zoom:not([hidden]){position:absolute;display:flex;gap:5px;left:50%;transform:translateX(-50%);bottom:8px;background:#101710c9;border-radius:12px;padding:5px;z-index:3}
+#zoom button{font-size:17px;padding:5px 12px}
+#zoomReset{min-width:80px}
+#viewer[open]{display:flex;flex-direction:column}
+#viewer .viewerbar{height:auto;min-height:65px;flex-shrink:0}
+#viewer .stage{flex:1;min-height:0;height:auto}
+#viewer .details{flex-shrink:0;max-height:18vh;overflow:auto}
+#targetFaces .face{position:relative}
+#targetFaces [aria-pressed=true]::after{content:'✓';position:absolute;right:6px;top:6px;border-radius:50%;color:white;background:var(--green);width:24px;line-height:24px}
+#viewer .viewerbar{gap:7px}
+#viewer .filename{min-width:80px}
+#selectionbar{width:max-content;max-width:calc(100vw - 240px)}
+
+#boxLayer{position:absolute;inset:0;z-index:6;cursor:crosshair;touch-action:none;overflow:hidden;user-select:none}
+#faceBox{display:none;position:absolute;border:2px solid #d3ff9c;box-shadow:0 0 0 200vmax #0008;pointer-events:none}
+.sampling .viewerbar button:not(#closeViewer),.sampling #zoom,.sampling .arrow,.sampling .details{display:none!important}
+#sampleTools:not([hidden]){display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;background:#202920;padding:12px}
+#sampleNote{width:100%;text-align:center;color:#dbe9d9;line-height:1.6}
+#sampleName{width:min(280px,44vw);margin:0;padding:9px 12px;background:#fff;color:#203123}
+#viewer #saveSample,#viewer #newFace,#viewer #sampleResult{background:#426448;color:white}
+#viewer .viewerbar{flex-wrap:wrap}
+#viewer .viewerbar button{font-size:13px}
+
+:root{--muted:#667267;--green:#216250;--bg:#fafaf7}
+.tag,.eyebrow{display:none}.brand{margin-bottom:16px}.local{margin:14px 0 0;padding:14px 10px;font-size:14px}
+aside{padding:26px 16px;background:#f0f3ed}.label{margin:21px 12px 8px;font-size:13px;letter-spacing:1px}
+.nav{font-size:15px;padding:10px 12px}.nav.active{color:#155540;background:#dceadf}.nav small{font-size:13px}
+.top h1{font-weight:650;font-size:29px;margin:0}.top .desc:empty{display:none}.toolbar{margin:20px 0;gap:10px}.pill{font-size:14px}
+#calendarRail{position:fixed;z-index:6;right:8px;top:14vh;bottom:12vh;width:72px;border-radius:18px;touch-action:none;user-select:none;cursor:ns-resize;color:#576659;outline-offset:1px}
+#calendarRail:focus-visible{outline:2px solid var(--green)}
+#calendarRail:before{content:"";position:absolute;right:12px;top:0;bottom:0;width:3px;background:#d5dfd6;border-radius:6px}
+#marks span{position:absolute;right:26px;transform:translateY(-50%);font-size:13px;font-variant-numeric:tabular-nums}
+#marks span:after{content:"";position:absolute;top:50%;left:calc(100% + 7px);width:10px;border-top:1px solid #7a9182}
+#pin{position:absolute;right:5px;width:17px;height:32px;background:#246653;border:2px solid white;border-radius:12px;transform:translateY(-50%);box-shadow:0 2px 6px #1b412735}
+#monthBubble{position:absolute;right:75px;transform:translateY(-50%);white-space:nowrap;background:#133f34;color:white;padding:12px 19px;border-radius:14px;font-weight:600;font-size:18px;box-shadow:0 5px 25px #0002;display:none}
+#calendarRail:is(:hover,:focus-visible,.drag) #monthBubble{display:block}
+body.dated #content{padding-right:60px}.tile{scroll-margin-top:15px}.grid{gap:8px}.datehead{margin-top:20px}
+#viewer .viewerbar button{font-size:14px;padding:8px 12px}
+#viewer #fileMenu{position:absolute;right:18px;top:58px;z-index:50;background:#20302c;padding:9px;box-shadow:0 6px 24px #0004;border-radius:14px}
+#fileMenu:not([hidden]){display:grid;gap:5px}
+@media(max-width:820px){#calendarRail{width:34px;right:2px}#marks span{font-size:0}#monthBubble{right:36px}body.dated #content{padding-right:28px}}
+/* Library shell */
+:root{--bg:#fcfcf9;--line:#dfe6e0;--ink:#15362e;--muted:#5a6e65;--green:#165e4d;--edge:222px;--thumb:185px}
+body{font-size:16px}.badge{font-size:14px}.album p:empty{display:none}#viewer #fileMenu button:hover{background:#365044}
+aside{width:var(--edge);display:flex;flex-direction:column;overflow:hidden;background:#eef3ee;border:none;padding:28px 14px 15px}
+.brand{display:flex;align-items:center;gap:12px;padding:0 10px;margin:0 0 28px;font-size:22px;white-space:nowrap}
+.navScroll{overflow:auto;scrollbar-width:thin;flex:1;min-height:0}
+.nav,#guide,#folders summary{display:flex;align-items:center;gap:15px;font-weight:500;min-height:48px;padding:10px 15px;font-size:16px;color:#324b41;background:none;margin:3px 0;border-radius:13px}
+#folders summary{cursor:pointer;list-style:none}
+#folders summary span{margin-left:auto}#folders[open] summary span{transform:rotate(180deg)}
+.nav:hover,#guide:hover,#folders summary:hover{background:#e1ebe2}
+.nav.active{color:#114e40;background:#d5e6d9;font-weight:650}
+i[data-symbol]{display:inline-grid;place-items:center;flex:none;width:21px;height:21px}
+.navBreak,.navFoot{border-top:1px solid #d7e1da}
+.navBreak{margin:15px 13px}.navFoot{padding-top:10px;margin-top:10px}
+#sources .nav{padding-left:52px;min-height:40px;line-height:1.5;margin:0}
+#sources .nav i,#sources small,.nav small{display:none}
+main{margin-left:var(--edge);padding:30px 36px 110px;max-width:none}
+body.dated #content{padding-right:60px}
+.mast{margin-bottom:24px}.top{min-height:50px;flex-wrap:wrap;gap:16px}
+.pageTitle,.headActions,.plain,.sheetTop,.tool{display:flex;align-items:center;gap:12px}
+.pageTitle{min-width:0;flex:1;flex-wrap:wrap;gap:10px 16px}
+.pageTitle h1{font-size:30px;font-weight:650;letter-spacing:.2px}
+#count{font-size:16px;color:var(--muted);font-variant-numeric:tabular-nums}
+#count:empty,.desc:empty,.toolbar:not(:has(button:not([hidden]))),.search[hidden],.headActions [hidden],.plain[hidden],#visualStatus:empty,#details:empty{display:none}
+.headActions{gap:8px;flex-wrap:wrap}.headActions button{font-size:16px;padding:10px 16px;min-height:44px;border-radius:14px}
+.plain{border:0;gap:8px;background:transparent}.plain[aria-expanded=true],.plain:hover{background:#e5efe7}
+#displayWrap{position:relative}
+#displayOptions{position:absolute;top:calc(100% + 10px);right:0;background:white;z-index:12;border:1px solid var(--line);box-shadow:0 12px 36px #122b231a;border-radius:18px;width:240px;padding:20px}
+
+#density{accent-color:var(--green);width:100%}
+.search:not([hidden]){display:flex;align-items:center;gap:10px;padding:4px 10px 4px 19px;background:#edf2ef;border-radius:15px;margin-top:18px}
+.search input{flex:1;width:0;min-width:0;border:0;background:transparent;font-size:17px;padding:11px 4px;outline:none}
+.search:focus-within{box-shadow:0 0 0 2px #6b9b88}
+.search #clear{background:transparent;border:0}
+.desc{margin-top:10px;font-size:16px;overflow-wrap:anywhere}
+.toolbar{margin:-5px 0 22px}.toolbar button{font-size:15px}
+#visualForm{margin:0 0 20px;padding:0;background:none;border:0}
+#visualStatus{font-size:15px}#visualQuery{background:#edf2ef;padding:15px;border:0}
+.grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--thumb)),1fr));gap:6px}
+.tile{border-radius:9px}.tile.selected{outline-color:#287960}
+.datehead{margin:30px 0 12px}#content>.datehead:first-child{margin-top:0}.datehead h2{font-size:21px;font-weight:600}
+#marks span{font-size:14px}
+.albums{grid-template-columns:repeat(auto-fill,minmax(min(100%,232px),1fr));gap:26px 22px}
+.album h3{font-size:17px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.album{min-width:0}.album p,.face span{font-size:15px}.cover{border-radius:18px}
+.selectionbar{max-width:calc(100vw - var(--edge) - 40px);flex-wrap:wrap;justify-content:center;white-space:normal;left:calc(50% + var(--edge)/2);gap:10px}
+#deskTools{width:min(440px,94vw);border-radius:24px}
+.sheetTop{justify-content:space-between}.sheetTop h2{margin:0;font-size:24px}.sheetTop button{border:0}
+#totalSide{margin:16px 0 22px;font-size:16px;color:var(--muted)}
+.tool{width:100%;text-align:left;padding:18px 8px;border:0;border-top:1px solid var(--line);border-radius:0;font-size:17px}
+.tool span{margin-left:auto}.tool:hover{background:#eef6ef}
+#usbReport{background:#eef5ee;border-radius:14px;margin-top:8px;padding:18px}
+#usbReport p{margin:0;font-size:15px;color:var(--ink);white-space:pre-line}
+#usbReport progress{width:100%;accent-color:var(--green);margin:12px 0}
+#viewer .viewerbar{background:#121c19;padding:14px 22px;gap:10px}
+#viewer .viewerbar button{font-size:15px;padding:10px 14px;background:#263732;border:0}
+#viewer .filename{font-size:17px}#position{color:#c2d2ca;margin-right:10px}
+#viewer #fileMenu{top:66px;padding:14px;width:min(380px,94vw);border-radius:18px;max-height:75vh;overflow:auto}
+#viewer #fileMenu button{text-align:left;font-size:16px}
+#fileFacts{white-space:pre-line;overflow-wrap:anywhere;padding:10px;line-height:1.75;color:#e5efe9;font-size:15px}
+#viewer #details{font-size:16px;color:#e5efe9;padding:12px}
+#viewer #viewerDelete{color:#ffb4a8}
+#guideCard p{font-size:16px;line-height:1.7}
+@media(max-height:720px){aside{padding-top:16px}.brand{margin-bottom:14px}.nav,#folders summary,#guide{min-height:41px;margin:1px 0;padding-block:8px}.navBreak{margin:10px}}
+@media(max-width:1070px){:root{--edge:190px}main{padding:23px}.headActions .plain span{display:none}.headActions .plain{padding:10px}.brand{font-size:20px;gap:8px}.brand svg{width:30px}.top{flex-direction:row;align-items:center}.pageTitle h1{font-size:25px}}
+@media(max-width:820px){body.dated #content{padding-right:28px}#marks span{font-size:0}#count{font-size:15px}}
+@media(max-width:680px){:root{--edge:64px}aside{padding:14px 6px}.brand,.nav,#guide,#folders summary{font-size:0;gap:0;justify-content:center;padding:10px 4px}.navScroll{overflow-x:hidden}#sources .nav{font-size:13px;padding:4px;text-align:center}.brand{margin-bottom:8px}main{padding:14px}.headActions{gap:3px}.pageTitle h1{font-size:22px}#displayOptions{right:-50px}}
+.datehead{display:flex;align-items:center;gap:10px;scroll-margin-top:14px;margin:32px 0 13px;line-height:1.5}
+.datehead h2{font-size:19px;white-space:nowrap}.datehead span{color:#49655a;font-size:17px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:60%}
+.datehead:after{content:'';flex:1;height:1px;background:#d3ded6;min-width:12px;margin-left:6px}
+@media(max-width:700px){.datehead h2{font-size:16px}.datehead span{font-size:15px;max-width:40%}}
+#hub{width:min(496px,94vw);padding:26px;border:0;border-radius:26px;color:#16382f;max-height:92vh;overflow:auto;background:#fff}
+#hub::backdrop{background:#0d231d66;backdrop-filter:blur(4px)}
+#hub button{font:inherit;font-weight:550;border:0;cursor:pointer;border-radius:12px;padding:11px 14px}
+#hub button:disabled{opacity:.56;cursor:default}
+#hub .sheetTop h2{margin:0;font-size:24px;outline:none}
+#hub .linkHero{display:flex;gap:22px;align-items:center;padding:18px 22px;margin:20px 0;background:#e9f2e9;color:#24614c;border-radius:20px}
+#hub .linkHero svg{width:34%;flex-shrink:0}
+#linkTitle{font-size:19px}#linkNote,#lastRun,#networkHint,#pairTime{color:#586e64;font-size:14px;line-height:1.65;margin-top:6px}
+.linkTabs{display:flex;background:#f1f3ef;border-radius:14px;padding:4px}
+#hub .linkTabs button{flex:1;color:#63726b;background:none;padding:10px 2px}
+#hub [aria-pressed="true"]{background:white!important;color:#175b46!important;box-shadow:0 1px 5px #18392716}
+#hub p{line-height:1.7;margin:19px 0;font-size:16px;color:#40574e}
+#hub .mainLink{width:100%;background:#165c48;color:white;font-size:17px;padding:14px}#hub .mainLink:hover{background:#114535}
+#hub #wireRead{background:#edf3ee;color:#235443;width:100%;margin-top:10px}
+#hub #shareBtn.on{background:#e6efe9;color:#20543f}
+#hub details{margin-top:18px;border-top:1px solid #e3e9e5;padding-top:16px}
+#hub summary{cursor:pointer;color:#52665d}#hub label{display:block;margin:18px 0 6px}
+#hub select{width:100%;font:inherit;padding:8px;border:1px solid #d8e0d9;border-radius:9px}
+#linkMore button{background:#f1f4f1;color:#22553f;margin:14px 6px 0 0}#linkMore #forgetPair,#linkError{color:#a04436}
+#pairBox{text-align:center;margin-top:14px;padding:14px;background:#faf7ee;border-radius:15px}
+#pairDigits{display:block;font-size:30px;letter-spacing:4px;margin:5px 0;font-variant-numeric:tabular-nums}
+#usbOutcome,#linkError{white-space:pre-line;overflow-wrap:anywhere;line-height:1.7;font-size:15px}
+#usbOutcome:not(:empty),#linkError:not(:empty),#lastRun{margin-top:14px}
+#phoneHub.active:after{content:'';width:9px;height:9px;background:#209d6d;border-radius:50%;margin-left:auto}
+#phoneHub.active{background:#e2f1e9}
+#viewer #native{background:#23624f}
+@media(max-width:470px){#hub{padding:17px}#hub .linkHero{gap:13px;padding:12px}#hub #linkTitle{font-size:17px}}
+/* The image viewer keeps a neutral, dark canvas in either theme. */
+:root{color-scheme:light;--panel:#fff;--soft:#f0f3f0;--hover:#e7efe9;--accent:#186653;--on-accent:#fff;--elev:0 10px 32px #15392d1a,0 2px 5px #132f2609}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101513;--panel:#1b2320;--soft:#242e2a;--hover:#2b3b34;--line:#35433d;--ink:#ecf3ef;--muted:#adbbb4;--green:#85d9b9;--accent:#87dcba;--on-accent:#092e24;--elev:0 16px 52px #0006,0 2px 5px #0002}
+
+:root[data-theme=dark] aside{background:#151d1a}
+:root[data-theme=dark] button,:root[data-theme=dark] dialog,:root[data-theme=dark] #hub,:root[data-theme=dark] #guideCard,:root[data-theme=dark] .selectionbar,:root[data-theme=dark] #sort,:root[data-theme=dark] #sampleName{background:var(--panel);color:var(--ink)}
+:root[data-theme=dark] button:hover,:root[data-theme=dark] .tool:hover,:root[data-theme=dark] .plain:hover,:root[data-theme=dark] .plain[aria-expanded=true]{background:var(--hover)}
+:root[data-theme=dark] button:focus-visible,:root[data-theme=dark] input:focus-visible,:root[data-theme=dark] select:focus-visible,:root[data-theme=dark] summary:focus-visible{outline-color:var(--green)}
+:root[data-theme=dark] .nav,:root[data-theme=dark] #guide,:root[data-theme=dark] #folders summary,:root[data-theme=dark] .plain,:root[data-theme=dark] .tool,:root[data-theme=dark] .album,:root[data-theme=dark] .face,:root[data-theme=dark] #guideSkip{background:transparent;color:var(--ink)}
+:root[data-theme=dark] .nav:hover,:root[data-theme=dark] #guide:hover,:root[data-theme=dark] #folders summary:hover,:root[data-theme=dark] .tool:hover,:root[data-theme=dark] .album:hover,:root[data-theme=dark] .face:hover,:root[data-theme=dark] .plain:hover,:root[data-theme=dark] #guideSkip:hover{background:var(--hover)}
+:root[data-theme=dark] .nav.active,:root[data-theme=dark] #phoneHub.active,:root[data-theme=dark] #targetFaces [aria-pressed=true],:root[data-theme=dark] #hub .linkHero,:root[data-theme=dark] #hub #shareBtn.on,:root[data-theme=dark] #hub #wireRead{background:#203e34;color:#a6efd1}
+:root[data-theme=dark] .navFoot,:root[data-theme=dark] .navBreak,:root[data-theme=dark] #hub details,:root[data-theme=dark] #hub select,:root[data-theme=dark] #visualForm,:root[data-theme=dark] #visualQuery,:root[data-theme=dark] .tool{border-color:var(--line)}
+:root[data-theme=dark] .primary,:root[data-theme=dark] #hub .mainLink,:root[data-theme=dark] .tile.selected .check,:root[data-theme=dark] #targetFaces [aria-pressed=true]::after{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+:root[data-theme=dark] .primary:hover,:root[data-theme=dark] #hub .mainLink:hover{background:#a4ebd0}
+:root[data-theme=dark] #hub #shareBtn.on:hover,:root[data-theme=dark] #hub #wireRead:hover{background:#305447}
+:root[data-theme=dark] .tile,:root[data-theme=dark] .cover,:root[data-theme=dark] .portrait,:root[data-theme=dark] #visualForm,:root[data-theme=dark] #guideTrack,:root[data-theme=dark] #usbReport,:root[data-theme=dark] .linkTabs,:root[data-theme=dark] .search:not([hidden]),:root[data-theme=dark] #visualQuery,:root[data-theme=dark] #linkMore button,:root[data-theme=dark] dialog input,:root[data-theme=dark] dialog select{background:var(--soft);color:var(--ink)}
+:root[data-theme=dark] .tile:hover{background:#344039}
+:root[data-theme=dark] .tile.selected{outline-color:var(--accent)}
+:root[data-theme=dark] .datehead span,:root[data-theme=dark] .fallback,:root[data-theme=dark] #calendarRail,:root[data-theme=dark] #visualStatus,:root[data-theme=dark] dialog p,:root[data-theme=dark] #hub p,:root[data-theme=dark] #hub summary,:root[data-theme=dark] #lastRun,:root[data-theme=dark] #networkHint,:root[data-theme=dark] #linkNote,:root[data-theme=dark] #pairTime,:root[data-theme=dark] #hub .linkTabs button,:root[data-theme=dark] #guideCard p,:root[data-theme=dark] #guideCard header{color:var(--muted)}
+:root[data-theme=dark] #hub [aria-pressed=true]{background:#3a4e45!important;color:#ddfff0!important}
+:root[data-theme=dark] #pairBox{background:#363125;color:#ffebbc}
+:root[data-theme=dark] #linkMore button{color:var(--green)}
+:root[data-theme=dark] dialog::backdrop,:root[data-theme=dark] #hub::backdrop{background:#020705ad}
+:root[data-theme=dark] .danger,:root[data-theme=dark] #linkMore #forgetPair,:root[data-theme=dark] #linkError,:root[data-theme=dark] #correctionError{color:#ffa69d}
+:root[data-theme=dark] .datehead:after,:root[data-theme=dark] #calendarRail:before{background:var(--line)}
+:root[data-theme=dark] #pin,:root[data-theme=dark] #guideProgress{background:#46987b}
+:root[data-theme=dark] #pin{border-color:#b1e5ce}
+:root[data-theme=dark] #marks span:after{border-color:#748f82}
+:root[data-theme=dark] .search input{background:transparent;color:var(--ink)}
+:root[data-theme=dark] input::placeholder{color:#9dafa6}
+:root[data-theme=dark] .toast,:root[data-theme=dark] #monthBubble{background:#d7f2e6;color:#0c372b}
+:root[data-theme=dark] #tutorial{background:transparent}
+:root[data-theme=dark] #viewer{background:#101512;color:#f4f8f5}
+:root[data-theme=dark] #viewer .viewerbar button,:root[data-theme=dark] #viewer .arrow,:root[data-theme=dark] #zoom button{background:#263732;color:white}
+:root[data-theme=dark] #viewer .viewerbar button:hover,:root[data-theme=dark] #viewer .arrow:hover,:root[data-theme=dark] #zoom button:hover{background:#395648}
+:root[data-theme=dark] #viewer #native{background:#23624f}
+:root[data-theme=dark] #viewer #viewerDelete{color:#ffb4a8}
+:root[data-theme=dark] #viewer #fileMenu button{background:transparent;color:#edf8f3}
+:root[data-theme=dark] #viewer #fileMenu button:hover{background:#365044}
+#displayOptions{position:fixed;inset:auto;box-sizing:border-box;z-index:90;overflow-y:auto;overscroll-behavior:contain;width:min(344px,calc(100vw - 24px));max-height:calc(100dvh - 24px);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:21px;box-shadow:var(--elev);padding:20px}
+#displayOptions fieldset{margin:0;border:0;min-width:0;padding:0}
+#displayOptions fieldset+fieldset{margin-top:21px}
+#displayOptions legend,.sizeHeading{font-size:15px;font-weight:600;color:var(--ink);padding:0;margin-bottom:10px}
+#displayOptions .segments{display:flex;align-items:stretch;padding:4px;background:var(--soft);border-radius:13px;gap:3px}
+#displayOptions .segments button{flex:1;min-width:0;margin:0;display:flex;gap:4px;align-items:center;justify-content:center;min-height:39px;height:auto;line-height:1.3;padding:5px 0;white-space:nowrap;border:none;border-radius:10px;background:transparent;color:var(--muted);font-size:14px;transition:none}
+#displayOptions .segments button:hover{background:var(--hover);color:var(--ink)}
+#displayOptions .segments button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);font-weight:600;box-shadow:0 1px 4px #082e251c}
+#displayOptions .segments i{font:600 12px system-ui}
+#displayOptions .segments i:empty{display:none}
+#displayOptions .segments button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#displayOptions .sizeHeading{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:19px 0 6px}
+#densityValue{font-size:13px;font-weight:600;color:var(--green);background:var(--soft);padding:4px 9px;border-radius:8px;font-variant-numeric:tabular-nums}
+#densityLabel{display:block;margin-top:20px;border-top:1px solid var(--line)}
+#displayOptions .sizeRange{display:flex;align-items:center;gap:10px;color:var(--muted)}
+#displayOptions #density{width:100%;min-width:0;flex:1;height:26px;margin:0;accent-color:var(--accent);cursor:pointer}
+#displayOptions #sort,#displayOptions #playerChoice,#displayOptions [hidden]{display:none!important}
+@media(max-width:340px){#displayOptions{padding:14px}#displayOptions .segments button{font-size:13px}}
+html{scrollbar-gutter:stable}
+@media(min-width:821px) and (max-width:1070px){body.dated #content{padding-right:73px}}
+#content .fileCaption{position:absolute;bottom:0;inset-inline:0;display:flex;align-items:end;justify-content:center;padding:24px 9px 9px;color:#fff;font-size:14px;line-height:1.4;font-weight:500;background:linear-gradient(transparent,#000b);text-shadow:0 1px 3px #000;pointer-events:none}
+.fileCaption bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fileCaption .suffix{flex:none;max-width:48%}
+.tile:has(.fileCaption) .badge{top:7px;bottom:auto;right:7px}
+
+.photoSheet{position:relative;overflow-anchor:none}
+.photoSheet>.grid,.photoSheet>.datehead{position:absolute;left:0;right:0;margin:0}
+.photoSheet>.grid{grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:6px;contain:layout style}
+.photoSheet>.datehead{height:30px}
+.photoSheet>.datehead h2{margin:0}
+.photoSheet .tile{width:100%;min-width:0}
+html, .navScroll{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 50%,transparent) transparent}
+html::-webkit-scrollbar{width:10px}
+html::-webkit-scrollbar-thumb{background:var(--muted);border:3px solid var(--bg);border-radius:9px}
+.photoSheet>.nameHead{position:absolute;left:0;right:0;display:flex;align-items:center;gap:14px;height:30px;font-size:18px;font-weight:650;color:var(--green)}
+.nameHead:after{content:'';height:1px;flex:1;background:var(--line)}
+#calendarRail.names{width:45px;right:7px}
+.names #marks span{font:600 12px/18px Consolas,'Microsoft YaHei',monospace;right:12px;width:24px;text-align:center;letter-spacing:0;font-variant-numeric:tabular-nums}
+.names #marks span:after{display:none}
+.names #marks.compact{position:absolute;inset:-9px 12px -9px 0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;cursor:pointer;touch-action:pan-y}
+.names #marks.compact span{position:static;display:block;transform:none;margin-left:auto;line-height:21px}
+.names #marks.compact span:hover{background:var(--hover);border-radius:6px}
+#calendarRail.names.single{bottom:auto;height:18px;cursor:default}
+#calendarRail.single:before,#calendarRail.single #pin{display:none}
+.names #marks span.active{color:var(--green);font-size:13px;font-weight:700}
+.names #monthBubble{right:46px}
+.names #pin{right:0;width:10px;height:24px;border-width:1px}.names#calendarRail:before{right:4px;width:2px}
+#densityLabel{cursor:ns-resize}
+
+/* Match album and photo focus across the desktop views. */
+:root{--mist:color-mix(in srgb,var(--accent) 11%,var(--bg))}
+:root[data-theme=dark]{--bg:#131917;--panel:#1b2521;--accent:#89d3b6}
+.photoSheet>.grid{gap:10px}
+.photoSheet .tile{border-radius:13px}
+.tile img{transition:transform .16s ease}
+.tile:hover img{transform:scale(1.018)}
+.tile:not(.selected):hover:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:#ffffff13;box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent) 63%,transparent)}
+button:not(:disabled),summary,.tile,.album,.face{transition:background-color .14s,color .14s,box-shadow .14s}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.album h3,.album p{padding-left:5px}
+.album h3{margin:13px 0 5px}
+.album p{margin:0 0 6px;font-size:14px}
+.album .cover{border-radius:18px}
+.album:is(:hover,:focus-visible),.face:is(:hover,:focus-visible),:root[data-theme=dark] :is(.album,.face):is(:hover,:focus-visible){background:var(--mist);box-shadow:0 0 0 5px var(--mist);color:var(--green)}
+.album:hover .cover:after,.face:hover .portrait:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#ffffff12;box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent) 60%,transparent);pointer-events:none}
+#viewer button:not(:disabled):hover,#displayOptions .segments button[aria-pressed=true]:hover,button.primary:not(:disabled):hover{filter:brightness(1.09)}
+#calendarRail.names #marks span:hover{background:var(--hover);border-radius:7px;color:var(--green)}
+@media(min-width:1100px){.albums{grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:24px}.viewerbar{gap:10px}}
+@media(prefers-reduced-motion:reduce){.tile img,button,summary{transition:none!important}}
+.doc-cover{position:absolute;inset:0;display:grid;place-items:center;color:var(--green);background:var(--hover)}.album .cover{position:relative}
+#moveDialog{width:min(510px,94vw);max-height:94vh;overflow:auto;box-sizing:border-box;padding:22px 24px;border-radius:18px}
+#moveDialog[open]{display:flex;flex-direction:column;gap:12px}
+#moveDialog>*{flex:none;margin:0;min-width:0}
+#moveDialog p{font-size:14px;line-height:1.55}
+#moveDialog input{width:100%;min-width:0;box-sizing:border-box;padding:10px 12px;margin:0;border-radius:10px}
+#moveDialog label{display:grid;gap:7px}
+#moveDialog #albumSelect{flex:1 1 244px;min-height:90px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--muted) transparent;border:1px solid var(--line);border-radius:12px;padding:5px;background:var(--panel)}
+#albumSelect::-webkit-scrollbar{width:8px}
+#albumSelect::-webkit-scrollbar-thumb{background:var(--muted);border-radius:6px}
+#albumSelect button{display:flex;align-items:center;gap:10px;text-align:left;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:var(--ink)}
+#albumSelect button span{flex:1;min-width:0;overflow-wrap:anywhere}
+#albumSelect button small{display:block;margin-top:3px;color:var(--muted);overflow-wrap:anywhere}
+#albumSelect button:hover,#albumSelect button[aria-pressed=true]{background:var(--hover);color:var(--green)}
+#albumSelect button:focus-visible{outline-offset:-2px}
+#albumSelect button[aria-pressed=true]::after{content:"✓";font-weight:bold}
+#albumSelect p{padding:0 10px;color:var(--muted)}
+#confirmMove:disabled{opacity:.45;cursor:default}
+@media(max-height:600px){#moveDialog{padding:14px 18px}#moveDialog[open]{gap:8px}}
+</style>
+<aside>
+ <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="38" height="38" aria-hidden="true">
+<defs>
+<linearGradient id="sg-base" x1="0" y1="0" x2=".75" y2="1"><stop stop-color="#298678"/><stop offset="1" stop-color="#073932"/></linearGradient>
+<linearGradient id="sg-sky" x1=".65" y1="0" x2=".45" y2="1"><stop stop-color="#a2e6dd"/><stop offset=".6" stop-color="#fcf0c5"/><stop offset="1" stop-color="#ffbf7b"/></linearGradient>
+<linearGradient id="sg-ridge" x1="0" y1="0" x2=".9" y2=".6"><stop stop-color="#15a78f"/><stop offset="1" stop-color="#106d60"/></linearGradient>
+<linearGradient id="sg-sun" x1=".3" y1="0" x2=".6" y2="1"><stop stop-color="#ffcc57"/><stop offset="1" stop-color="#fc8235"/></linearGradient>
+<clipPath id="sg-photo"><rect x="44" y="57" width="168" height="139" rx="23"/></clipPath>
+</defs>
+<rect x="7" y="10" width="242" height="242" rx="60" fill="#102f29" opacity=".26"/>
+<rect x="6" y="5" width="244" height="244" rx="61" fill="url(#sg-base)" stroke="#83d0bb" stroke-width="2"/>
+<rect x="40" y="43" width="168" height="148" rx="28" fill="#ffce76" transform="rotate(-11 124 117)"/>
+<rect x="35" y="49" width="186" height="163" rx="31" fill="#042e27" opacity=".45"/>
+<rect x="34" y="47" width="188" height="162" rx="32" fill="#fffdf1"/>
+<g clip-path="url(#sg-photo)">
+<path d="M44 80Q44 57 67 57H189Q212 57 212 80V171Q212 196 189 196H67Q44 196 44 171Z" fill="url(#sg-sky)"/>
+<circle cx="160" cy="101" r="27" fill="url(#sg-sun)"/>
+<path d="M44 149L87 101Q93 94 99 101L165 165L195 140L212 168V173Q212 196 189 196H67Q44 196 44 173Z" fill="url(#sg-ridge)"/>
+<path d="M47 185Q105 179 145 148Q181 121 212 121V173Q212 196 189 196H67Q52 196 47 185Z" fill="#064e46"/>
+<path d="M76 196Q104 176 159 166Q124 179 118 196Z" fill="#94e4c8"/>
+</g>
+<path d="M210 14Q213 42 241 45Q214 49 210 76Q206 49 179 45Q207 41 210 14Z" fill="#fff8cb" stroke="#216455" stroke-width="4" stroke-linejoin="round"/>
+</svg>
+时光相册</div>
+ <div class="navScroll">
+  <nav id="nav"></nav>
+  <div class="navBreak"></div>
+  <button class="nav" id="people"><i data-symbol="people"></i>人物</button>
+  <button class="nav" id="visual"><i data-symbol="find"></i>画面搜索</button>
+  <details id="folders"><summary><i data-symbol="folder"></i>文件夹 <span>⌄</span></summary><nav id="sources"></nav></details>
+ </div>
+ <div class="navFoot">
+  <button class="nav" id="phoneHub" title="连接手机"><i data-symbol="phone"></i>连接手机</button>
+  <button class="nav" id="manage"><i data-symbol="settings"></i>相册管理</button>
+  <button id="guide" class="nav"><i data-symbol="help"></i>使用教程</button>
+ </div>
+</aside>
+<dialog id="hub" aria-labelledby="hubTitle">
+ <div class="sheetTop"><h2 id="hubTitle" tabindex="-1" autofocus>连接手机</h2><button id="hubClose" aria-label="关闭">✕</button></div>
+ <section class="linkHero">
+  <svg width="144" height="80" viewBox="0 0 144 80" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+   <rect x="5" y="13" width="70" height="46" rx="6"/><path d="M40 60v8M24 69h32M7 49h66"/><path stroke="#c6af65" stroke-width="4" stroke-dasharray="1 9" d="M85 39h23"/>
+   <rect x="110" y="15" width="29" height="52" rx="6"/><path d="M122 60h5M29 30l8 8 13-14"/>
+  </svg>
+  <div><strong id="linkTitle">检查连接状态…</strong><div id="linkNote"></div></div>
+ </section>
+ <div class="linkTabs"><button id="wifiTab">无线看原图</button><button id="usbTab">数据线同步</button></div>
+ <section id="wifiPane">
+  <p id="wifiNote"></p>
+  <button id="shareBtn" class="mainLink">开启只读连接</button>
+  <div id="pairBox" hidden><span id="pairAddress"></span><strong id="pairDigits"></strong><span id="pairTime"></span></div>
+  <details id="linkMore"><summary>配对与网络设置</summary>
+   <label for="nic">电脑网络</label><select id="nic"></select>
+   <div id="networkHint"></div>
+   <button id="newPin">配对新手机</button><button id="forgetPair">解除所有配对</button>
+  </details>
+ </section>
+ <section id="usbPane" hidden>
+  <p>解锁已授权的 OPPO，接上数据线。电脑会校验原件并补齐手机预览，接入指定 U 盘时也会备份。</p>
+  <button class="mainLink" id="syncNow">开始同步</button>
+  <button id="wireRead">用数据线看原图</button>
+  <div id="lastRun"></div><div id="usbOutcome" aria-live="polite"></div>
+ </section>
+ <div id="linkError" role="alert"></div>
+</dialog>
+<dialog id="deskTools" aria-labelledby="deskToolsTitle">
+ <div class="sheetTop"><h2 id="deskToolsTitle">相册管理</h2><button data-dismiss aria-label="关闭管理">✕</button></div>
+ <div id="totalSide">正在读取相册…</div>
+ <button id="refresh" class="tool"><i data-symbol="scan"></i>扫描新增文件<span>↻</span></button>
+ <button id="trashnav" class="tool"><i data-symbol="bin"></i>相册回收站<span>›</span></button>
+ <button id="usbStatus" class="tool"><i data-symbol="disk"></i>U 盘备份<span>›</span></button>
+ <section hidden id="usbReport"><strong id="usbTitle"></strong><progress id="usbProgress" max="1"></progress><p id="usbText"></p></section>
+</dialog>
+<main>
+ <div class="mast">
+  <div class="top">
+   <div class="pageTitle"><button id="backAlbums" hidden>‹ 返回我的相册</button><h1 id="title">全部照片</h1><span id="count"></span></div>
+   <div class="headActions">
+    <button class="plain" id="showSearch" aria-expanded="false" title="搜索"><i data-symbol="find"></i><span>搜索</span></button>
+    <div id="displayWrap">
+     <button class="plain" id="display" aria-controls="displayOptions" aria-expanded="false" title="视图与排序"><i data-symbol="sliders"></i><span>视图</span></button>
+     <div id="displayOptions" hidden>
+      <fieldset id="sortLabel"><legend>排列顺序</legend>
+       <select id="sort" aria-hidden="true" tabindex="-1"><option value="new">从新到旧</option><option value="old">从旧到新</option><option value="name">按文件名</option></select>
+       <div class="segments">
+        <button type="button" data-option="order" value="new" aria-pressed="false"><i aria-hidden="true"></i>从新到旧</button>
+        <button type="button" data-option="order" value="old" aria-pressed="false"><i aria-hidden="true"></i>从旧到新</button>
+        <button type="button" data-option="order" value="name" aria-pressed="false"><i aria-hidden="true"></i>按文件名</button>
+       </div>
+      </fieldset>
+      <fieldset><legend>视频打开方式</legend>
+       <select id="playerChoice" hidden aria-hidden="true"><option value="native">本机播放器</option><option value="page">相册内播放</option></select>
+       <div class="segments">
+        <button type="button" data-option="playback" value="native" aria-pressed="false"><i aria-hidden="true"></i>本机播放器</button>
+        <button type="button" data-option="playback" value="page" aria-pressed="false"><i aria-hidden="true"></i>相册内播放</button>
+       </div>
+      </fieldset>
+      <fieldset><legend>外观</legend>
+       <div class="segments">
+        <button type="button" data-option="theme" value="system" aria-pressed="false"><i aria-hidden="true"></i>跟随系统</button>
+        <button type="button" data-option="theme" value="light" aria-pressed="false"><i aria-hidden="true"></i>亮色</button>
+        <button type="button" data-option="theme" value="dark" aria-pressed="false"><i aria-hidden="true"></i>暗色</button>
+       </div>
+      </fieldset>
+      <div id="densityLabel">
+       <label for="density" class="sizeHeading">缩略图大小<output id="densityValue" for="density"></output></label>
+       <div class="sizeRange"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 1h6v6H1zM9 1h6v6H9zM1 9h6v6H1zM9 9h6v6H9z"/></svg>
+       <input id="density" type="range" min="115" max="320" step="5" aria-label="缩略图大小">
+       <svg width="21" height="21" viewBox="0 0 22 22" aria-hidden="true"><rect x="2" y="2" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2" fill="none"/></svg></div>
+      </div>
+     </div>
+    </div>
+    <button id="select" class="primary">选择</button><button id="all" hidden>全选结果</button>
+   </div>
+  </div>
+  <div class="search" hidden><i data-symbol="find"></i><input type="search" id="search" placeholder="文件名、相册、日期或视频" aria-label="搜索相册"><button id="clear" title="收起搜索">✕</button></div>
+  <div class="desc" id="subtitle">正在读取相册…</div>
+ </div>
+ <form id="visualForm" hidden><div><input type="search" id="visualQuery" maxlength="150" autocomplete="off" aria-label="描述要找的照片" placeholder="例如，海边日落、多人合照"><button class="primary" id="runSearch">搜索画面</button><button type="button" id="resetVisual">重置</button></div><span id="visualStatus" role="status"></span></form>
+ <div class="toolbar"><button hidden id="peopleBack">‹ 所有人物</button><button hidden id="namePerson">设置名字</button><button hidden id="undoPerson">撤销上次修正</button><button hidden id="singles">显示单张分组</button><button hidden id="findHere">在此搜画面</button><button hidden id="timeline">时间线</button></div>
+ <div id="content"></div>
+</main><div hidden id="calendarRail" tabindex="0" role="slider" aria-label="按月份跳转" aria-orientation="vertical" aria-valuemin="0"><div id="marks"></div><div id="pin"></div><output id="monthBubble"></output></div>
+<div class="selectionbar" id="selectionbar" hidden><b id="selectedCount"></b><button hidden id="batchAdd">添加到人物</button><button hidden id="assignPerson">归到其他人物</button><button hidden id="removePerson">移出此人物</button><button id="move">移动到相册</button><button id="delete" class="danger">移入回收站</button><button id="cancelSelect">取消</button></div><div class="toast" id="toast" role="status"></div>
+<dialog id="moveDialog"><h2>移动到相册</h2><p>文件会移动到选定目录。原始文件名不变，遇到同名文件时不会覆盖。</p><input id="findAlbum" type="search" placeholder="搜索已有相册" aria-label="搜索已有相册" autocomplete="off" autofocus><div id="albumSelect" role="group" aria-label="已有相册"></div><label>或输入新相册目录<input id="newAlbum" placeholder="例如：杭州/旅行"></label><footer><button onclick="document.querySelector('#moveDialog').close()">取消</button><button class="primary" id="confirmMove" disabled>移动</button></footer></dialog>
+<dialog id="deleteDialog"><h2>移入相册回收站？</h2><p id="deleteText"></p><p>文件会从原相册移走，可在左侧“相册回收站”中恢复。不会影响手机上的文件。</p><footer><button onclick="document.querySelector('#deleteDialog').close()">取消</button><button class="primary" id="confirmDelete">移入回收站</button></footer></dialog>
+<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
+<dialog id="tutorial" aria-labelledby="guideTitle" aria-describedby="guideText">
+<div id="spotlight"></div><section id="guideCard"><header><span id="guideStep"></span><button id="guideSkip">跳过 ×</button></header>
+<div id="guideTrack"><div id="guideProgress"></div></div>
+<div aria-live="polite"><h2 id="guideTitle"></h2><p id="guideText"></p></div>
+<footer><button id="guidePrev">← 上一步</button><button id="guideNext" class="primary">下一步 →</button></footer>
+</section></dialog>
+<script type="application/json" id="priorDocHints">[]</script>
+<script>
+const $=s=>document.querySelector(s);let library=[],token='',mode='all',album='',query='',selecting=false,selected=new Set(),filtered=[],limit=180,viewIndex=0,trash=[],busy=false;const PAGE=180;
+// One live connection per browser profile. Closing the owning tab passes the lock to another tab.
+let releasePage,sessionAbort
+function connectPage(){
+ if(!window.EventSource||sessionAbort)return
+ sessionAbort=new AbortController()
+ const signal=sessionAbort.signal
+ const stay=()=>new Promise(resolve=>{
+  if(signal.aborted)return resolve()
+  const stream=new EventSource('/api/session')
+  releasePage=()=>{stream.close();resolve()}
+  stream.onerror=()=>{if(!signal.aborted)toast('与相册连接中断，如未恢复请双击「打开相册.vbs」')}
+ })
+ if(navigator.locks)navigator.locks.request('album-session',{signal},stay).catch(e=>{if(!signal.aborted)stay()})
+ else stay()
+}
+connectPage()
+window.addEventListener('pagehide',()=>{sessionAbort?.abort();releasePage?.();sessionAbort=null})
+window.addEventListener('pageshow',connectPage)
+
+let touring=false,previousView,tourIndex=0,spot,firstOpen=true
+const guideSteps=[
+ ['[data-nav="all"]','你的本地相册','照片和视频都在原来的文件夹里。接下来会直接演示怎么找照片、看视频和定位文件。演示不会修改原件。'],
+ ['[data-nav="albums"]','按原目录浏览','「我的相册」按文件所在的目录分组。把鼠标停在封面上可看完整目录，点封面进入。','albums'],
+ ['#display','调整视图','外观可选跟随系统、亮色或暗色。按文件名时，右侧只列出当前结果里有的开头，点击跳转。窗口较矮时可在字母上滚动。选时间顺序恢复日期和地点。在照片列表按住 Ctrl 滚动，或直接在缩略图大小区域滚动或拖动滑杆。'],
+ ['#phoneHub','连接手机','无线看原图时点「开启只读连接」，已配对手机打开 App 就会重连。导入新照片请选择「数据线同步」，同步会保留手机原件。'],
+ ['#manage','相册管理','这里集中放置扫描、回收站和 U 盘备份记录。'],
+ ['#sources','只看一个文件夹','这里可以打开手机、杭州、长隆等目录，包含下面的子文件夹。以后在相册目录下新建文件夹并放入照片，也会自动出现。'],
+ ['[data-nav="dates"]','沿时间线回看','日期按本地时间自动更新，跨日无需刷新。地点汇总当天有定位的照片。上下拖动右侧滑块，松开跳到该月。按文件名或相似度排序时隐藏时间轴。','dates'],
+ ['.search','组合筛选','输入文件名、文件夹、日期或类型。试试「长隆 视频」，空格分隔的条件需要同时满足。','filter'],
+ ['#visualForm','用一句话找画面','从左侧点「画面搜索」，输入「海边日落」或「多人合照」，按回车。最多显示 60 张相似照片，右上角还能限定文件夹或日期。','visual'],
+ ['[data-nav="docs"]','复核疑似证件','电脑从原相册初筛证件、卡片和证件照。手机清理时默认保护候选项，仍可能有误判或遗漏，重要照片请在手机上标记保留。'],
+ ['#people','按人物找照片','同一张合照可以出现在多个人物分组中。点头像进入分组，用「显示单张分组」找只出现一次的人脸。','people'],
+ ['#namePerson','给人物起名字','给分组取昵称，回到人物列表后就能搜名字。相同名字可以合并分组，合并前请核对照片。','person'],
+ ['#selectionbar','纠正人物归属','在人物分组里点「选择」勾选照片，或直接打开单张照片。可移出此人物或归到其他人物。只修改分组，不会移动或删除原件。','fixPerson'],
+ ['.tile','点开大图','点开大图后按方向键翻页，按 Esc 退出。点「详情」查看日期、大小、路径及文件操作。'],
+ ['#newFace','框选人脸，新建人物','可以先放大照片，再点「框选人脸」。拖出一个紧贴脸部的框，输入名字并保存。相册会匹配已有照片和后续导入的照片。同名可以补充样本。','preview'],
+ ['#viewerAdd','补上漏识别的人物','在全部照片里点「添加到人物」，勾选一个或多个头像。合照可同时添加到多个人物，也能先批量选照片。不会改变已有归属和原文件。','preview'],
+ ['#zoom','放大照片看细节','滚动鼠标滚轮或使用加减按钮缩放。双击放大，再双击或点中间的百分比复位。放大后可按住照片拖动。','preview'],
+ ['#reveal','在电脑上找到原件','点「打开并选中文件」，资源管理器会打开原目录并选中文件。「详情」里的「复制路径」能复制完整路径。','preview'],
+ ['#compat','视频打不开时','电脑版默认用本机播放器。空格暂停，左右键跳转 5 秒。点「视图」可更改默认播放器。按住 Shift 点视频可在相册内查看详情。','video'],
+ ['#selectionbar','批量整理','点「选择」后逐张勾选。移动会改变电脑中的实际位置，删除会移入相册回收站。这里只演示选择状态。','choose'],
+ ['#trashnav','找回误删文件','进入相册回收站，点「恢复」即可放回原位置。同名文件不会被覆盖。'],
+ ['#refresh','补充新照片','新文件通常会在前台浏览约一分钟内出现。也可以手动扫描。导入手机照片请双击「从手机导入相册.vbs」。'],
+ ['#refresh','从手机一键同步','解锁已配对的手机，连接已授权 USB 调试的数据线，双击电脑「从手机导入相册.vbs」。程序校验原件、补齐手机预览，并在指定 U 盘接入时备份。等同步报告出现再拔线。不会自动删除手机原件。'],
+ ['#guide','手机也有使用教程','在手机 App 底部点「管理 → 使用教程」。可学习网格缩放、人物与画面搜索、自动重连。手机「释放空间」先核对备份，仅检查不会删除。继续并在安卓系统确认会永久删除已核实的手机原件，请先另做备份。'],
+ ['#guide','批量保留手机原件','在手机上长按缩略图进入多选，点「添加保留」。进入底部「保留」也可批量取消，取消保留不会删除文件。'],
+ ['#guide','以后随时重看','点这里可以重新打开教程。关闭所有网页相册标签页后，网页服务会自动退出。要停止手机共享，请另行关闭「手机连接」窗口。']
+]
+function placeGuide(){
+ if(!touring||!spot)return
+ const r=spot.getBoundingClientRect(),w=innerWidth,h=innerHeight,card=$('#guideCard')
+ const x=Math.max(6,r.left-5),y=Math.max(6,r.top-5),right=Math.min(w-6,r.right+5),bottom=Math.min(h-6,r.bottom+5)
+ Object.assign($('#spotlight').style,{left:x+'px',top:y+'px',width:(right-x)+'px',height:(bottom-y)+'px'})
+ const cw=card.offsetWidth,ch=card.offsetHeight
+ let left=x+(right-x-cw)/2,top=bottom+16
+ if(right+cw+26<w){left=right+18;top=y+(bottom-y-ch)/2}
+ else if(x>cw+26){left=x-cw-18;top=y+(bottom-y-ch)/2}
+ else if(top+ch>h-10)top=y-ch-16
+ Object.assign(card.style,{left:Math.max(10,Math.min(w-cw-10,left))+'px',top:Math.max(10,Math.min(h-ch-10,top))+'px'})
+}
+function guideAt(n){
+ const dlg=$('#tutorial')
+ if(dlg.open)dlg.close()
+ if($('#viewer').open)closeViewer()
+ if($('#deskTools').open)$('#deskTools').close()
+ tourIndex=n
+ const [selector,title,copy,view]=guideSteps[n]
+ navigate(['albums','dates','visual','people'].includes(view)?view:'all')
+ if(view==='filter'){searchBar(true);$('#search').value=query='长隆 视频';render()}
+ if((view==='person'||view==='fixPerson')&&peopleData?.groups.length){
+  mode='people';person=peopleData.groups[0]
+  if(view==='fixPerson'){selecting=true;selected.add(person.ids[0])}
+  render()
+ }
+ if(view==='choose'&&filtered.length){selecting=true;selected.add(filtered[0].id);render()}
+ if(view==='preview'||view==='video'){
+  const i=filtered.findIndex(x=>x.video===(view==='video'))
+  if(i>=0)openViewer(i)
+ }
+ if(selector==='#sources')$('#folders').open=true
+ if(selector==='#refresh'||selector==='#trashnav')$('#deskTools').showModal()
+ spot=$(selector)
+ if(!spot||!spot.getClientRects().length)spot=$((view==='person'||view==='fixPerson')?'#people':view==='video'?'[data-nav="videos"]':'#nav')
+ spot.scrollIntoView({block:'nearest',inline:'nearest'})
+ $('#guideStep').textContent='使用教程  ·  '+(n+1)+' / '+guideSteps.length
+ $('#guideProgress').style.width=100*(n+1)/guideSteps.length+'%'
+ $('#guideTitle').textContent=title
+ $('#guideText').textContent=copy
+ $('#guidePrev').disabled=n===0
+ $('#guideNext').textContent=n===guideSteps.length-1?'完成':'下一步 →'
+ dlg.showModal();$('#guideNext').focus({preventScroll:true});placeGuide()
+}
+function startGuide(){
+ if($("#deskTools").open)$("#deskTools").close()
+ if(touring||busy||!revision||revision<0)return
+ previousView={mode,album,source,query,person,ranking,visualText,visualInput:$('#visualQuery').value,selected:new Set(selected),selecting,limit,sort:$('#sort').value,y:scrollY,side:$('.navScroll').scrollTop,folders:$("#folders").open,searching:!$(".search").hidden}
+ touring=true
+ document.body.classList.add('guiding')
+ if(!peopleData)fetchPeople()
+ guideAt(0)
+}
+function endGuide(){
+ if($("#deskTools").open)$("#deskTools").close()
+ $('#tutorial').close()
+ if($('#viewer').open)closeViewer()
+ touring=false;document.body.classList.remove('guiding')
+ const v=previousView
+ ;({mode,album,source,query,person,ranking,visualText,selected,selecting,limit}=v)
+ $('#search').value=query;$('#visualQuery').value=v.visualInput;$('#sort').value=v.sort
+ if(mode==='trash')loadTrash();else render()
+ scrollTo(0,v.y);$('#folders').open=v.folders;$('.navScroll').scrollTop=v.side;searchBar(v.searching)
+ try{localStorage.setItem('album-tutorial-v1','seen')}catch{}
+ $('#guide').focus({preventScroll:true})
+}
+function offerGuide(){
+ if(!firstOpen)return
+ firstOpen=false
+ try{if(!location.hash&&!localStorage.getItem('album-tutorial-v1'))startGuide()}catch{}
+}
+$('#guide').onclick=startGuide
+$('#guideNext').onclick=()=>tourIndex===guideSteps.length-1?endGuide():guideAt(tourIndex+1)
+$('#guidePrev').onclick=()=>guideAt(Math.max(0,tourIndex-1))
+$('#guideSkip').onclick=endGuide
+$('#tutorial').oncancel=e=>{e.preventDefault();endGuide()}
+$('#tutorial').onkeydown=e=>{
+ if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+  e.preventDefault();e.stopPropagation();$(e.key==='ArrowRight'?'#guideNext':'#guidePrev').click()
+ }
+}
+window.addEventListener('resize',placeGuide)
+
+
+let documentIds=new Set();const labels={docs:'疑似证件',people:'人物相册',visual:'画面搜索',all:'全部照片',albums:'我的相册',dates:'时间线',videos:'视频',trash:'相册回收站'};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const size=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(1)+' MB':Math.round(n/1e3)+' KB';
+const desktopMode=navigator.userAgent.includes('ShiguangDesktop/')
+const playerChoice=$('#playerChoice')
+playerChoice.value=desktopMode?'native':'page'
+try{const preferred=localStorage.getItem('video-player');if(['native','page'].includes(preferred))playerChoice.value=preferred}catch{}
+playerChoice.onchange=()=>{try{localStorage.setItem('video-player',playerChoice.value)}catch{}}
+let hubState={},linkTimer,linkBusy=false
+function pane(usb){
+ $('#wifiPane').hidden=usb;$('#usbPane').hidden=!usb
+ $('#wifiTab').setAttribute('aria-pressed',String(!usb));$('#usbTab').setAttribute('aria-pressed',String(usb))
+}
+function drawHub(s){
+ const usb=!$('#usbPane').hidden
+ $('#phoneHub').classList.toggle('active',s.active||s.running)
+ $('#wireRead').disabled=!s.paired||(!s.usb&&s.active)
+ $('#wireRead').textContent=s.usb?'停止数据线浏览':s.active?'请先停止无线连接':s.paired?'用数据线看原图':'看原图需先无线配对'
+ $('#linkTitle').textContent=s.running?'正在同步':s.usb?'数据线浏览已开启':usb?'保留手机原件':s.recent?'已连接手机':s.active?'等手机连接':'无线连接已关闭'
+ $('#linkNote').textContent=s.usb?'打开已配对的新版手机 App':usb?'原件存电脑，预览存手机':s.active?(s.recent?'可查看原图和视频':s.last?'上次访问 '+s.last.split('·').pop():'打开手机「时光相册」'):(s.paired?'已记住配对设备':'首次使用需配对')
+ $('#wifiNote').textContent=s.usb?'要使用无线连接，请先停止数据线浏览。':s.active?(s.pin?'在手机「管理 → 连接电脑」中填写下方地址和配对码。':'保持电脑相册开启。手机会自动重连，关闭此面板仍可浏览。'):'手机连 Wi‑Fi，电脑也可以插网线。两台设备能互相访问时，即可在线浏览原图和视频。'
+ $('#shareBtn').textContent=s.usb?'停止数据线浏览':s.active?'停止无线连接':'开启只读连接'
+ $('#shareBtn').classList.toggle('on',s.active)
+ $('#shareBtn').disabled=!s.active&&!s.choices.length
+ $('#pairBox').hidden=!s.pin;$('#pairAddress').textContent='电脑地址  '+s.host
+ $('#pairDigits').textContent=s.pin.replace(/(....)(....)/,'$1 $2')
+ $('#pairTime').textContent='配对码剩余 '+s.seconds+' 秒'
+ const nic=$('#nic'),choices=JSON.stringify(s.choices)
+ if(nic.dataset.list!==choices){nic.replaceChildren(...s.choices.map(([ip,name])=>new Option(name+' · '+ip,ip)));nic.dataset.list=choices}
+ if(s.host)nic.value=s.host
+ nic.disabled=s.active
+ $('#networkHint').textContent=s.choices.length?'更换网络前先停止连接。校园网若隔离设备，请改用个人热点或数据线同步。':'未检测到可用局域网，请检查网线或 Wi-Fi。'
+ $('#newPin').disabled=!s.active||s.usb;$('#forgetPair').disabled=!s.paired||!s.active
+ $('#syncNow').textContent=s.running?'正在同步，请勿拔线':'开始同步'
+ $('#syncNow').disabled=s.running
+ $('#lastRun').textContent=(s.updated?'上次运行 '+s.updated:'')+(s.pending?' · U 盘待备份 '+s.pending+' 项':'')
+ $('#usbOutcome').textContent=s.running?s.progress:s.result?[(s.result.ok?'同步完成':'有步骤未完成'),...s.result.lines].join('\n'):''
+ $('#linkError').textContent=!s.choices.length&&!usb?'未找到可用网络。仍可用数据线同步。':''
+}
+async function phoneCommand(action='status'){
+ if(linkBusy)return
+ linkBusy=true;clearTimeout(linkTimer)
+ try{
+  const old=hubState
+  hubState=await api('/api/phone',{action,host:$('#nic').value})
+  drawHub(hubState)
+  if(old.running&&!hubState.running)await load()
+ }catch(e){$('#linkError').textContent=e.message}
+ finally{
+  linkBusy=false
+  if($('#hub').open||hubState.running||hubState.active)linkTimer=setTimeout(()=>phoneCommand(),$('#hub').open?2000:10000)
+ }
+}
+function openHub(){
+ pane(!!hubState.running);$('#hub').showModal();phoneCommand()
+}
+$('#phoneHub').onclick=openHub
+$('#hubClose').onclick=()=>$('#hub').close()
+$('#hub').onclose=()=>{$('#linkMore').open=false;if(!hubState.active&&!hubState.running)clearTimeout(linkTimer)}
+$('#wifiTab').onclick=()=>{pane(false);if(hubState.choices)drawHub(hubState)}
+$('#usbTab').onclick=()=>{pane(true);if(hubState.choices)drawHub(hubState)}
+$('#shareBtn').onclick=()=>phoneCommand(hubState.active?'stop':'start')
+$('#newPin').onclick=()=>phoneCommand('pin')
+$('#forgetPair').onclick=()=>{if(confirm('解除所有手机配对并停止连接？离线预览会保留。'))phoneCommand('forget')}
+$('#syncNow').onclick=()=>phoneCommand('sync')
+$('#wireRead').onclick=()=>phoneCommand(hubState.usb?'stop':'usb')
+async function nativePlay(x){
+ try{await api('/api/native',{id:x.id})}
+ catch(e){toast('本机播放器未能启动，正在使用兼容播放');openViewer(filtered.indexOf(x),true)}
+}
+$('#native').onclick=()=>{const v=$('#stage video');if(v)v.pause();nativePlay(filtered[viewIndex])}
+
+function toast(text){$('#toast').textContent=text;clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>$('#toast').textContent='',5500)}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Album-Token':token},body:JSON.stringify(body)}:{});const data=await r.json();if(!r.ok)throw Error(data.error||'操作失败');return data}
+async function load(){try{const d=await api('/api/library');token=d.token;rootPath=d.root;if(!d.ready){$('#subtitle').textContent='首次启动正在读取拍摄时间，请稍候…';setTimeout(load,1500);return}revision=d.revision;library=d.items;ordered.clear();albumCache=sourceCache=null;videoCount=library.reduce((n,x)=>n+Number(!!x.video),0);documentIds=new Set(d.documents||JSON.parse($('#priorDocHints').textContent));$('#totalSide').textContent=library.length.toLocaleString()+' 个文件 · '+size(library.reduce((a,x)=>a+x.size,0));render();
+ if(initialLink){
+  const target=initialLink;initialLink=''
+  if(target==='phone')openHub()
+  else if(target==='people')$('#people').click()
+  else if(/^(video|play)-[a-f0-9]{24}$/.test(target)){
+   const [action,id]=target.split('-')
+   const i=filtered.findIndex(x=>x.id===id&&x.video)
+   if(i>=0){openViewer(i,action==='play')}else toast('视频已移动或不在相册中')
+  }
+ }
+ if(d.scanning)setTimeout(load,1500);else offerGuide()}catch(e){toast('连接失败，请重新双击“打开相册”')}}
+function albumTitle(path){
+ const leaf=path.split('/').pop()||'根目录'
+ const labels={Camera:'相机',Screenshot:'屏幕截图',Screenshots:'屏幕截图',ScreenRecords:'屏幕录制',ScreenRecorder:'屏幕录制',Download:'下载',BaiduNetdisk:'百度网盘',DCIM:'相机目录',Pictures:'图片',Movies:'影片'}
+ return Object.hasOwn(labels,leaf)?labels[leaf]:leaf
+}
+function albums(){if(albumCache)return albumCache;const m=new Map();for(const x of library){if(!m.has(x.album))m.set(x.album,[]);m.get(x.album).push(x)}const rank=a=>a.endsWith('/DCIM/Camera')?0:a.includes('/DCIM/MyAlbums/')?1:a.includes('Screenshots')?2:a.includes('/Pictures/')?3:4;return albumCache=[...m].sort((a,b)=>rank(a[0])-rank(b[0])||a[0].localeCompare(b[0],'zh-CN'))}
+let source='',revision=-1,ranking=null,visualText='',serial=0,visualStatus={}
+const sourceName=x=>x.path.split('/')[0]
+function sources(){
+ const counts=sourceCache||new Map()
+ if(!sourceCache){
+  for(const x of library){const key=sourceName(x);counts.set(key,(counts.get(key)||0)+1)}
+  sourceCache=counts
+ }
+ if(source&&!counts.has(source))source=''
+ $('#sources').innerHTML=[...counts].sort(([a],[b])=>a==='手机'?-1:b==='手机'?1:a.localeCompare(b,'zh-CN')).map(([a,n])=>
+ `<button class="nav ${source===a?'active':''}" data-source="${esc(a)}"><i>▱</i><span>${esc(a)}</span><small>${n}</small></button>`).join('')
+}
+function resetVisual(){
+ serial++; selected.clear();selecting=false;ranking=null;visualText='';$('#visualQuery').value='';$('#runSearch').disabled=false
+}
+let initialLink=location.hash.slice(1),peopleData=null,person=null,showSingles=false,rootPath='',peopleBusy=false
+window.addEventListener('hashchange',()=>{
+ if(!location.hash)return
+ if($('#viewer').open)closeViewer()
+ initialLink=location.hash.slice(1)
+ navigate('all')
+ load()
+})
+async function fetchPeople(){
+ if(peopleBusy)return
+ peopleBusy=true
+ try{
+  peopleData=await api('/api/people')
+  if(mode==='people'&&!person){render();if(touring)placeGuide()}
+ }catch(e){toast(e.message)}finally{peopleBusy=false}
+}
+let correctionIds=[],correctionTarget=null
+let adding=false,chosenPeople=new Set(),additionData=null,addRequest=0
+function addCount(){
+ $('#applyCorrection').disabled=!chosenPeople.size
+ $('#applyCorrection').textContent=chosenPeople.size?'添加到 '+chosenPeople.size+' 个人物':'确认添加'
+}
+async function addDialog(one){
+ if(busy)return
+ const ids=one?[filtered[viewIndex].id]:[...selected]
+ const photos=new Set(library.filter(x=>!x.video).map(x=>x.id))
+ correctionIds=ids.filter(id=>photos.has(id))
+ if(!correctionIds.length)return
+ const request=++addRequest
+ adding=true;chosenPeople.clear();additionData=null
+ $('#correctionTitle').textContent='添加到人物'
+ $('#correctionHint').textContent='已选 '+correctionIds.length+' 张照片'+(ids.length>correctionIds.length?'，已跳过 '+(ids.length-correctionIds.length)+' 个视频':'')+'。可多选头像，每张照片都会添加到所选人物，已有归属不变。'
+ $('#targetSearch').value=''
+ $('#targetSearch').hidden=$('#targetFaces').hidden=false
+ $('#targetFaces').textContent='正在读取人物…'
+ $('#correctionError').textContent=''
+ addCount()
+ $('#correction').showModal()
+ try{
+  const data=await api('/api/people')
+  if(request!==addRequest||!adding||!$('#correction').open)return
+  additionData=data
+  const picked=new Set(correctionIds)
+  for(const g of data.groups)g.present=g.ids.filter(k=>picked.has(k)).length
+  drawTargets()
+  $('#targetFaces').scrollTop=0
+ }catch(e){$('#targetFaces').textContent=e.message}
+}
+async function saveAddition(){
+ if(busy||!chosenPeople.size||!additionData)return
+ busy=true
+ $('#applyCorrection').disabled=true
+ const count=chosenPeople.size
+ try{
+  peopleData=await api('/api/person-correct',{revision:additionData.revision,ids:correctionIds,addTo:[...chosenPeople]})
+  $('#correction').close()
+  const msg='已添加到 '+count+' 个人物'
+  if($('#viewer').open){
+   $('#viewerAdd').textContent=msg
+   setTimeout(()=>$('#viewerAdd').textContent='添加到人物',2200)
+  }else{
+   selected.clear();selecting=false;render();toast(msg+'，可在人物相册撤销')
+  }
+ }catch(e){$('#correctionError').textContent=e.message}
+ finally{busy=false;$('#applyCorrection').disabled=false}
+}
+$('#viewerAdd').onclick=()=>addDialog(true)
+$('#batchAdd').onclick=()=>addDialog(false)
+function drawTargets(){
+ const q=$('#targetSearch').value.trim().toLowerCase()
+ const data=adding?additionData:peopleData
+ if(!data)return
+ const groups=data.groups.filter(g=>(adding||g.id!==person.id)&&g.name.toLowerCase().includes(q))
+ $('#targetFaces').innerHTML=groups.map(g=>{
+  const exists=adding&&g.present===correctionIds.length
+  const label=exists?'已添加':adding&&g.present?'已有 '+g.present+' / '+correctionIds.length+' 张':g.ids.length+' 张照片'
+  return `<button class="face" data-target="${g.id}" ${exists?'disabled':''} aria-pressed="${adding?chosenPeople.has(g.id):correctionTarget===g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${g.cover}"></div><strong>${esc(g.name||'未命名')}</strong><span>${label}</span></button>`
+ }).join('')||'<p>没有匹配的人物</p>'
+}
+
+function correctionDialog(assign,one){
+ adding=false;addRequest++
+ if(!person)return
+ correctionIds=one?[filtered[viewIndex].id]:[...selected]
+ correctionTarget=null
+ $('#correctionTitle').textContent=assign?'归到其他人物':'移出此人物？'
+ $('#correctionHint').textContent='已选 '+correctionIds.length+' 张照片。'+(assign?'选一个头像，照片会从当前人物转到所选人物。':'照片将从当前人物分组中移出。')+'其他人物的归属和原文件都不变。'
+ $('#targetSearch').value=''
+ $('#targetSearch').hidden=$('#targetFaces').hidden=!assign
+ $('#applyCorrection').disabled=assign
+ $('#applyCorrection').textContent=assign?'确认归入':'确认移出'
+ $('#correctionError').textContent=''
+ if(assign)drawTargets()
+ else $('#targetFaces').innerHTML=''
+ $('#correction').showModal()
+}
+$('#targetSearch').oninput=()=>{if(adding){drawTargets();return}correctionTarget=null;$('#applyCorrection').disabled=true;drawTargets()}
+$('#targetFaces').onclick=e=>{
+ const btn=e.target.closest('[data-target]')
+ if(!btn)return
+ if(adding){
+  const key=btn.dataset.target
+  if(chosenPeople.has(key))chosenPeople.delete(key);else chosenPeople.add(key)
+  btn.setAttribute('aria-pressed',chosenPeople.has(key))
+  addCount();return
+ }
+ $('#targetFaces [aria-pressed="true"]')?.setAttribute('aria-pressed','false')
+ btn.setAttribute('aria-pressed','true')
+ correctionTarget=btn.dataset.target
+ $('#applyCorrection').disabled=false
+}
+async function correctPeople(undo){
+ if(busy)return
+ if(undo&&!confirm('撤销最近一次人物修正？该操作会恢复上次修正前的照片归属。'))return
+ busy=true
+ const old=person?.id
+ try{
+  const result=await api('/api/person-correct',undo?{revision:peopleData.revision,undo:true}:{revision:peopleData.revision,source:old,target:correctionTarget,ids:correctionIds})
+  if($('#correction').open)$('#correction').close()
+  if($('#viewer').open)closeViewer()
+  peopleData=result
+  person=result.groups.find(g=>g.id===old)||null
+  if(!person)showSingles=true
+  selected.clear();selecting=false;query='';$('#search').value='';render()
+  toast(undo?'已撤销最近一次人物修正':correctionTarget?'已归到所选人物，原文件未变':'已从该人物移出，原文件未变')
+ }catch(e){if(undo)toast(e.message);else $('#correctionError').textContent=e.message}
+ finally{busy=false}
+}
+$('#applyCorrection').onclick=()=>adding?saveAddition():correctPeople(false)
+$('#undoPerson').onclick=()=>correctPeople(true)
+$('#assignPerson').onclick=()=>correctionDialog(true,false)
+$('#removePerson').onclick=()=>correctionDialog(false,false)
+$('#viewerAssign').onclick=()=>correctionDialog(true,true)
+$('#viewerRemove').onclick=()=>correctionDialog(false,true)
+
+
+function showPeople(){
+ filtered=[]
+ $('#select').hidden=$('#sort').hidden=true
+ $('#search').placeholder='搜索人物名字'
+ $('#title').textContent='人物相册'
+ if(!peopleData){$('#subtitle').textContent='正在读取本机人物索引…';$('#content').innerHTML='';$('#count').textContent='';return}
+ const {done,total,groups,failed}=peopleData
+ $('#subtitle').textContent=(done<total?'已分析 '+done+' / '+total+' 张照片':'')+(failed?' · '+failed+' 张未能分析':'')
+ const gg=groups.filter(g=>(showSingles||g.edited||g.ids.length>1||g.name)&&g.name.toLowerCase().includes(query.toLowerCase().trim()))
+ $('#count').textContent=gg.length+' 组人物'
+ $('#singles').textContent=showSingles?'隐藏单张分组':'显示单张分组'
+ $('#content').innerHTML='<div class="faces">'+gg.map(g=>`<button class="face" data-person="${g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${g.cover}"></div><strong>${esc(g.name||'未命名')}</strong><span>${g.ids.length} 张照片</span></button>`).join('')+'</div>'+(!gg.length?'<div class="empty">暂无匹配的人物，可尝试显示单张分组</div>':'')
+}
+document.addEventListener('load',e=>{
+ const im=e.target
+ if(!im.dataset?.box||!im.naturalWidth)return
+ const [x,y,w,h]=im.dataset.box.split(',').map(Number), ratio=im.naturalWidth/im.naturalHeight
+ const width=Math.max(1,ratio,1/(1.7*Math.max(w,h/ratio))),height=width/ratio
+ const offset=(mid,n)=>Math.max(1-n,Math.min(0,.5-mid*n))*100+'%'
+ Object.assign(im.style,{width:width*100+'%',left:offset(x+w/2,width),top:offset(y+h/2,height),visibility:'visible'})
+},true)
+$('#people').onclick=()=>{navigate('people');fetchPeople()}
+$('#singles').onclick=()=>{showSingles=!showSingles;render()}
+$('#peopleBack').onclick=()=>$('#people').click()
+$('#namePerson').onclick=()=>{$('#personName').value=person.name;$('#nameDialog').showModal()}
+$('#saveName').onclick=async()=>{
+ const name=$('#personName').value.trim()
+ if(name&&peopleData.groups.some(g=>g!==person&&g.name===name)&&!confirm('与已有的“'+name+'”合并？合并后无法一键拆分。'))return
+ try{
+  await api('/api/person-name',{id:person.id,name})
+  $('#nameDialog').close()
+  navigate('people');await fetchPeople()
+ }catch(e){toast(e.message)}
+}
+$('#copyPath').onclick=async()=>{
+ try{await navigator.clipboard.writeText(fullPath(filtered[viewIndex]));$('#copyPath').textContent='已复制'}
+ catch{$('#copyPath').textContent='请复制下方路径'}
+ setTimeout(()=>$('#copyPath').textContent='复制路径',2200)
+}
+$('#reveal').onclick=async()=>{
+ const target=filtered[viewIndex]
+ try{
+  const result=await api('/api/reveal',{id:target.id})
+  if(target.id!==filtered[viewIndex]?.id)return
+  $('#reveal').textContent=result.selected?'已选中文件':'未确认选中，请重试'
+  setTimeout(()=>$('#reveal').textContent='打开并选中文件',2300)
+ }
+ catch(e){$('#details').textContent=e.message+' · '+fullPath(filtered[viewIndex])}
+}
+function fullPath(x){return rootPath+'\\'+x.path.replaceAll('/','\\')}
+function stopMedia(){
+ const im=$('#stage img')
+ if(im){im.onload=im.onerror=null;im.removeAttribute('src')}
+ const v=$('#stage video')
+ if(v){v.pause();v.removeAttribute('src');v.load()}
+}
+function playMode(v,x,compat){
+ if(!v.isConnected)return
+ const url=(compat?'/play/':'/media/')+x.id
+ $('#compat').textContent=compat?'原始播放':'兼容播放'
+ v.src=url
+ const active=()=>v.isConnected&&v.getAttribute('src')===url
+ let timer
+ const fallback=()=>{
+  if(!active())return
+  clearTimeout(timer)
+  if(!compat)playMode(v,x,true)
+  else $('#details').textContent='请点击上方「本机播放」直接读取原件 · '+fullPath(x)
+ }
+ const watch=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(active()&&!v.paused&&!v.ended&&v.readyState<3)fallback()},compat?20000:6000)}
+ v.onerror=fallback
+ v.onwaiting=watch
+ v.onplaying=v.onpause=()=>clearTimeout(timer)
+ v.play().catch(e=>{if(!active())return
+  if(e.name==='NotSupportedError')fallback()
+  if(e.name==='NotAllowedError')$('#details').textContent='点击视频上的播放按钮开始播放 · '+fullPath(x)
+ })
+ watch()
+}
+
+
+let albumReturnY=0
+$('#backAlbums').onclick=()=>{navigate('albums');window.scrollTo({top:albumReturnY,behavior:'instant'})}
+function navigate(next,a='',folder=''){
+ if(mode==='albums'&&a)albumReturnY=window.scrollY
+ searchBar(false);if(folder)$('#folders').open=true
+ person=null;resetVisual();mode=next;source=folder;album=a;query='';$('#search').value='';selected.clear();selecting=false;limit=PAGE
+ if(mode==='trash')loadTrash();else render()
+ window.scrollTo(0,0)
+}
+let matchIds=null,terms=[],albumCache=null,sourceCache=null,videoCount=0
+const ordered=new Map()
+function orderedFiles(sort){
+ if(!ordered.has(sort)){
+  const cmp=sort==='name'?compareNames:sort==='old'?(a,b)=>a.date.localeCompare(b.date):(a,b)=>b.date.localeCompare(a.date)
+  ordered.set(sort,library.slice().sort(cmp))
+ }
+ return ordered.get(sort)
+}
+function matching(x){
+ if(mode==='docs'&&!documentIds.has(x.id))return false
+ if(matchIds&&!matchIds.has(x.id))return false
+ if(source&&sourceName(x)!==source||album&&x.album!==album||mode==='videos'&&!x.video)return false
+ if(ranking&&!ranking.has(x.id))return false
+ if(!terms.length)return true
+ const words=(x.path.replace(/^手机\/导入\//,'手机/')+' '+x.date+' '+(x.video?'视频':'照片 图片')+' '+(x.album.endsWith('/Camera')?'相机':'')+' '+albumTitle(x.album)).toLowerCase()
+ return terms.every(k=>words.includes(k))
+}
+async function searchVisual(){
+ const text=$('#visualQuery').value.trim()
+ if(!text){resetVisual();selected.clear();selecting=false;render();return}
+ const request=++serial
+ $('#runSearch').disabled=true
+ try{
+  const ids=await api('/api/visual',{text})
+  if(request!==serial)return
+  ranking=new Map(ids.map((id,i)=>[id,i]));visualText=text;limit=PAGE;selected.clear();selecting=false;render()
+ }catch(e){if(request===serial)toast(e.message)}
+ finally{if(request===serial)$('#runSearch').disabled=false}
+}
+function visualHint(){
+ const {done,total,failed,error}=visualStatus
+ $('#visualStatus').textContent=error||(!total?'正在准备本机画面搜索…':done+failed<total?'已分析 '+done+' / '+total+' 张，当前可搜已分析的照片':(failed?failed+' 张无法分析':''))
+}
+async function checkUpdates(){
+ if(!document.hidden)refreshDays()
+ if(document.hidden||busy||selecting||document.querySelector('dialog[open]'))return
+ try{
+  const d=await api('/api/status');$('#phoneHub').classList.toggle('active',!!d.phone); if(mode==='people'&&!person&&(!peopleData||peopleData.done<peopleData.total||d.revision!==revision))fetchPeople()
+  visualStatus=d.visual;visualHint()
+  if(!touring&&d.revision!==revision&&!d.scanning&&mode!=='trash'&&!selecting&&!busy&&!$('#viewer').open)await load()
+ }catch{}
+}
+setInterval(checkUpdates,6000)
+document.addEventListener('visibilitychange',checkUpdates)
+$('#visualForm').onsubmit=e=>{e.preventDefault();searchVisual()}
+$('#resetVisual').onclick=()=>{resetVisual();render()}
+$('#visualQuery').oninput=e=>{
+ serial++;$('#runSearch').disabled=false
+ if(!e.target.value){resetVisual();render()}
+}
+$('#sources').onclick=e=>{const b=e.target.closest('[data-source]');if(b)navigate('all','',b.dataset.source)}
+$('#timeline').onclick=()=>{mode=mode==='dates'?'all':'dates';limit=PAGE;render()}
+$('#visual').onclick=()=>{navigate('visual');$('#visualQuery').focus()}
+$('#findHere').onclick=()=>{
+ const a=album,f=source
+ navigate('visual',a,f)
+ $('#visualQuery').focus()
+}
+
+function renderNav(){
+ if(mode==="trash")searchBar(false)
+ hideRail()
+ $('#undoPerson').hidden=mode!=='people'||!peopleData?.canUndo
+ for(const id of ['move','delete','viewerMove','viewerDelete'])$('#'+id).hidden=!!person
+ for(const id of ['assignPerson','removePerson','viewerAssign','viewerRemove'])$('#'+id).hidden=!person
+ $('#people').classList.toggle('active',mode==='people')
+ $('#peopleBack').hidden=$('#namePerson').hidden=!person
+ $('#singles').hidden=mode!=='people'||!!person
+ $('#search').placeholder='文件名、相册、日期或视频'
+ sources()
+ $('#visual').classList.toggle('active',mode==='visual')
+ $('#visualForm').hidden=mode!=='visual'
+ $('#findHere').hidden=mode==='visual'||(!source&&!album)
+ $('#timeline').hidden=true
+ $('#timeline').textContent=mode==='dates'?'返回相册':'时间线'
+ visualHint()
+ $('#nav').innerHTML=[['all','▦'],['albums','▧'],['dates','◷'],['videos','▷'],['docs','▤']].map(([m,icon])=>`<button class="nav ${(mode===m&&!source&&!album||m==='albums'&&album)?'active':''}" data-nav="${m}"><i data-symbol="${m}"></i>${labels[m]}<small>${m==='docs'?documentIds.size:m==='albums'?albums().length:m==='videos'?videoCount:m==='all'?library.length:''}</small></button>`).join('');$('#trashnav').classList.toggle('active',mode==='trash');header()}
+const nearPhotos='IntersectionObserver' in window?new IntersectionObserver(events=>{
+ for(const event of events){
+  const img=event.target
+  if(!img.isConnected)continue
+  if(event.isIntersecting){
+   if(!img.hasAttribute('src'))img.src=img.dataset.preview
+  }else if(img.hasAttribute('src'))img.removeAttribute('src')
+ }
+},{rootMargin:'760px 0px'}):null
+function thumb(x,windowed=false){return `<img ${windowed&&nearPhotos?'data-preview':'src'}="/thumb/${x.id}" loading="lazy" decoding="async" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'fallback',textContent:'${x.video?'▷ 视频':'▧ 图片'} · 点击查看'}))">`}
+function videoTime(n){
+ if(!Number.isInteger(n)||n<1)return '视频'
+ const fmt=s=>String(s).padStart(2,'0')
+ return (n>=3600?Math.floor(n/3600)+':':'')+fmt(Math.floor(n/60)%60)+':'+fmt(n%60)
+}
+const fileOrder=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
+function initial(name){
+ const c=name.normalize('NFKC').charAt(0).toUpperCase()
+ return /^[A-Z0-9]$/.test(c)?c:/^\p{Script=Han}$/u.test(c)?'汉':'#'
+}
+function compareNames(a,b){
+ const aKey=a.initialKey??=initial(a.name),bKey=b.initialKey??=initial(b.name)
+ if(aKey!==bKey)return aKey<bKey?-1:1
+ return fileOrder.compare(a.name,b.name)||fileOrder.compare(a.path,b.path)||a.id.localeCompare(b.id)
+}
+function currentSort(){
+ const value=$('#sort').value
+ return mode==='dates'&&value==='name'?'new':value
+}
+function filenameCaption(x){
+ if(ranking||currentSort()!=='name')return ''
+ const split=x.name.length>14?x.name.length-8:x.name.length
+ return `<span class="fileCaption"><bdi>${esc(x.name.slice(0,split))}</bdi><bdi class="suffix">${esc(x.name.slice(split))}</bdi></span>`
+}
+function tile(x){return `<button class="tile ${selected.has(x.id)?'selected':''}" data-id="${x.id}" title="${esc(x.name)}" aria-label="${esc(x.name)}">${thumb(x,true)}${filenameCaption(x)}<span class="check">${selected.has(x.id)?'✓':''}</span>${x.video?'<span class="badge">▷ '+videoTime(x.seconds)+'</span>':''}</button>`}
+function render(){
+ matchIds=person?new Set(person.ids):null
+ terms=query.trim()?query.trim().toLowerCase().split(/\s+/):[]
+ nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();$('#title').textContent=mode==='visual'&& (album||source)?albumTitle(album||source)+' · 画面搜索':album?albumTitle(album):source||labels[mode];$('#sort option[value="name"]').disabled=mode==='dates'
+
+ $('#sort').hidden=!!ranking||mode==='albums'||mode==='trash';$('#select').hidden=mode==='albums'||mode==='trash';selectionUI();$('#search').disabled=mode==='trash';if(mode==='trash')return;
+ if(mode==='people'&&!person)return showPeople()
+ if(person)$('#title').textContent=person.name||'未命名人物'
+ if(mode==='albums'&&!album){let aa=albums().map(([a,items])=>[a,items.filter(matching)]).filter(([,items])=>items.length);$('#subtitle').textContent='';$('#count').textContent=aa.length+' 个相册';$('#content').innerHTML='<div class="albums">'+aa.map(([a,items])=>{const cover=items.reduce((a,b)=>Boolean(a.video)!==Boolean(b.video)?(a.video?b:a):b.date>a.date?b:a);const videos=items.filter(x=>x.video).length;return `<button class="album" title="${esc(a)}" data-album="${esc(a)}"><div class="cover">${documentIds.has(cover.id)||/卡证|证件|卡包|钱包/.test(albumTitle(a))?'<span class="doc-cover"><svg width="50" height="50" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4" fill="none"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8" cy="10" r="2"/><path d="M5 16q3-5 6 0M14 10h5m-5 4h4"/></svg></span>':thumb(cover)}</div><h3>${esc(albumTitle(a))}</h3><p>${items.length} 项${videos?' · '+videos+' 个视频':''}</p></button>`}).join('')+'</div>';return}
+ if(mode==='visual'&&!ranking){
+  filtered=[];$('#select').hidden=true;$('#sort').hidden=true;$('#count').textContent=''
+  $('#subtitle').textContent=album?albumTitle(album):source||''
+  $('#content').innerHTML='<div class="empty">试试这些画面<br><button data-example="猫">猫</button> <button data-example="海边">海边</button> <button data-example="多人合照">多人合照</button></div>';return
+ }
+ const sort=currentSort()
+ filtered=ranking?library.filter(matching).sort((a,b)=>ranking.get(a.id)-ranking.get(b.id)).slice(0,60):orderedFiles(sort).filter(matching)
+ $('#subtitle').textContent=mode==='docs'?'本地初筛 · 手机清理时默认保留':person?'':ranking?'“'+visualText+'” · 相似照片':'';$('#count').textContent=filtered.length.toLocaleString()+' 项'+(!ranking&&sort==='name'?' · 按文件名':'');
+ $('#content').replaceChildren()
+ prepareDays()
+ if(!filtered.length)$('#content').innerHTML='<div class="empty">没有匹配的照片或视频</div>'
+ if(!ranking)initRail(sort==='name')
+ if(filtered.length)buildSheet()
+}
+const rail=$('#calendarRail')
+let months=[],currentMonth=0,dragging=false,scrollFrame=0,landedAt=null
+function hideRail(){
+ sheet=null
+ landedAt=null;rail.hidden=true;months=[];currentMonth=0
+ rail.classList.remove('single','names');$('#marks').classList.remove('compact')
+ $('#marks').replaceChildren();rail.tickHTML=null;dragging=false;rail.classList.remove('drag');document.body.classList.remove('dated')
+}
+const dayLocations=new Map()
+function byDay(){return !ranking&&currentSort()!=='name'}
+function prepareDays(){
+ dayLocations.clear()
+ for(const x of filtered){
+  if(!x.place)continue
+  const d=x.date.slice(0,10)
+  if(!dayLocations.has(d))dayLocations.set(d,new Set())
+  dayLocations.get(d).add(x.place)
+ }
+}
+let dayKey='',dayTimer
+function refreshDays(){
+ const now=new Date(),key=now.toDateString()+'|'+now.getTimezoneOffset()
+ if(key!==dayKey){
+  dayKey=key
+  document.querySelectorAll('.datehead h2[title]').forEach(el=>{el.textContent=relativeDay(el.title)})
+ }
+ clearTimeout(dayTimer)
+ if(!document.hidden)dayTimer=setTimeout(refreshDays,Math.max(100,new Date(now.getFullYear(),now.getMonth(),now.getDate()+1)-now+50))
+}
+document.addEventListener('visibilitychange',refreshDays)
+window.addEventListener('pageshow',refreshDays)
+window.addEventListener('focus',refreshDays)
+refreshDays()
+function relativeDay(d){
+ const local=new Date(d+'T00:00:00'),now=new Date(),prior=new Date()
+ prior.setDate(now.getDate()-1)
+ let date=local.getFullYear()+'年'+(local.getMonth()+1)+'月'+local.getDate()+'日'
+ if(local.toDateString()===now.toDateString())date='今天'
+ else if(local.toDateString()===prior.toDateString())date='昨天'
+ return date
+}
+function dayCaption(d){
+ const date=relativeDay(d)
+ const labels=Array.from(dayLocations.get(d)||[])
+ const title=labels.slice(0,2).join('、')+(labels.length>2?' 等'+labels.length+'地':'')
+ return '<div class="datehead"><h2 title="'+esc(d)+'">'+esc(date)+'</h2>'+(title?'<span title="'+esc(labels.join('、'))+'">· '+esc(title)+'</span>':'')+'</div>'
+}
+// Keep the full ordering in filtered. Only mount rows near the viewport.
+let sheet=null
+function buildSheet(){
+ const node=document.createElement('div')
+ node.className='photoSheet'
+ $('#content').append(node)
+ sheet={node,rows:[],mounted:new Map(),cols:0,pitch:0,indices:[],dates:byDay(),names:!ranking&&currentSort()==='name'}
+ updateSheet(false)
+}
+function rowAt(rows,y){
+ let l=0,r=rows.length-1
+ while(l<r){
+  const m=(l+r+1)>>1
+  if(rows[m].y<=y)l=m;else r=m-1
+ }
+ return l
+}
+function updateSheet(resizing=true){
+ const s=sheet
+ if(!s||!s.node.isConnected)return
+ const box=s.node.getBoundingClientRect()
+ const width=box.width
+ if(!width)return
+ const gap=10,cols=Math.max(1,Math.floor((width+gap)/(Number($('#density').value)+gap)))
+ const pitch=(width+gap)/cols
+ let y=-box.top
+ if(s.cols!==cols||s.pitch!==pitch){
+  const anchor=resizing&&s.rows.length&&y>0?s.rows[rowAt(s.rows,y)]:null
+  const fraction=anchor?Math.min(1,(y-anchor.y)/anchor.h):0
+  if(s.cols!==cols){
+   s.rows=[];s.indices=[]
+   for(let i=0;i<filtered.length;){
+    let end=i+1
+    const day=filtered[i].date.slice(0,10)
+    if(s.names){
+     const group=initial(filtered[i].name)
+     while(end<filtered.length&&initial(filtered[end].name)===group)end++
+     s.rows.push({day:group,start:i})
+    }else if(!s.dates)end=filtered.length
+    else while(end<filtered.length&&filtered[end].date.startsWith(day))end++
+    if(s.dates)s.rows.push({day,start:i})
+    for(;i<end;){
+     const stop=Math.min(end,i+cols)
+     for(let j=i;j<stop;j++)s.indices[j]=s.rows.length
+     s.rows.push({start:i,end:stop})
+     i=stop
+    }
+   }
+   s.cols=cols
+   s.node.style.setProperty('--cols',cols)
+  }
+  s.pitch=pitch
+  let height=0
+  for(const row of s.rows){
+   row.y=height
+   row.h=row.day?(height?74:42):pitch
+   height+=row.h
+  }
+  s.node.style.height=height+'px'
+  if(anchor){
+   let k=s.indices[anchor.start]
+   if(anchor.day&&k>0)k--
+   const target=s.rows[k]
+   const atEnd=box.bottom<=Math.max(innerHeight,s.viewportHeight||0)+1
+   const next=atEnd?height:target.y+target.h*fraction
+   if(Math.abs(next-y)>1){
+    window.scrollTo(0,Math.max(0,scrollY+next-y))
+    y=-s.node.getBoundingClientRect().top
+   }
+  }
+ }
+ s.viewportHeight=innerHeight
+ const buffer=Math.min(420,Math.max(240,pitch*1.4))
+ const start=rowAt(s.rows,y-buffer),end=rowAt(s.rows,y+innerHeight+buffer)
+ const keep=new Set()
+ let next=null
+ for(let i=end;i>=start;i--){
+  const row=s.rows[i],key=row.day?'d'+row.start:'p'+row.start+'-'+row.end
+  keep.add(key)
+  let el=s.mounted.get(key)
+  if(!el){
+   if(row.day){
+    const tmp=document.createElement('template')
+    tmp.innerHTML=s.names?'<div class="nameHead">'+esc(row.day==='汉'?'中文':row.day==='#'?'# · 符号与其他':row.day)+'</div>':dayCaption(row.day)
+    el=tmp.content.firstElementChild
+   }else{
+    el=document.createElement('div')
+    el.className='grid'
+    el.innerHTML=filtered.slice(row.start,row.end).map(tile).join('')
+    if(nearPhotos)for(const img of el.querySelectorAll('img[data-preview]'))nearPhotos.observe(img)
+   }
+   s.node.insertBefore(el,next)
+   s.mounted.set(key,el)
+  }
+  const top=(row.day&&row.start?row.y+32:row.y)+'px'
+  if(el.style.top!==top)el.style.top=top
+  next=el
+ }
+ for(const [key,el] of s.mounted){
+  if(keep.has(key))continue
+  if(nearPhotos)for(const img of el.querySelectorAll('img'))nearPhotos.unobserve(img)
+  el.remove();s.mounted.delete(key)
+ }
+ return s.rows[rowAt(s.rows,y+20)].start
+}
+function initRail(names){
+ rail.classList.toggle('names',names)
+ rail.setAttribute('aria-label',names?'按文件名开头跳转':'按月份跳转')
+ filtered.forEach((x,i)=>{const month=names?initial(x.name):x.date.slice(0,7);if(months.at(-1)?.month!==month)months.push({month,i})})
+ if(!months.length||(!names&&months.length<2))return
+ rail.classList.toggle('single',months.length===1)
+ rail.hidden=false;document.body.classList.add('dated');rail.setAttribute('aria-valuemax',months.length-1)
+ ticks();showMonth(0);followScroll()
+}
+function ticks(){
+ if(rail.hidden)return
+ const height=rail.clientHeight
+ const names=rail.classList.contains('names')
+ const marks=$('#marks')
+ marks.classList.toggle('compact',names&&height<17*(months.length-1))
+ let last=-99,html=''
+ months.forEach(({month},i)=>{
+  const y=i/Math.max(1,months.length-1)*height
+  if(names){
+   html+='<span data-index="'+i+'" style="top:'+y+'px">'+esc(month)+'</span>'
+   return
+  }
+  if(i&&months.length>12&&months[i-1].month.slice(0,4)===month.slice(0,4))return
+  if(y-last<33)return
+  last=y;html+='<span style="top:'+y+'px">'+esc(months.length>12?month.slice(0,4):month.slice(2).replace('-','.'))+'</span>'
+ })
+ if(rail.tickHTML!==html){rail.tickHTML=html;marks.innerHTML=html}
+ if(names)showMonth(currentMonth)
+}
+function showMonth(i){
+ if(!months[i])return
+ currentMonth=i
+ const label=rail.classList.contains('names')?({汉:'中文','#':'符号与其他'}[months[i].month]||months[i].month):months[i].month.replace('-','年')+'月'
+ if(rail.classList.contains('names')){
+  const marks=$('#marks'),active=marks.children[i]
+  marks.querySelector('.active')?.classList.remove('active')
+  active?.classList.add('active')
+  if(active&&marks.classList.contains('compact')){
+   if(active.offsetTop<marks.scrollTop)marks.scrollTop=active.offsetTop
+   else if(active.offsetTop+active.offsetHeight>marks.scrollTop+marks.clientHeight)
+    marks.scrollTop=active.offsetTop+active.offsetHeight-marks.clientHeight
+  }
+ }
+ $('#monthBubble').textContent=label
+ $('#monthBubble').style.top=$('#pin').style.top=i*100/Math.max(1,months.length-1)+'%'
+ rail.setAttribute('aria-valuenow',i);rail.setAttribute('aria-valuetext',label)
+}
+function jumpMonth(i){
+ if(!months[i])return
+ const k=months[i].i
+ if(!sheet)return
+ const row=sheet.rows[sheet.indices[k]-1]
+ scrollTo(0,k?scrollY+sheet.node.getBoundingClientRect().top+row.y+(sheet.names?12:18):0)
+ updateSheet()
+ landedAt=scrollY;showMonth(i)
+}
+function previewMonth(e){
+ const r=rail.getBoundingClientRect()
+ showMonth(Math.round(Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))*(months.length-1)))
+}
+$('#marks').onclick=e=>{
+ const mark=e.target.closest('.compact span[data-index]')
+ if(mark)jumpMonth(Number(mark.dataset.index))
+}
+rail.onpointerdown=e=>{if(e.button!==0||e.target.closest('#marks.compact'))return;dragging=true;rail.classList.add('drag');rail.setPointerCapture(e.pointerId);previewMonth(e)}
+rail.onpointermove=e=>{if(dragging)previewMonth(e)}
+rail.onpointerup=e=>{if(!dragging)return;previewMonth(e);dragging=false;rail.classList.remove('drag');jumpMonth(currentMonth)}
+rail.onpointercancel=()=>{dragging=false;rail.classList.remove('drag');followScroll()}
+rail.onkeydown=e=>{
+ let i=({ArrowUp:currentMonth-1,ArrowDown:currentMonth+1,Home:0,End:months.length-1})[e.key]
+ if(i!=null){e.preventDefault();jumpMonth(i)}
+}
+function followScroll(){
+ if(scrollFrame)return
+ scrollFrame=requestAnimationFrame(()=>{
+  scrollFrame=0
+  if(!sheet||!sheet.node.isConnected)return
+  const lo=updateSheet()
+  if(dragging||rail.hidden||landedAt===scrollY||lo==null)return
+  landedAt=null
+  let i=months.findLastIndex(m=>m.i<=lo)
+  if(scrollY>0&&innerHeight+scrollY>=document.documentElement.scrollHeight-2)i=months.length-1
+  if(i!==currentMonth)showMonth(Math.max(0,i))
+ })
+}
+addEventListener('scroll',followScroll,{passive:true})
+let tickFrame=0
+addEventListener('resize',()=>{
+ if(!tickFrame)tickFrame=requestAnimationFrame(()=>{tickFrame=0;ticks()})
+ followScroll()
+})
+function fileMenu(open){$('#fileMenu').hidden=!open;$('#moreFile').setAttribute('aria-expanded',String(open))}
+$('#moreFile').onclick=()=>fileMenu($('#fileMenu').hidden)
+$('#viewer').addEventListener('click',e=>{if(e.target.id!=='moreFile')fileMenu(false)})
+$('#viewer').addEventListener('close',()=>fileMenu(false))
+function selectionUI(){
+ $('#all').hidden=!selecting;$('#select').textContent=selecting?'完成':'选择';$('#selectionbar').hidden=!selected.size;$('#batchAdd').hidden=!!person||!selected.size||!library.some(x=>!x.video&&selected.has(x.id));$('#selectedCount').textContent='已选择 '+selected.size+' 项';document.body.classList.toggle('selecting',selecting);
+}
+function refreshSelection(){
+ if(!sheet?.node.isConnected){render();return}
+ selectionUI()
+ for(const tile of sheet.node.querySelectorAll('.tile')){
+  const active=selected.has(tile.dataset.id)
+  if(tile.classList.contains('selected')!==active){
+   tile.classList.toggle('selected',active)
+   tile.querySelector('.check').textContent=active?'✓':''
+  }
+ }
+}
+function toggleSelect(id){selected.has(id)?selected.delete(id):selected.add(id);refreshSelection()}
+let scalePhoto=1,shiftX=0,shiftY=0,dragPhoto=null
+let sampleBox=null,boxStart=null,sampleBusy=false,sampleGroup=null
+function exitSample(){
+ boxStart=sampleBox=null
+ $('#boxLayer')?.remove()
+ $('#sampleTools').hidden=true
+ $('#viewer').classList.remove('sampling')
+ $('#sampleName').value=''
+ $('#sampleNote').textContent=''
+ $('#sampleResult').hidden=true
+}
+function paintBox(){
+ const layer=$('#boxLayer')
+ if(!layer||!sampleBox)return
+ const rect=$('#stage img').getBoundingClientRect(),base=layer.getBoundingClientRect()
+ const [x,y,w,h]=sampleBox
+ Object.assign($('#faceBox').style,{display:'block',left:rect.left-base.left+x*rect.width+'px',top:rect.top-base.top+y*rect.height+'px',width:w*rect.width+'px',height:h*rect.height+'px'})
+}
+function boxPoint(e){
+ const r=$('#stage img').getBoundingClientRect()
+ const clamp=x=>Math.max(0,Math.min(1,x))
+ return [clamp((e.clientX-r.left)/r.width),clamp((e.clientY-r.top)/r.height)]
+}
+$('#newFace').onclick=()=>{
+ const im=$('#stage img')
+ if(im?.dataset.fit)im.fullSize()
+ if(!im?.naturalWidth){$('#details').textContent='请等待照片加载完成';return}
+ exitSample()
+ $('#stage').insertAdjacentHTML('beforeend','<div id="boxLayer"><div id="faceBox"></div></div>')
+ $('#viewer').classList.add('sampling')
+ $('#sampleTools').hidden=false
+ $('#sampleNote').textContent='拖动框住一个人的整张脸，尽量贴近额头、双颊和下巴。可重新拖动画框。'
+ $('#saveSample').disabled=true
+ const layer=$('#boxLayer')
+ layer.onpointerdown=e=>{
+  if(e.button!==0||sampleBusy)return
+  const r=im.getBoundingClientRect()
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)return
+  boxStart=boxPoint(e);sampleBox=null
+  $('#faceBox').style.display='none'
+  $('#saveSample').disabled=true
+  layer.setPointerCapture(e.pointerId)
+ }
+ layer.onpointermove=e=>{
+  if(!boxStart||sampleBusy)return
+  const [x,y]=boxPoint(e),[a,b]=boxStart
+  sampleBox=[Math.min(x,a),Math.min(y,b),Math.abs(x-a),Math.abs(y-b)]
+  paintBox()
+ }
+ layer.onpointerup=e=>{
+  if(!boxStart)return
+  layer.onpointermove(e);boxStart=null
+  const ok=sampleBox&&sampleBox[2]*im.naturalWidth>=20&&sampleBox[3]*im.naturalHeight>=20
+  $('#saveSample').disabled=!ok
+  $('#sampleNote').textContent=ok?'输入新名字，或用已有名字补充样本。请核对自动匹配的结果。':'框选范围太小，请重新拖动或换一张清晰照片。'
+  if(ok)$('#sampleName').focus()
+ }
+ layer.onpointercancel=()=>{boxStart=null}
+}
+$('#cancelSample').onclick=exitSample
+$('#sampleName').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('#saveSample').click()}
+$('#saveSample').onclick=async()=>{
+ const name=$('#sampleName').value.trim()
+ if(!name){$('#sampleNote').textContent='请填写人物名字或昵称';$('#sampleName').focus();return}
+ if(!sampleBox||sampleBusy)return
+ const id=filtered[viewIndex].id
+ const body={id,name,box:sampleBox}
+ sampleBusy=true
+ for(const s of ['#saveSample','#cancelSample','#sampleName','#closeViewer'])$(s).disabled=true
+ $('#sampleNote').textContent='正在本机提取特征并匹配相册…'
+ try{
+  let data=await api('/api/person-sample',body)
+  if(data.confirm){
+   if(!confirm('已有同名人物「'+name+'」，将这张脸作为该人物的新样本？')){
+    $('#sampleNote').textContent='已取消，可改用其他名字。';return
+   }
+   data=await api('/api/person-sample',{...body,join:true})
+  }
+  peopleData=data.people
+  sampleGroup=peopleData.groups.find(g=>g.id===data.group)
+  if(person)person=peopleData.groups.find(g=>g.id===person.id)||sampleGroup
+  exitSample()
+  $('#details').textContent='已保存「'+name+'」，共 '+data.count+' 张。'+(data.aligned?'请核对结果，可在人物相册撤销。':'未能准确定位五官，已使用框选区域。建议再用同名补充清晰正脸。')
+  $('#sampleResult').hidden=false
+ }catch(e){$('#sampleNote').textContent=e.message}
+ finally{
+  sampleBusy=false
+  for(const s of ['#saveSample','#cancelSample','#sampleName','#closeViewer'])$(s).disabled=false
+ }
+}
+$('#sampleResult').onclick=()=>{
+ closeViewer();navigate('people');person=sampleGroup;render()
+}
+window.addEventListener('resize',paintBox)
+
+
+function applyZoom(){
+ const im=$('#stage img')
+ if(!im)return
+ const stage=$('#stage')
+ const mx=Math.max(0,(im.offsetWidth*scalePhoto-stage.clientWidth)/2)
+ const my=Math.max(0,(im.offsetHeight*scalePhoto-stage.clientHeight)/2)
+ shiftX=Math.min(mx,Math.max(-mx,shiftX))
+ shiftY=Math.min(my,Math.max(-my,shiftY))
+ im.style.transform=`translate(${shiftX}px,${shiftY}px) scale(${scalePhoto})`
+ im.style.cursor=dragPhoto?'grabbing':scalePhoto>1?'grab':'zoom-in'
+ $('#zoomReset').textContent=Math.round(scalePhoto*100)+'%'
+ $('#zoomOut').disabled=scalePhoto<=.25
+ $('#zoomIn').disabled=scalePhoto>=8
+}
+function zoomTo(value,e){
+ const box=$('#stage').getBoundingClientRect()
+ const next=Math.min(8,Math.max(.25,value)),factor=next/scalePhoto
+ const x=e?e.clientX-box.left-box.width/2:0,y=e?e.clientY-box.top-box.height/2:0
+ shiftX=x-(x-shiftX)*factor
+ shiftY=y-(y-shiftY)*factor
+ scalePhoto=next
+ if(next>1)$('#stage img')?.fullSize?.()
+ applyZoom()
+}
+function resetZoom(){shiftX=shiftY=0;scalePhoto=1;dragPhoto=null;applyZoom()}
+function bindZoom(){
+$('#zoomIn').onclick=()=>zoomTo(scalePhoto*1.25)
+$('#zoomOut').onclick=()=>zoomTo(scalePhoto/1.25)
+$('#zoomReset').onclick=resetZoom
+resetZoom()
+}
+// Move one column at a time so a wheel notch visibly changes a fluid grid.
+function stepDensity(direction){
+ if(!direction||!sheet?.node.isConnected||document.querySelector('dialog[open]')||$('#densityLabel').hidden)return
+ const range=$('#density'),width=sheet.node.getBoundingClientRect().width
+ const cols=n=>Math.max(1,Math.floor((width+10)/(n+10)))
+ let n=Number(range.value),before=cols(n)
+ while(direction>0?n<Number(range.max):n>Number(range.min)){
+  n+=direction*Number(range.step)
+  if(cols(n)!==before)break
+ }
+ if(cols(n)===before)return
+ range.value=n
+ range.dispatchEvent(new Event('input',{bubbles:true}))
+}
+window.albumWheel=stepDensity
+$('#densityLabel').title='滚轮调整大小 · 浏览照片时可按住 Ctrl 滚动'
+
+window.addEventListener('wheel',e=>{
+ if(!e.ctrlKey&&!e.target.closest?.('#densityLabel'))return
+ stepDensity(-Math.sign(e.deltaY))
+ e.preventDefault()
+ e.stopImmediatePropagation()
+},{capture:true,passive:false})
+$('#stage').addEventListener('wheel',e=>{
+ if($('#boxLayer')||!$('#stage img')||!e.deltaY)return
+ e.preventDefault()
+ zoomTo(scalePhoto*(e.deltaY<0?1.2:1/1.2),e)
+},{passive:false})
+$('#stage').ondblclick=e=>{
+ if(e.target.tagName==='IMG')scalePhoto===1?zoomTo(2,e):resetZoom()
+}
+$('#stage').onpointerdown=e=>{
+ if(e.target.tagName!=='IMG'||e.button!==0||scalePhoto<=1)return
+ dragPhoto={id:e.pointerId,x:e.clientX-shiftX,y:e.clientY-shiftY}
+ e.target.setPointerCapture(e.pointerId)
+ applyZoom()
+}
+$('#stage').onpointermove=e=>{
+ if(dragPhoto?.id!==e.pointerId)return
+ shiftX=e.clientX-dragPhoto.x;shiftY=e.clientY-dragPhoto.y;applyZoom()
+}
+$('#stage').onpointerup=$('#stage').onpointercancel=$('#stage').onlostpointercapture=()=>{dragPhoto=null;applyZoom()}
+window.addEventListener('resize',applyZoom)
+
+
+// Upgrade a fitted JPEG when a larger window or higher-DPI monitor needs more detail.
+let fitResizeTimer
+addEventListener('resize',()=>{
+ clearTimeout(fitResizeTimer)
+ if(!$('#stage img[data-fit]'))return
+ fitResizeTimer=setTimeout(()=>{
+  const im=$('#stage img[data-fit]')
+  if(!im?.naturalWidth)return
+  const stage=$('#stage')
+  if(Math.min((stage.clientWidth-130)/im.naturalWidth,stage.clientHeight/im.naturalHeight)*devicePixelRatio>1.01)im.fullSize()
+ },160)
+})
+function presentPhoto(x){
+ const stage=$('#stage'),im=stage.querySelector('img')
+ const thumb=document.querySelector('.tile[data-id="'+CSS.escape(x.id)+'"] img')
+ const preview=document.createElement('canvas')
+ preview.className='quickPreview'
+ preview.hidden=true
+ stage.append(preview)
+ const valid=()=>im.isConnected&&im.parentNode===stage
+ function draw(source){
+  if(!valid()||!preview.isConnected||!source.naturalWidth)return
+  preview.width=source.naturalWidth;preview.height=source.naturalHeight
+  preview.getContext('2d').drawImage(source,0,0)
+  preview.hidden=false
+ }
+ if(thumb?.complete&&thumb.naturalWidth)draw(thumb)
+ else{
+  const small=new Image()
+  small.onload=()=>draw(small)
+  small.src='/thumb/'+x.id
+ }
+ const status=document.createElement('button')
+ status.className='photoStatus';status.textContent='正在加载原图…';status.disabled=true
+ stage.append(status)
+ const finish=()=>{
+  if(!valid())return
+  im.style.visibility='visible'
+  status.remove();preview.remove();applyZoom()
+ }
+ im.onload=()=>im.decode().then(finish,finish)
+ im.onerror=()=>{
+  if(!valid())return
+  if(im.dataset.fit){im.fullSize();return}
+  if(!status.isConnected)stage.append(status)
+  status.textContent='原图加载失败 · 点击重试'
+  status.disabled=false
+  status.onclick=()=>openViewer(viewIndex)
+ }
+ const original='/media/'+x.id
+ const pixels=n=>Math.min(9999,Math.max(480,Math.ceil(n*devicePixelRatio)))
+ const fit=/\.jpe?g$/i.test(x.name)&&x.size>=1200000
+ im.fullSize=()=>{
+  if(!valid()||!im.dataset.fit)return
+  delete im.dataset.fit
+  im.src=original
+ }
+ if(fit){
+  status.textContent='正在加载高清预览…'
+  im.dataset.fit='1'
+  im.src='/fit/'+pixels(stage.clientWidth-130)+'x'+pixels(stage.clientHeight)+'/'+x.id
+ }else im.src=original
+}
+function openViewer(index,compatible=false){exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复适应窗口" aria-label="恢复适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open)$('#viewer').showModal()
+ $('#reveal').textContent='打开并选中文件'
+ if(!x.video){bindZoom();presentPhoto(x)}
+ if(x.video&&!touring)playMode($('#stage video'),x,compatible)
+}
+$('#compat').onclick=()=>{
+ const v=$('#stage video')
+ if(v)playMode(v,filtered[viewIndex],!v.getAttribute('src')?.startsWith('/play/'))
+}
+function closeViewer(){exitSample();if(/^#(video|play)-/.test(location.hash))history.replaceState(null,'',location.pathname);stopMedia();$('#stage').innerHTML='';$('#viewer').close()}
+function moveDialog(){
+ if(!selected.size)return
+ const list=$('#albumSelect'),search=$('#findAlbum'),create=$('#newAlbum'),confirm=$('#confirmMove')
+ const rows=albums().map(([path])=>({path,name:albumTitle(path),parts:path.split('/').slice(0,-1)}))
+ const update=()=>{confirm.disabled=!(create.value.trim()||list.value)}
+ function reset(){list.value='';list.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');update()}
+ function renderChoices(){
+  const q=search.value.trim().toLowerCase()
+  list.replaceChildren()
+  for(const row of rows){
+   if(!(row.name+' '+row.path).toLowerCase().includes(q))continue
+   const peers=rows.filter(r=>r!==row&&r.name===row.name)
+   const btn=document.createElement('button'),label=document.createElement('span')
+   btn.type='button';btn.title=row.path;btn.setAttribute('aria-pressed','false')
+   label.textContent=row.name
+   if(peers.length){
+    let n=1
+    while(n<=row.parts.length&&peers.some(r=>r.parts.slice(-n).join('/')===row.parts.slice(-n).join('/')))n++
+    const hint=document.createElement('small')
+    hint.textContent=n>row.parts.length?row.path:row.parts.slice(-n).join(' › ')
+    label.append(hint)
+   }
+   btn.append(label)
+   btn.onclick=()=>{reset();create.value='';list.value=row.path;btn.setAttribute('aria-pressed','true');update()}
+   list.append(btn)
+  }
+  if(!list.childElementCount)list.innerHTML='<p>没有匹配的相册</p>'
+  list.scrollTop=0
+ }
+ search.value=create.value='';reset();renderChoices()
+ search.oninput=()=>{create.value='';reset();renderChoices()}
+ create.oninput=reset
+ $('#moveDialog').showModal()
+}
+function deleteDialog(){if(!selected.size)return;$('#deleteText').textContent='将选中的 '+selected.size+' 个文件移入本地相册回收站。';$('#deleteDialog').showModal()}
+async function mutate(path,body,dialog){if(busy)return;busy=true;document.body.classList.add('busy');try{await api(path,body);if(dialog)$(dialog).close();selected.clear();selecting=false;await load();toast('操作完成')}catch(e){toast(e.message);await load()}finally{busy=false;document.body.classList.remove('busy')}}
+async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();$('#title').textContent=labels.trash;$('#subtitle').textContent='删除的文件保留在这里，可以恢复到原来的相册';$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');$('#count').textContent=trash.length+' 个文件';$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
+document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
+ if(card){person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
+ const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
+$('#search').addEventListener('input',e=>{selected.clear();query=e.target.value;limit=PAGE;render()});$('#clear').onclick=()=>{selected.clear();$('#search').value='';query='';render()};$('#sort').onchange=()=>{limit=PAGE;render();scrollTo(0,0)};$('#select').onclick=()=>{selecting=!selecting;if(!selecting)selected.clear();refreshSelection()};$('#all').onclick=()=>{for(const x of filtered)selected.add(x.id);refreshSelection()};$('#cancelSelect').onclick=()=>{selected.clear();selecting=false;refreshSelection()};$('#move').onclick=moveDialog;$('#delete').onclick=deleteDialog;$('#confirmMove').onclick=()=>mutate('/api/move',{ids:[...selected],album:$('#newAlbum').value.trim()||$('#albumSelect').value},'#moveDialog');$('#confirmDelete').onclick=()=>mutate('/api/delete',{ids:[...selected]},'#deleteDialog');$('#trashnav').onclick=()=>navigate('trash');$('#refresh').onclick=async()=>{try{await api('/api/rescan',{});toast('正在扫描新增文件…');setTimeout(load,1000)}catch(e){toast(e.message)}};$('#closeViewer').onclick=closeViewer;$('#viewer').addEventListener('cancel',e=>{e.preventDefault();if(!$('#fileMenu').hidden){fileMenu(false);return}if(!sampleBusy){if($('#boxLayer'))exitSample();else closeViewer()}});$('#viewerMove').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();moveDialog()};$('#viewerDelete').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();deleteDialog()};document.addEventListener('keydown',e=>{if(touring||$('#boxLayer')||$('#correction').open||!$('#viewer').open)return;if(e.key==='ArrowLeft')openViewer(viewIndex-1);if(e.key==='ArrowRight')openViewer(viewIndex+1)});
+const art={
+ all:'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M3 17l5-5 4 4 5-6 4 5 M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+ albums:'M6 3h12M4 7h16M3 11h18v10H3Z',dates:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+ videos:'M3 5h13v14H3zM16 10l5-3v10l-5-3',
+ docs:'M3 5h18v14H3zM11 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0M6 16q3-5 6 0M15 10h3M15 14h3',
+ people:'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M3 20q1-6 7-6t7 6M17 5q5 3 0 6M19 14q3 2 3 5',
+ folder:'M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z',
+ find:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+ help:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9q0-3 3-3t3 3q0 2-2 3-1 0-1 2M12 17v.3',
+ phone:'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2M11 18h2',
+ settings:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ scan:'M3 9V4h5M16 4h5v5M21 15v5h-5M8 20H3v-5M4 12h16',
+ bin:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
+ disk:'M3 14 6 4h12l3 10v6H3zM3 14h18M17 17h1',
+ sliders:'M3 7h4M11 7h10M3 17h10M17 17h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'}
+function icons(){
+ for(const el of document.querySelectorAll('i[data-symbol]:empty'))el.innerHTML='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+art[el.dataset.symbol]+'"/></svg>'
+}
+function searchBar(open,focus=false){
+ $('.search').hidden=!open;$('#showSearch').setAttribute('aria-expanded',String(open))
+ if(open&&focus)$('#search').focus()
+}
+function fitDisplayPanel(){
+ const pane=$('#displayOptions')
+ if(pane.hidden)return
+ const anchor=$('#display').getBoundingClientRect()
+ if(anchor.bottom<0||anchor.top>innerHeight){layoutOptions(false);return}
+ const width=pane.offsetWidth,height=pane.offsetHeight
+ pane.style.left=Math.max(12,Math.min(innerWidth-width-12,anchor.right-width))+'px'
+ pane.style.top=Math.max(12,Math.min(innerHeight-height-12,anchor.bottom+9))+'px'
+}
+function syncDisplayPanel(){
+ for(const opt of document.querySelectorAll('#displayOptions button[data-option]')){
+  const order=opt.dataset.option==='order'
+  const on=opt.value===(opt.dataset.option==='theme'?themeChoice:order?currentSort():playerChoice.value)
+  opt.hidden=order&&opt.value==='name'&&mode==='dates'
+  opt.setAttribute('aria-pressed',String(on))
+  opt.firstElementChild.textContent=on?'✓':''
+ }
+ $('#densityValue').textContent=$('#density').value+' px'
+}
+$('#displayOptions').addEventListener('click',e=>{
+ const opt=e.target.closest('button[data-option]')
+ if(!opt||opt.hidden)return
+ if(opt.dataset.option==='theme'){
+  themeChoice=opt.value
+  try{localStorage.setItem('album-appearance',themeChoice)}catch{}
+  systemAppearance();syncDisplayPanel()
+  return
+ }
+ const order=opt.dataset.option==='order'
+ if(opt.value===(order?currentSort():playerChoice.value))return
+ const select=order?$('#sort'):playerChoice
+ select.value=opt.value
+ syncDisplayPanel()
+ select.dispatchEvent(new Event('change'))
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!$('#displayOptions').hidden){layoutOptions(false);$('#display').focus();e.preventDefault()}
+})
+window.addEventListener('resize',fitDisplayPanel)
+window.addEventListener('scroll',fitDisplayPanel,{passive:true})
+function layoutOptions(open){
+ $('#displayOptions').hidden=!open;$('#display').setAttribute('aria-expanded',String(open))
+ $('#sortLabel').hidden=$('#sort').hidden;$('#densityLabel').hidden=mode==='albums'||mode==='trash'||mode==='people'&&!person
+ if(open){syncDisplayPanel();fitDisplayPanel()}
+}
+function header(){
+ const listing=mode!=='albums'&&mode!=='trash'&&(mode!=='people'||!!person)
+ $('#displayWrap').hidden=!listing
+ $('#showSearch').hidden=mode==='trash'
+ $('#showSearch span').textContent=mode==='visual'?'筛选':'搜索'
+ searchBar(!!query||document.activeElement===$('#search')||!$('.search').hidden&&mode!=='trash')
+ if(!listing||$('#displayOptions').hidden)layoutOptions(false)
+ else layoutOptions(true)
+ icons()
+}
+$('#display').onclick=()=>layoutOptions($('#displayOptions').hidden)
+document.addEventListener('click',e=>{if(!e.target.closest('#displayWrap'))layoutOptions(false)})
+$('#displayWrap').addEventListener('focusout',e=>{
+ if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget))layoutOptions(false)
+})
+$('#showSearch').onclick=()=>{if(!$('.search').hidden)$('#clear').click();else searchBar(true,true)}
+$('#clear').addEventListener('click',()=>searchBar(false))
+$('#search').addEventListener('keydown',e=>{if(e.key==='Escape')$('#clear').click()})
+$('#density').oninput=e=>{
+ $('#densityValue').textContent=e.target.value+' px'
+ document.documentElement.style.setProperty('--thumb',e.target.value+'px')
+ try{localStorage.setItem('photo-density',e.target.value)}catch{}
+ followScroll()
+}
+try{$('#density').value=localStorage.getItem('photo-density')||185;$('#density').oninput({target:$('#density')})}catch{}
+$('#manage').onclick=()=>$('#deskTools').showModal()
+$('#deskTools [data-dismiss]').onclick=()=>$('#deskTools').close()
+for(const id of ['refresh','trashnav'])$('#'+id).addEventListener('click',()=>$('#deskTools').close())
+let usbTimer
+async function backupStatus(){
+ clearTimeout(usbTimer)
+ if(!$('#deskTools').open||$('#usbReport').hidden)return
+ let d
+ try{d=await api('/api/backup-status')}catch{}
+ const bar=$('#usbProgress'),title=$('#usbTitle'),copy=$('#usbText')
+ bar.hidden=!d?.total
+ if(!d?.total){title.textContent='暂无备份记录';copy.textContent='如果已经开始备份，请关闭相册后重新打开。';return}
+ title.textContent=d.phase==='complete'?'上次备份已校验':d.interrupted?'备份尚未完成':d.phase==='verify'?'正在回读校验':'正在复制原件'
+ bar.value=d.bytes/d.total
+ copy.textContent=d.count.toLocaleString()+' / '+d.files.toLocaleString()+' 项 · '+size(d.bytes)+'\n'+(d.phase==='complete'?'时光相册备份  ·  '+d.updated:d.interrupted?'请检查 U 盘连接和备份记录。':'请保持 U 盘连接')
+ if(d.pending)copy.textContent+='\n上次同步还有 '+d.pending+' 项待备份，插入指定 U 盘后再次运行一键同步。'
+ if(!d.interrupted&&d.phase!=='complete')usbTimer=setTimeout(backupStatus,4000)
+}
+$('#usbStatus').onclick=()=>{$('#usbReport').hidden=!$('#usbReport').hidden;backupStatus()}
+$('#deskTools').onclose=()=>{clearTimeout(usbTimer);$('#usbReport').hidden=true}
+
+load();checkUpdates();
+</script></html>
+

@@ -1,0 +1,12 @@
+Pillow
+pillow-heif
+numpy
+opencv-python
+onnxruntime
+tokenizers
+rawpy
+imageio-ffmpeg
+psutil
+pywin32
+cryptography
+PySide6

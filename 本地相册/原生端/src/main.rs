@@ -1,0 +1,804 @@
+#![windows_subsystem = "windows"]
+use eframe::egui::{self, *};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+mod io;
+use io::*;
+mod bench;
+mod guide;
+mod panels;
+mod ui;
+mod viewer;
+fn st(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_owned()
+}
+fn arr(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn flag(v: &Value) -> bool {
+    v.as_bool().unwrap_or(false)
+}
+fn n(v: &Value) -> usize {
+    v.as_u64().unwrap_or_default() as usize
+}
+fn fmt_size(v: usize) -> String {
+    if v > 1073741824 {
+        format!("{:.2} GB", v as f64 / 1073741824.)
+    } else {
+        format!("{:.1} MB", v as f64 / 1048576.)
+    }
+}
+fn initial(s: &str) -> char {
+    match s.chars().next().unwrap_or('#').to_ascii_uppercase() {
+        c @ ('A'..='Z' | '0'..='9') => c,
+        '\u{3400}'..='\u{9fff}' => '汉',
+        _ => '#',
+    }
+}
+#[link(name = "shlwapi")]
+extern "system" {
+    fn StrCmpLogicalW(a: *const u16, b: *const u16) -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLocalTime(t: *mut u16);
+}
+fn day() -> String {
+    let mut t = [0u16; 8];
+    unsafe { GetLocalTime(t.as_mut_ptr()) };
+    format!("{:04}-{:02}-{:02}", t[0], t[1], t[3])
+}
+fn date_label(d: &str) -> String {
+    let today = day();
+    if d == today {
+        return "今天".into();
+    }
+    let prev = if let [Some(mut y), Some(mut m), Some(mut v)] = [
+        today[..4].parse::<i32>().ok(),
+        today[5..7].parse().ok(),
+        today[8..].parse().ok(),
+    ] {
+        v -= 1;
+        if v == 0 {
+            m -= 1;
+            if m == 0 {
+                m = 12;
+                y -= 1
+            }
+            v = match m {
+                4 | 6 | 9 | 11 => 30,
+                2 => 28 + i32::from(y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)),
+                _ => 31,
+            }
+        }
+        format!("{y:04}-{m:02}-{v:02}")
+    } else {
+        String::new()
+    };
+    if d == prev {
+        return "昨天".into();
+    }
+    format!("{}日", d.replacen('-', "年", 1).replace('-', "月"))
+}
+struct Photo {
+    id: String,
+    name: String,
+    path: String,
+    album: String,
+    date: String,
+    place: String,
+    source: String,
+    size: usize,
+    video: bool,
+    secs: usize,
+    key: Vec<u16>,
+    letter: char,
+    search: String,
+}
+impl Photo {
+    fn new(v: &Value) -> Self {
+        let name = st(&v["name"]);
+        let path = st(&v["path"]);
+        let date = st(&v["date"]);
+        let video = flag(&v["video"]);
+        let search = format!(
+            "{} {} {} {} {}",
+            path,
+            date,
+            if video { "视频" } else { "图片 照片" },
+            crate::ui::album_label(&st(&v["album"])),
+            if path.contains("Camera") {
+                "相机"
+            } else {
+                ""
+            }
+        )
+        .to_lowercase();
+        Self {
+            key: name.encode_utf16().chain([0]).collect(),
+            letter: initial(&name),
+            name,
+            path,
+            date,
+            video,
+            search,
+            id: st(&v["id"]),
+            album: st(&v["album"]),
+            size: n(&v["size"]),
+            secs: n(&v["seconds"]),
+            place: st(&v["place"]),
+            source: st(&v["dateSource"]),
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    All,
+    Albums,
+    Dates,
+    Videos,
+    Docs,
+    People,
+    Visual,
+    Trash,
+}
+use Mode::*;
+const NAV: [(Mode, &str, &str); 8] = [
+    (All, "全部照片", "\u{eb9f}"),
+    (Albums, "我的相册", "\u{e8f1}"),
+    (Dates, "时间线", "\u{e823}"),
+    (Videos, "视频", "\u{e714}"),
+    (Docs, "疑似证件", "\u{e8d4}"),
+    (People, "人物", "\u{e716}"),
+    (Visual, "画面搜索", "\u{e721}"),
+    (Trash, "回收站", "\u{e74d}"),
+];
+#[derive(Default)]
+struct LayoutData {
+    rows: Vec<(usize, usize, f32, String)>,
+    marks: Vec<(String, f32)>,
+    height: f32,
+    width: f32,
+    cell: f32,
+    cols: usize,
+    top: f32,
+    jump: Option<f32>,
+}
+#[derive(Default)]
+struct Dialog {
+    usb_tab: bool,
+    kind: String,
+    text: String,
+    filter: String,
+    targets: HashSet<String>,
+    ids: Vec<String>,
+    confirm: bool,
+}
+struct App {
+    client: Client,
+    images: Images,
+    photos: Vec<Photo>,
+    index: HashMap<String, usize>,
+    docs: HashSet<String>,
+    orders: [Vec<usize>; 3],
+    folders: BTreeMap<String, usize>,
+    albums: BTreeMap<String, Vec<usize>>,
+    filtered: Vec<usize>,
+    root: String,
+    revision: Value,
+    ready: bool,
+    brand: TextureHandle,
+    searching: bool,
+    mode: Mode,
+    album: String,
+    folder: String,
+    search: String,
+    visual: String,
+    rank: Option<Vec<String>>,
+    person: String,
+    singles: bool,
+    groups: Value,
+    trash: Value,
+    phone: Value,
+    status: Value,
+    backup: Value,
+    host: String,
+    layout: LayoutData,
+    selecting: bool,
+    selection: HashSet<String>,
+    sort: usize,
+    density: f32,
+    theme: usize,
+    inside: bool,
+    dialog: Dialog,
+    msg: String,
+    until: Instant,
+    busy: String,
+    last: Instant,
+    phone_at: Instant,
+    view: Option<usize>,
+    zoom: f32,
+    pan: Vec2,
+    face: Option<Rect>,
+    start: Option<Pos2>,
+    sample: bool,
+    hwnd: isize,
+    player: Option<std::process::Child>,
+    clip: String,
+    tour: usize,
+    saved: Option<guide::Saved>,
+    focus_rect: Option<Rect>,
+    placement: Option<Value>,
+    bench: Option<bench::Run>,
+}
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, benchmark: bool) -> Self {
+        let c = &cc.egui_ctx;
+        let mut fonts = FontDefinitions::default();
+        for (key, path) in [
+            ("yahei", r"C:\Windows\Fonts\msyh.ttc"),
+            ("icons", r"C:\Windows\Fonts\segmdl2.ttf"),
+            ("symbols", r"C:\Windows\Fonts\seguisym.ttf"),
+        ] {
+            if let Ok(b) = fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(key.into(), FontData::from_owned(b).into());
+                fonts
+                    .families
+                    .get_mut(&FontFamily::Proportional)
+                    .unwrap()
+                    .push(key.into());
+            }
+        }
+        let mut heading = fonts.families[&FontFamily::Proportional].clone();
+        if let Ok(data) = fs::read(r"C:\Windows\Fonts\msyhbd.ttc") {
+            fonts
+                .font_data
+                .insert("yahei-bold".into(), FontData::from_owned(data).into());
+            heading.insert(0, "yahei-bold".into());
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name("heading".into()), heading);
+        c.set_fonts(fonts);
+        c.all_styles_mut(|s| {
+            let v = &mut s.visuals;
+            let dark = v.dark_mode;
+            let fg = if dark {
+                Color32::from_rgb(231, 242, 237)
+            } else {
+                Color32::from_rgb(24, 57, 47)
+            };
+
+            let main = if dark {
+                Color32::from_rgb(40, 58, 51)
+            } else {
+                Color32::from_rgb(226, 238, 231)
+            };
+            let hover = if dark {
+                Color32::from_rgb(51, 74, 64)
+            } else {
+                Color32::from_rgb(211, 230, 219)
+            };
+            v.window_fill = if dark {
+                Color32::from_rgb(26, 35, 31)
+            } else {
+                Color32::WHITE
+            };
+            v.panel_fill = v.window_fill;
+            v.extreme_bg_color = if dark {
+                Color32::from_rgb(17, 25, 22)
+            } else {
+                Color32::from_rgb(244, 248, 246)
+            };
+            v.window_stroke = Stroke::new(1_f32, main);
+            v.window_shadow.color = Color32::from_black_alpha(if dark { 65 } else { 22 });
+            v.popup_shadow.color = v.window_shadow.color;
+            v.window_corner_radius = 16.into();
+            v.menu_corner_radius = 15.into();
+            v.widgets.noninteractive.fg_stroke.color = fg;
+            v.widgets.noninteractive.bg_stroke.color = main;
+            for w in [
+                &mut v.widgets.active,
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.open,
+            ] {
+                w.fg_stroke.color = fg;
+                w.corner_radius = 11.into();
+                w.bg_stroke.color = main;
+                w.bg_fill = main;
+                w.weak_bg_fill = main;
+            }
+            v.widgets.hovered.weak_bg_fill = hover;
+            v.widgets.hovered.bg_fill = hover;
+            v.widgets.hovered.bg_stroke = Stroke::new(
+                1.0_f32,
+                if dark {
+                    Color32::from_rgb(97, 141, 120)
+                } else {
+                    Color32::from_rgb(137, 182, 162)
+                },
+            );
+            v.widgets.hovered.expansion = 0.5;
+            v.interact_cursor = Some(CursorIcon::PointingHand);
+            s.interaction.tooltip_delay = 0.85;
+            v.selection.bg_fill = hover;
+            v.selection.stroke.color = fg;
+            s.spacing.menu_margin = Margin::same(15);
+            s.spacing.item_spacing = vec2(9., 8.);
+            s.spacing.button_padding = vec2(13., 9.);
+            s.spacing.interact_size.y = 30.;
+            s.visuals.widgets.inactive.corner_radius = 11.into();
+            for (t, v) in [
+                (TextStyle::Body, 15.),
+                (TextStyle::Button, 15.),
+                (TextStyle::Heading, 24.),
+            ] {
+                s.text_styles.insert(t, FontId::proportional(v));
+            }
+        });
+        let hwnd = match cc.window_handle().unwrap().as_raw() {
+            RawWindowHandle::Win32(w) => w.hwnd.get(),
+            _ => 0,
+        };
+        let pref: Value = if benchmark {
+            Value::Null
+        } else {
+            fs::read(prefs())
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        };
+        let now = Instant::now();
+        let empty = String::new;
+        let client = Client::new(c.clone());
+        session();
+        client.get("library");
+        let im = image::open(base().join("桌面端/album.ico"))
+            .unwrap_or_else(|_| image::DynamicImage::new_rgba8(32, 32))
+            .thumbnail(80, 80);
+        let brand = c.load_texture(
+            "brand",
+            ColorImage::from_rgba_unmultiplied(
+                [im.width() as _, im.height() as _],
+                &im.into_rgba8(),
+            ),
+            TextureOptions::LINEAR,
+        );
+        let mut a = Self {
+            brand,
+            searching: false,
+            client,
+            images: Images::new(c.clone()),
+            photos: vec![],
+            index: Default::default(),
+            docs: Default::default(),
+            orders: Default::default(),
+            folders: Default::default(),
+            albums: Default::default(),
+            filtered: vec![],
+            root: empty(),
+            revision: Value::Null,
+            ready: false,
+            mode: All,
+            album: empty(),
+            folder: empty(),
+            search: empty(),
+            visual: empty(),
+            rank: None,
+            person: empty(),
+            singles: false,
+            groups: Value::Null,
+            trash: Value::Null,
+            phone: Value::Null,
+            status: Value::Null,
+            backup: Value::Null,
+            host: empty(),
+            layout: Default::default(),
+            selecting: false,
+            selection: Default::default(),
+            sort: n(&pref["sort"]).min(2),
+            density: pref["density"].as_f64().unwrap_or(180.).clamp(115., 320.) as f32,
+            theme: n(&pref["theme"]).min(2),
+            inside: flag(&pref["inside"]),
+            dialog: Default::default(),
+            msg: empty(),
+            until: now,
+            busy: empty(),
+            last: now,
+            phone_at: now,
+            view: None,
+            zoom: 1.,
+            pan: Vec2::ZERO,
+            face: None,
+            start: None,
+            sample: false,
+            hwnd,
+            player: None,
+            clip: empty(),
+            tour: 0,
+            saved: None,
+            focus_rect: None,
+            placement: None,
+            bench: benchmark.then(bench::Run::new),
+        };
+        a.appearance(c);
+        a
+    }
+    fn appearance(&mut self, c: &Context) {
+        c.set_theme(
+            [
+                ThemePreference::System,
+                ThemePreference::Light,
+                ThemePreference::Dark,
+            ][self.theme],
+        );
+    }
+    fn save_settings(&self) {
+        if self.bench.is_none() {
+            let _=fs::write(prefs(),json!({"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside}).to_string());
+        }
+    }
+    fn say(&mut self, text: impl Into<String>) {
+        self.msg = text.into();
+        self.until = Instant::now() + Duration::from_secs(5);
+    }
+    fn install(&mut self, v: &Value) {
+        if !flag(&v["ready"]) {
+            return;
+        }
+        self.root = st(&v["root"]);
+        self.revision = v["revision"].clone();
+        self.ready = true;
+        self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
+        self.docs = arr(&v["documents"]).iter().map(st).collect();
+        self.index.clear();
+        self.folders.clear();
+        self.albums.clear();
+        for (i, p) in self.photos.iter().enumerate() {
+            self.index.insert(p.id.clone(), i);
+            *self
+                .folders
+                .entry(p.path.split('/').next().unwrap_or("").into())
+                .or_default() += 1;
+            self.albums.entry(p.album.clone()).or_default().push(i);
+        }
+        let photos = &self.photos;
+        for (k, o) in self.orders.iter_mut().enumerate() {
+            *o = (0..photos.len()).collect();
+            o.sort_by(|&a, &b| {
+                let (a, b) = (&photos[a], &photos[b]);
+                match k {
+                    0 => b.date.cmp(&a.date),
+                    1 => a.date.cmp(&b.date),
+                    _ => a
+                        .letter
+                        .cmp(&b.letter)
+                        .then_with(|| {
+                            unsafe { StrCmpLogicalW(a.key.as_ptr(), b.key.as_ptr()) }.cmp(&0)
+                        })
+                        .then_with(|| a.path.cmp(&b.path)),
+                }
+            })
+        }
+        self.images.flush_grid();
+        self.rebuild();
+    }
+    fn order(&self) -> usize {
+        if self.mode == Dates && self.sort == 2 {
+            0
+        } else {
+            self.sort
+        }
+    }
+    fn group(&self) -> Option<&Value> {
+        arr(&self.groups["groups"])
+            .iter()
+            .find(|g| g["id"] == self.person)
+    }
+    fn rebuild(&mut self) {
+        let words = self.search.to_lowercase();
+        let ids: HashSet<_> = self
+            .group()
+            .map(|g| arr(&g["ids"]).iter().map(st).collect())
+            .unwrap_or_default();
+        let ok = |i: &usize| {
+            let p = &self.photos[*i];
+            (self.folder.is_empty() || p.path.split('/').next() == Some(&self.folder))
+                && (self.album.is_empty() || self.album == p.album)
+                && (self.person.is_empty() || ids.contains(&p.id))
+                && (self.mode != Videos || p.video)
+                && (self.mode != Docs || self.docs.contains(&p.id))
+                && words.split_whitespace().all(|w| p.search.contains(w))
+        };
+        self.filtered = if let Some(rank) = &self.rank {
+            rank.iter()
+                .filter_map(|id| self.index.get(id).copied())
+                .filter(ok)
+                .take(60)
+                .collect()
+        } else {
+            self.orders[self.order()]
+                .iter()
+                .copied()
+                .filter(ok)
+                .collect()
+        };
+        self.layout = LayoutData {
+            jump: Some(0.),
+            ..Default::default()
+        };
+        self.selection.clear();
+        self.selecting = false;
+    }
+    fn go(&mut self, m: Mode) {
+        self.mode = m;
+        self.searching = false;
+        self.folder.clear();
+        self.album.clear();
+        self.person.clear();
+        self.search.clear();
+        self.rank = None;
+        self.visual.clear();
+        if m == People {
+            self.client.get("people")
+        }
+        if m == Trash {
+            self.client.get("trash")
+        }
+        self.rebuild();
+    }
+    fn post(&mut self, k: &str, b: Value) {
+        if self.busy.is_empty() {
+            self.busy = k.into();
+            self.client.post(k, b);
+        }
+    }
+    fn phone_cmd(&mut self, action: &str) {
+        self.phone_at = Instant::now();
+        self.post("phone", json!({"action":action,"host":self.host}));
+    }
+    fn receive(&mut self, c: &Context) {
+        while let Ok((op, res)) = self.client.rx.try_recv() {
+            let busy = self.busy == op;
+            if busy {
+                self.busy.clear()
+            }
+            let v = match res {
+                Ok(v) => v,
+                Err(err) => {
+                    if self.ready || busy {
+                        self.say(err)
+                    }
+                    if busy && matches!(op.as_str(), "move" | "delete" | "restore") {
+                        self.client.get("library");
+                        self.client.get("trash")
+                    }
+                    continue;
+                }
+            };
+            match op.as_str() {
+                "library" => {
+                    if self.tour == 0
+                        && self.view.is_none()
+                        && self.dialog.kind.is_empty()
+                        && !self.selecting
+                    {
+                        self.install(&v)
+                    }
+                }
+                "status" => {
+                    if self.ready
+                        && self.tour == 0
+                        && self.revision != v["revision"]
+                        && !flag(&v["scanning"])
+                        && self.view.is_none()
+                        && !self.selecting
+                        && self.dialog.kind.is_empty()
+                    {
+                        self.client.get("library");
+                        if self.mode == People {
+                            self.client.get("people")
+                        }
+                    }
+                    self.status = v
+                }
+                "trash" => self.trash = v,
+                "backup-status" => self.backup = v,
+                "phone" => {
+                    if flag(&self.phone["running"]) && !flag(&v["running"]) {
+                        self.say("同步结束，请查看同步结果");
+                        self.revision = Value::Null
+                    }
+                    if self.host.is_empty() {
+                        self.host = st(&v["choices"][0][0])
+                    }
+                    self.phone = v
+                }
+                "people" => {
+                    self.groups = v;
+                    if !self.person.is_empty() && !self.selecting && self.view.is_none() {
+                        self.rebuild()
+                    }
+                }
+                "visual" => {
+                    if self.mode == Visual {
+                        self.rank = Some(arr(&v).iter().map(st).collect());
+                        self.rebuild()
+                    }
+                }
+                "rescan" => {
+                    self.say("正在检查新文件");
+                    self.revision = Value::Null
+                }
+                "move" | "delete" | "restore" => {
+                    self.close_view();
+                    self.dialog = Default::default();
+                    self.selection.clear();
+                    self.selecting = false;
+                    self.client.get("library");
+                    self.client.get("trash");
+                    self.say(format!("已处理 {} 项", n(&v["completed"])))
+                }
+                "person-name" | "person-sample" | "person-correct" => {
+                    if flag(&v["confirm"]) {
+                        self.dialog.confirm = true;
+                        continue;
+                    }
+                    self.close_view();
+                    self.dialog = Default::default();
+                    self.selection.clear();
+                    self.selecting = false;
+                    if op == "person-sample" {
+                        self.groups = v["people"].clone();
+                        if let Some(id) = v["group"].as_str() {
+                            self.go(People);
+                            self.person = id.to_owned();
+                        }
+                    } else if op == "person-correct" {
+                        self.groups = v
+                    }
+                    if !self.person.is_empty() && self.group().is_none() {
+                        self.person.clear()
+                    }
+                    self.client.get("people");
+                    self.rebuild();
+                    self.say("人物资料已更新，原文件未移动")
+                }
+                _ => {}
+            }
+        }
+        if self.last.elapsed() > Duration::from_millis(if self.ready { 4000 } else { 700 }) {
+            self.last = Instant::now();
+            if !self.ready {
+                self.client.get("library")
+            } else {
+                self.client.get("status");
+                if self.mode == People
+                    && self.person.is_empty()
+                    && n(&self.groups["done"]) < n(&self.groups["total"])
+                {
+                    self.client.get("people")
+                }
+                if self.dialog.kind == "相册管理" {
+                    self.client.get("backup-status")
+                }
+            }
+        }
+        if self.phone_at.elapsed() > Duration::from_secs(3)
+            && (self.dialog.kind == "连接手机" || flag(&self.phone["running"]))
+            && self.busy.is_empty()
+        {
+            self.phone_at = Instant::now();
+            self.client.post("phone", json!({"action":"status"}));
+        }
+        c.request_repaint_after(Duration::from_millis(if self.ready { 850 } else { 350 }));
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, c: &Context, _: &mut eframe::Frame) {
+        if self.bench.is_none() {
+            c.input(|i|{
+            let v=i.viewport();
+            if v.minimized==Some(true){return}
+            if v.maximized==Some(true){
+              if self.placement.is_none(){self.placement=Some(geometry())}
+              if let Some(saved)=self.placement.as_mut(){saved["max"]=json!(true)}
+            }else if let (Some(r),Some(pos))=(v.inner_rect,v.outer_rect){
+              if r.width()>=880.&&r.height()>=540.{
+               self.placement=Some(json!({"width":r.width(),"height":r.height(),"x":pos.left(),"y":pos.top(),"max":false}))
+              }
+            }
+          });
+        }
+        self.receive(c);
+        self.images.update(c);
+        self.draw(c);
+        if let Some(mut run) = self.bench.take() {
+            run.step(self, c);
+            self.bench = Some(run)
+        }
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(v) = &self.placement {
+            let _ = fs::write(base().join("原生端/window.json"), v.to_string());
+        }
+        self.stop_player()
+    }
+}
+fn geometry() -> Value {
+    fs::read(base().join("原生端/window.json"))
+        .ok()
+        .and_then(|v| serde_json::from_slice(&v).ok())
+        .unwrap_or(json!({}))
+}
+#[link(name = "user32")]
+extern "system" {
+    fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+    fn SetForegroundWindow(handle: isize) -> i32;
+    fn IsIconic(handle: isize) -> i32;
+    fn ShowWindow(handle: isize, cmd: i32) -> i32;
+    fn GetSystemMetrics(code: i32) -> i32;
+}
+fn main() {
+    let bench = std::env::args().any(|s| s == "--bench" || s == "--design" || s == "--smoke");
+    let mut viewport = ViewportBuilder::default()
+        .with_inner_size([1150., 740.])
+        .with_min_inner_size([890., 550.])
+        .with_decorations(false)
+        .with_active(!bench);
+    if !bench {
+        let name: Vec<_> = "时光相册 · 原生版".encode_utf16().chain([0]).collect();
+        unsafe {
+            let handle = FindWindowW(std::ptr::null(), name.as_ptr());
+            if handle != 0 {
+                if IsIconic(handle) != 0 {
+                    ShowWindow(handle, 9);
+                }
+                SetForegroundWindow(handle);
+                return;
+            }
+        }
+        let g = geometry();
+        let value = |k: &str| g[k].as_f64().unwrap_or(0.) as f32;
+        let (w, h, x, y) = (value("width"), value("height"), value("x"), value("y"));
+        if (890.0..8192.).contains(&w) && (550.0..8192.).contains(&h) {
+            viewport = viewport.with_inner_size([w, h]);
+            if x >= 0.
+                && y >= 0.
+                && x + 180. < unsafe { GetSystemMetrics(0) } as f32
+                && y + 80. < unsafe { GetSystemMetrics(1) } as f32
+            {
+                viewport = viewport.with_position([x, y])
+            }
+        }
+        viewport = viewport.with_maximized(flag(&g["max"]));
+    }
+    if let Ok(bytes) = fs::read(base().join("桌面端/album.ico")) {
+        if let Ok(ic) = eframe::icon_data::from_png_bytes(&bytes) {
+            viewport = viewport.with_icon(ic)
+        }
+    }
+    let opt = eframe::NativeOptions {
+        viewport,
+        vsync: true,
+        ..Default::default()
+    };
+    if let Err(e) = eframe::run_native(
+        "时光相册 · 原生版",
+        opt,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, bench)))),
+    ) {
+        let _ = fs::write(base().join("原生端/启动错误.txt"), e.to_string());
+    }
+}

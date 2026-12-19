@@ -1,0 +1,1119 @@
+use super::*;
+pub fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(137, 211, 182)
+    } else {
+        Color32::from_rgb(18, 101, 77)
+    }
+}
+pub fn album_label(path: &str) -> &str {
+    match path.rsplit('/').next().unwrap_or(path) {
+        "Camera" => "相机",
+        "Screenshots" | "Screenshot" => "屏幕截图",
+        "ScreenRecords" | "ScreenRecorder" => "屏幕录制",
+        "Download" => "下载",
+        "BaiduNetdisk" => "百度网盘",
+        "DCIM" => "相机目录",
+        "Pictures" => "图片",
+        "Movies" => "影片",
+        "" => "根目录",
+        s => s,
+    }
+}
+pub fn heading(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("heading".into()))
+}
+pub fn glow(u: &Ui, r: Rect, t: f32, round: u8) {
+    let p = u.painter();
+    p.rect_filled(r, round, Color32::from_white_alpha((t * 7.) as u8));
+    p.rect_stroke(
+        r,
+        round,
+        Stroke::new(2.0_f32, accent(u).gamma_multiply(t * 0.65)),
+        StrokeKind::Inside,
+    );
+}
+pub fn muted(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(171, 194, 183)
+    } else {
+        Color32::from_rgb(85, 110, 99)
+    }
+}
+pub fn title(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).font(heading(23.)).strong());
+}
+pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Value>) {
+    let p = ui.painter();
+    let round = if face.is_some() {
+        32
+    } else if r.width() > r.height() + 1. {
+        18
+    } else {
+        13
+    };
+    p.rect_filled(r, round, ui.visuals().faint_bg_color);
+    if let Some((id, size)) = images.image(format!("/thumb/{key}")) {
+        let mut crop = r.size() * (size / r.size()).min_elem();
+        let mut center = size * 0.5;
+        if let Some(b) = face {
+            let v = |i: usize| b[i].as_f64().unwrap_or(0.) as f32;
+            let wh = vec2(v(2), v(3)) * size;
+            center = vec2(v(0), v(1)) * size + wh * 0.5;
+            crop = Vec2::splat(size.min_elem().min((wh.max_elem() * 1.9).max(1.)));
+        }
+        crop = crop.min(size);
+        center = (center - crop * 0.5).max(Vec2::ZERO).min(size - crop) + crop * 0.5;
+        let uv = Rect::from_center_size((center / size).to_pos2(), crop / size);
+        p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(id, uv));
+    } else if images.failed(&format!("/thumb/{key}")) {
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            "预览不可用",
+            FontId::proportional(13.),
+            ui.visuals().weak_text_color(),
+        );
+    }
+}
+fn check(p: &Painter, center: Pos2, color: Color32) {
+    let line = Stroke::new(1.9_f32, color);
+    p.line_segment([center + vec2(-5., 0.), center + vec2(-1., 4.)], line);
+    p.line_segment([center + vec2(-1., 4.), center + vec2(6., -4.)], line);
+}
+pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize> {
+    let (r, _) = u.allocate_exact_size(vec2(u.available_width(), 42.), Sense::hover());
+    u.painter().rect_filled(r, 11, u.visuals().extreme_bg_color);
+    let w = (r.width() - 8.) / text.len() as f32;
+    let mut click = None;
+    for (i, t) in text.iter().enumerate() {
+        let b = Rect::from_min_size(r.min + vec2(4. + w * i as f32, 4.), vec2(w, 34.));
+        let resp = u
+            .interact(b, u.id().with(("opt", *t)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let on = active == i;
+        if on || resp.hovered() {
+            u.painter().rect_filled(
+                b,
+                8,
+                if on {
+                    accent(u)
+                } else {
+                    u.visuals().widgets.hovered.weak_bg_fill
+                },
+            );
+        }
+        let fg = if on {
+            if u.visuals().dark_mode {
+                Color32::from_rgb(8, 45, 36)
+            } else {
+                Color32::WHITE
+            }
+        } else {
+            u.visuals().text_color()
+        };
+        let length = t.chars().count() as f32 * 14.;
+        if on {
+            check(u.painter(), b.center() - vec2(length / 2. + 7., 0.), fg)
+        }
+        u.painter().text(
+            b.center() + vec2(if on { 8. } else { 0. }, 0.),
+            Align2::CENTER_CENTER,
+            *t,
+            FontId::proportional(14.),
+            fg,
+        );
+        if resp.clicked() {
+            click = Some(i);
+            u.ctx().request_repaint()
+        }
+    }
+    click
+}
+fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
+    let height = ((ui.ctx().screen_rect().height() - 255.) / 11.).clamp(27., 42.);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let p = ui.painter();
+    let color = if active {
+        accent(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    if active || resp.hovered() {
+        p.rect_filled(
+            r,
+            10,
+            if active {
+                accent(ui).gamma_multiply(0.16)
+            } else {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            },
+        );
+    }
+    let (icon, label) = s.split_once("     ").unwrap_or(("", s));
+    p.text(
+        r.left_center() + vec2(23., 0.),
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(18.),
+        color,
+    );
+    p.with_clip_rect(r.intersect(ui.clip_rect())).text(
+        r.left_center() + vec2(46., 0.),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(16.),
+        color,
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+impl App {
+    pub fn draw(&mut self, c: &Context) {
+        self.focus_rect = None;
+        let dark = c.style().visuals.dark_mode || self.view.is_some();
+        let bg = if dark {
+            Color32::from_rgb(19, 25, 23)
+        } else {
+            Color32::from_rgb(252, 252, 249)
+        };
+        let panel = if dark {
+            Color32::from_rgb(25, 34, 31)
+        } else {
+            Color32::from_rgb(239, 244, 240)
+        };
+        c.layer_painter(LayerId::background())
+            .rect_filled(c.screen_rect(), 0, panel);
+        let maxim = c.input(|i| i.viewport().maximized.unwrap_or(false));
+        TopBottomPanel::top("window")
+            .show_separator_line(false)
+            .exact_height(38.)
+            .frame(Frame::new().fill(panel))
+            .show(c, |ui| {
+                if self.view.is_some() {
+                    let v = ui.visuals_mut();
+                    v.dark_mode = true;
+                    v.override_text_color = Some(Color32::from_rgb(225, 239, 233));
+                    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(57, 86, 72);
+                    v.widgets.hovered.bg_stroke = Stroke::NONE;
+                }
+                ui.horizontal(|u| {
+                    let (r, res) = u.allocate_exact_size(
+                        vec2(u.available_width() - 161., 34.),
+                        Sense::click_and_drag(),
+                    );
+                    let icon =
+                        Rect::from_center_size(r.left_center() + vec2(24., 0.), Vec2::splat(21.));
+                    u.painter().image(
+                        self.brand.id(),
+                        icon,
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                    u.painter().text(
+                        r.left_center() + vec2(44., 0.),
+                        Align2::LEFT_CENTER,
+                        "时光相册    /    原生版",
+                        FontId::proportional(14.),
+                        accent(u),
+                    );
+                    if res.double_clicked() {
+                        c.send_viewport_cmd(ViewportCommand::Maximized(!maxim))
+                    } else if res.drag_started() {
+                        c.send_viewport_cmd(ViewportCommand::StartDrag)
+                    }
+                    u.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    u.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+                    for (s, cmd) in [
+                        ("\u{e921}", ViewportCommand::Minimized(true)),
+                        (
+                            if maxim { "\u{e923}" } else { "\u{e922}" },
+                            ViewportCommand::Maximized(!maxim),
+                        ),
+                        ("\u{e8bb}", ViewportCommand::Close),
+                    ] {
+                        if u.add_sized([44., 33.], Button::new(s)).clicked() {
+                            c.send_viewport_cmd(cmd)
+                        }
+                    }
+                });
+            });
+        if self.view.is_some() {
+            self.viewer(c)
+        } else {
+            SidePanel::left("side")
+                .show_separator_line(false)
+                .exact_width(if c.screen_rect().width() > 1100. {
+                    218.
+                } else {
+                    184.
+                })
+                .resizable(false)
+                .frame(Frame::new().fill(panel).inner_margin(15))
+                .show(c, |u| {
+                    u.horizontal(|u| {
+                        u.add_space(6.);
+                        u.image((self.brand.id(), vec2(34., 34.)));
+                        title(u, "时光相册")
+                    });
+                    u.add_space(15.);
+                    let h = (u.available_height()
+                        - ((c.screen_rect().height() - 255.) / 11.).clamp(27., 42.) * 3.
+                        - 44.)
+                        .max(178.);
+                    ScrollArea::vertical()
+                        .id_salt(("navigation", self.tour > 0))
+                        .max_height(h)
+                        .auto_shrink([false, false])
+                        .show(u, |ui| {
+                            for (m, t, i) in NAV {
+                                if m == Trash {
+                                    continue;
+                                }
+                                if m == People {
+                                    ui.add_space(4.);
+                                    ui.separator();
+                                }
+                                let nav = chip(
+                                    ui,
+                                    &format!("{i}     {t}"),
+                                    (self.mode == m
+                                        && self.folder.is_empty()
+                                        && self.album.is_empty())
+                                        || (m == Albums && !self.album.is_empty()),
+                                );
+                                self.mark(t, nav.rect);
+                                if self.focus_rect == Some(nav.rect)
+                                    && !ui.clip_rect().contains_rect(nav.rect)
+                                {
+                                    nav.scroll_to_me(Some(Align::Center))
+                                }
+                                if nav.clicked() {
+                                    self.go(m)
+                                }
+                            }
+                            ui.separator();
+                            let mut folder = None;
+                            let key = ui.id().with("folders-open");
+                            let mut expanded =
+                                ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+                            let fbutton = chip(ui, "\u{e838}     文件夹", !self.folder.is_empty());
+                            if fbutton.clicked() {
+                                expanded = !expanded;
+                                ui.data_mut(|d| d.insert_temp(key, expanded));
+                            }
+                            ui.painter().text(
+                                fbutton.rect.right_center() - vec2(15., 0.),
+                                Align2::CENTER_CENTER,
+                                if expanded { "\u{e70e}" } else { "\u{e70d}" },
+                                FontId::proportional(12.),
+                                muted(ui),
+                            );
+                            self.mark("文件夹", fbutton.rect);
+                            if self.tour == 3 {
+                                fbutton.scroll_to_me(Some(Align::Center));
+                            }
+                            if expanded {
+                                for (f, k) in &self.folders {
+                                    if chip(ui, &format!("{f}   {k}"), &self.folder == f).clicked()
+                                    {
+                                        folder = Some(f.clone())
+                                    }
+                                }
+                            }
+                            if let Some(f) = folder {
+                                self.go(All);
+                                self.folder = f;
+                                self.rebuild()
+                            }
+                        });
+                    u.separator();
+                    for (name, ic) in [
+                        ("连接手机", "\u{e8ea}"),
+                        ("相册管理", "\u{e713}"),
+                        ("使用教程", "\u{e897}"),
+                    ] {
+                        let btn = chip(u, &format!("{ic}     {name}"), false);
+                        self.mark(name, btn.rect);
+                        if btn.clicked() {
+                            if name == "使用教程" {
+                                self.begin_guide();
+                                c.request_repaint()
+                            } else {
+                                self.dialog(name);
+                                if name == "连接手机" {
+                                    self.phone_cmd("status")
+                                } else {
+                                    self.client.get("backup-status")
+                                }
+                            }
+                        }
+                    }
+                });
+            CentralPanel::default()
+                .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(
+                    if c.screen_rect().width() > 1100. {
+                        32
+                    } else {
+                        20
+                    },
+                    if c.screen_rect().height() > 660. {
+                        23
+                    } else {
+                        15
+                    },
+                )))
+                .show(c, |ui| {
+                    self.header(ui);
+                    if !self.ready {
+                        ui.spinner();
+                        ui.label("正在连接本机图库…");
+                        return;
+                    }
+                    if self.mode == Albums || self.mode == People && self.person.is_empty() {
+                        self.cards(ui)
+                    } else if self.mode == Trash {
+                        self.trash_ui(ui)
+                    } else {
+                        self.grid(ui)
+                    }
+                });
+        }
+        self.panels(c);
+        if !maxim {
+            if let Some(p) = c.pointer_hover_pos() {
+                let screen = c.screen_rect();
+                let x = if p.x < 5. {
+                    -1
+                } else if p.x > screen.right() - 5. {
+                    1
+                } else {
+                    0
+                };
+                let y = if p.y < 5. {
+                    -1
+                } else if p.y > screen.bottom() - 5. {
+                    1
+                } else {
+                    0
+                };
+                use egui::viewport::ResizeDirection::*;
+                if x != 0 || y != 0 {
+                    let (dir, cur) = match (x, y) {
+                        (-1, -1) => (NorthWest, CursorIcon::ResizeNwSe),
+                        (1, 1) => (SouthEast, CursorIcon::ResizeNwSe),
+                        (-1, 1) => (SouthWest, CursorIcon::ResizeNeSw),
+                        (1, -1) => (NorthEast, CursorIcon::ResizeNeSw),
+                        (0, 1) => (South, CursorIcon::ResizeVertical),
+                        (0, -1) => (North, CursorIcon::ResizeVertical),
+                        (1, 0) => (East, CursorIcon::ResizeHorizontal),
+                        _ => (West, CursorIcon::ResizeHorizontal),
+                    };
+                    c.set_cursor_icon(cur);
+                    if c.input(|i| i.pointer.primary_pressed()) {
+                        c.send_viewport_cmd(ViewportCommand::BeginResize(dir))
+                    }
+                }
+            }
+        }
+        if self.tour == 0 && (self.until > Instant::now() || !self.busy.is_empty()) {
+            Area::new("notice".into())
+                .order(Order::Tooltip)
+                .anchor(Align2::CENTER_BOTTOM, vec2(0., -42.))
+                .show(c, |u| {
+                    Frame::popup(u.style()).inner_margin(12).show(u, |u| {
+                        u.set_max_width(580.);
+                        if !self.busy.is_empty() {
+                            u.spinner();
+                            u.label("正在处理…");
+                        } else {
+                            u.label(&self.msg);
+                        }
+                    });
+                });
+        }
+    }
+    fn header(&mut self, u: &mut Ui) {
+        let list = (self.mode != Visual || self.rank.is_some())
+            && self.mode != Albums
+            && self.mode != Trash
+            && (self.mode != People || !self.person.is_empty());
+        let name = if !self.person.is_empty() {
+            let t = self.group().map(|v| st(&v["name"])).unwrap_or_default();
+            if t.is_empty() {
+                "未命名人物".into()
+            } else {
+                t
+            }
+        } else if !self.album.is_empty() {
+            album_label(&self.album).to_owned()
+        } else if !self.folder.is_empty() {
+            self.folder.clone()
+        } else {
+            NAV.iter().find(|x| x.0 == self.mode).unwrap().1.to_owned()
+        };
+        u.horizontal(|u| {
+            if !self.album.is_empty() && u.button("‹ 返回我的相册").clicked() {
+                self.go(Albums);
+                self.layout.jump = None;
+                return;
+            }
+            if !self.person.is_empty() && u.button("‹").clicked() {
+                self.go(People)
+            }
+            let count = if u.available_width() > 880. { 18 } else { 10 };
+            let mut shown = name.chars().take(count).collect::<String>();
+            if name.chars().count() > count {
+                shown.push('…')
+            }
+            u.label(
+                RichText::new(shown)
+                    .font(heading(if u.available_width() > 880. { 28. } else { 23. }))
+                    .strong(),
+            )
+            .on_hover_text(name);
+            if list {
+                u.colored_label(muted(u), format!("{} 项", self.filtered.len()));
+            } else if self.mode == Albums && self.search.is_empty() {
+                u.colored_label(muted(u), format!("{} 个相册", self.albums.len()));
+            }
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                if list {
+                    let sel = u.add(
+                        Button::new(
+                            RichText::new(if self.selecting { "完成" } else { "选择" }).color(
+                                if u.visuals().dark_mode {
+                                    Color32::from_rgb(10, 43, 32)
+                                } else {
+                                    Color32::WHITE
+                                },
+                            ),
+                        )
+                        .fill(accent(u))
+                        .min_size(vec2(64., 38.)),
+                    );
+                    self.mark("选择", sel.rect);
+                    if sel.hovered() {
+                        glow(u, sel.rect, 1., 12)
+                    }
+                    if sel.clicked() {
+                        self.selecting = !self.selecting;
+                        self.selection.clear()
+                    }
+                }
+                let menu = u.menu_button("\u{e9e9}  视图", |ui| {
+                    ui.set_width(312.);
+                    ui.spacing_mut().item_spacing.y = 10.;
+                    if list {
+                        ui.strong("排列顺序");
+                        let options: &[&str] = if self.mode == Dates {
+                            &["从新到旧", "从旧到新"]
+                        } else {
+                            &["从新到旧", "从旧到新", "按文件名"]
+                        };
+                        if let Some(i) = segments(ui, options, self.order()) {
+                            self.sort = i;
+                            self.rebuild();
+                            self.save_settings()
+                        }
+                        ui.separator();
+                    }
+                    ui.strong("视频打开方式");
+                    if let Some(i) =
+                        segments(ui, &["本机播放器", "相册内播放"], self.inside as usize)
+                    {
+                        self.inside = i == 1;
+                        self.save_settings()
+                    }
+                    ui.separator();
+                    ui.strong("外观");
+                    if let Some(i) = segments(ui, &["跟随系统", "亮色", "暗色"], self.theme)
+                    {
+                        self.theme = i;
+                        self.appearance(ui.ctx());
+                        self.save_settings()
+                    }
+                    if list {
+                        ui.separator();
+                        let resp = ui
+                            .vertical(|u| {
+                                u.strong("缩略图大小");
+                                u.spacing_mut().slider_width = 240.;
+                                if u.add(
+                                    Slider::new(&mut self.density, 115.0..=320.0)
+                                        .integer()
+                                        .suffix(" px"),
+                                )
+                                .changed()
+                                {
+                                    self.save_settings()
+                                }
+                            })
+                            .response;
+                        if resp.contains_pointer() {
+                            self.wheel(ui, false)
+                        }
+                    }
+                });
+                self.mark("视图", menu.response.rect);
+                if self.mode != Trash && u.add(Button::new("\u{e721}  搜索")).clicked() {
+                    self.searching = !self.searching;
+                    if !self.searching {
+                        self.search.clear();
+                        self.rebuild()
+                    }
+                }
+            });
+        });
+        u.add_space(if self.mode == Albums { 22. } else { 13. });
+        if self.searching {
+            u.horizontal(|u| {
+                let resp = u.add(
+                    TextEdit::singleline(&mut self.search)
+                        .hint_text(if self.mode == People && self.person.is_empty() {
+                            "搜索人物名字"
+                        } else {
+                            "搜索文件名、文件夹、日期或文件类型"
+                        })
+                        .desired_width(360.),
+                );
+                self.mark("筛选", resp.rect);
+                if resp.changed() {
+                    self.rebuild()
+                }
+                if u.input(|i| i.key_pressed(Key::Escape)) {
+                    self.searching = false;
+                    self.search.clear();
+                    self.rebuild()
+                }
+                if u.button("清除").clicked() {
+                    self.search.clear();
+                    self.rebuild();
+                    resp.request_focus()
+                }
+            });
+        }
+        if self.mode == Visual {
+            u.horizontal_wrapped(|ui| {
+                let r = ui.add(
+                    TextEdit::singleline(&mut self.visual)
+                        .hint_text("例如 猫、海边、合照")
+                        .desired_width(220.),
+                );
+                self.mark("描述", r.rect);
+                if (ui.button("画面搜索").clicked()
+                    || r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                    && !self.visual.trim().is_empty()
+                {
+                    self.post("visual", json!({"text":self.visual}))
+                }
+                if ui.button("清除").clicked() {
+                    self.go(Visual)
+                }
+                let v = &self.status["visual"];
+                ui.colored_label(
+                    muted(ui),
+                    format!(
+                        "已分析 {} / {}  {}",
+                        n(&v["done"]),
+                        n(&v["total"]),
+                        st(&v["error"])
+                    ),
+                );
+            });
+        }
+        if self.mode != Visual && (!self.folder.is_empty() || !self.album.is_empty()) {
+            u.horizontal(|ui| {
+                if ui.button("在这里搜画面").clicked() {
+                    self.mode = Visual;
+                    self.rebuild()
+                }
+                if ui.button("查看全部").clicked() {
+                    self.folder.clear();
+                    self.album.clear();
+                    self.rebuild()
+                }
+            });
+        }
+        if self.mode == People {
+            u.horizontal_wrapped(|ui| {
+                if self.person.is_empty() {
+                    ui.checkbox(&mut self.singles, "包含单张分组");
+                    ui.weak(format!(
+                        "已分析 {} / {}",
+                        n(&self.groups["done"]),
+                        n(&self.groups["total"])
+                    ));
+                } else if ui.button("修改名字").clicked() {
+                    self.dialog("修改名字");
+                    self.dialog.text = self.group().map(|v| st(&v["name"])).unwrap_or_default()
+                }
+                if flag(&self.groups["canUndo"]) && ui.button("撤销上次修正").clicked() {
+                    self.post(
+                        "person-correct",
+                        json!({"revision":self.groups["revision"],"undo":true}),
+                    )
+                }
+            });
+        }
+        if self.selecting {
+            let row = u.horizontal_wrapped(|ui| {
+                ui.label(format!("已选 {} 项", self.selection.len()));
+                if ui.button("全选").clicked() {
+                    self.selection = self
+                        .filtered
+                        .iter()
+                        .map(|&i| self.photos[i].id.clone())
+                        .collect()
+                }
+                if ui.button("清空").clicked() {
+                    self.selection.clear()
+                }
+                if !self.selection.is_empty() {
+                    self.tools(ui, false)
+                }
+            });
+            self.mark("批量", row.response.rect);
+        }
+    }
+    fn wheel(&mut self, u: &Ui, ctrl: bool) {
+        if self.tour > 0 {
+            return;
+        }
+        let dy = u.input(|i| {
+            if !ctrl || i.modifiers.ctrl {
+                i.raw_scroll_delta.y
+            } else {
+                0.
+            }
+        });
+        if dy == 0. {
+            return;
+        }
+        let w = self.layout.width;
+        let cols = self.layout.cols;
+        if w <= 0. {
+            return;
+        }
+        let mut v = self.density;
+        loop {
+            let next = (v + dy.signum() * 5.).clamp(115., 320.);
+            if next == v {
+                break;
+            }
+            v = next;
+            if ((w + 10.) / (v + 10.)).floor() as usize != cols {
+                self.density = v;
+                self.save_settings();
+                break;
+            }
+        }
+    }
+    pub fn arrange(&mut self, width: f32) {
+        let cols = (((width + 10.) / (self.density + 10.)).floor() as usize).max(1);
+        if self.layout.cols == cols && self.layout.width == width {
+            return;
+        }
+        let old = self
+            .layout
+            .rows
+            .iter()
+            .rev()
+            .find(|r| r.2 <= self.layout.top && r.3.is_empty())
+            .map(|r| r.0);
+        let pitch = (width + 10.) / cols as f32;
+        let mut lay = LayoutData {
+            cols,
+            width,
+            cell: pitch - 10.,
+            jump: self.layout.jump,
+            ..Default::default()
+        };
+        let mut i = 0;
+        let names = self.order() == 2;
+        while i < self.filtered.len() {
+            let p = &self.photos[self.filtered[i]];
+            let key = if names {
+                p.letter.to_string()
+            } else {
+                p.date.chars().take(10).collect()
+            };
+            let mut end = i;
+            let mut places = vec![];
+            while end < self.filtered.len() {
+                let q = &self.photos[self.filtered[end]];
+                if self.rank.is_none()
+                    && if names {
+                        q.letter != p.letter
+                    } else {
+                        !q.date.starts_with(&key)
+                    }
+                {
+                    break;
+                }
+                if !q.place.is_empty() && places.len() < 2 && !places.contains(&q.place) {
+                    places.push(q.place.clone())
+                }
+                end += 1;
+            }
+            if self.rank.is_none() {
+                let mark = key.chars().take(7).collect::<String>();
+                if lay.marks.last().is_none_or(|v| v.0 != mark) {
+                    lay.marks.push((mark, lay.height))
+                }
+                let mut label = if names {
+                    match key.as_str() {
+                        "#" => "#  符号与其他".into(),
+                        "汉" => "中文".into(),
+                        _ => key,
+                    }
+                } else {
+                    key
+                };
+                if !names && !places.is_empty() {
+                    label.push_str("    ·    ");
+                    label.push_str(&places.join("、"))
+                }
+                lay.rows.push((i, i, lay.height, label));
+                lay.height += 49.;
+            }
+            while i < end {
+                let stop = (i + cols).min(end);
+                if lay.jump.is_none() && old.is_some_and(|o| i <= o && o < stop) {
+                    lay.jump = Some(lay.height)
+                }
+                lay.rows.push((i, stop, lay.height, String::new()));
+                lay.height += pitch;
+                i = stop;
+            }
+            lay.height += 18.;
+        }
+        self.layout = lay;
+    }
+    fn grid(&mut self, u: &mut Ui) {
+        if self.mode == Visual && self.rank.is_none() {
+            u.add_space(64.);
+            u.vertical_centered(|u| {
+                title(u, "想找什么画面？");
+                u.add_space(12.);
+                u.horizontal_centered(|u| {
+                    u.add_space(((u.available_width() - 274.) / 2.).max(0.));
+                    for term in ["猫", "海边", "合照", "日落"] {
+                        if u.button(term).clicked() {
+                            self.visual = term.into();
+                            self.post("visual", json!({"text":term}))
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        if self.filtered.is_empty() {
+            u.add_space(42.);
+            u.centered_and_justified(|u| u.weak("没有匹配的照片或视频"));
+            return;
+        }
+        if self.dialog.kind.is_empty() && !u.ctx().memory(|m| m.any_popup_open()) {
+            self.wheel(u, true)
+        }
+        let names = self.order() == 2;
+        let width = u.available_width()
+            - if self.rank.is_some() {
+                12.
+            } else if names {
+                63.
+            } else {
+                89.
+            };
+        self.arrange(width);
+        let h = u.available_height();
+        let mut open = None;
+        u.horizontal_top(|u| {
+            let mut scroll = ScrollArea::vertical()
+                .id_salt(("grid", self.tour > 0))
+                .max_width(width + 11.)
+                .auto_shrink([false, false]);
+            if let Some(y) = self.layout.jump.take() {
+                scroll = scroll.vertical_scroll_offset(y)
+            }
+            let out = scroll.show_viewport(u, |u, v| {
+                u.set_min_size(vec2(width, self.layout.height));
+                let origin = u.min_rect().min;
+                let lay = &self.layout;
+                let start = lay
+                    .rows
+                    .partition_point(|r| r.2 < v.min.y)
+                    .saturating_sub(1);
+                for (a, b, y, label) in &lay.rows[start..] {
+                    if *y > v.max.y + 80. {
+                        break;
+                    }
+                    let pos = origin + vec2(0., *y);
+                    if !label.is_empty() {
+                        let txt = if !names && label.len() >= 10 && label.is_char_boundary(10) {
+                            format!("{}{}", date_label(&label[..10]), &label[10..])
+                        } else {
+                            label.clone()
+                        };
+                        let r = u.painter().text(
+                            pos + vec2(1., 20.),
+                            Align2::LEFT_CENTER,
+                            txt,
+                            FontId::proportional(16.),
+                            if names {
+                                accent(u)
+                            } else {
+                                u.visuals().strong_text_color()
+                            },
+                        );
+                        if r.right() + 15. < pos.x + width {
+                            u.painter().hline(
+                                r.right() + 15.0..=pos.x + width,
+                                pos.y + 20.,
+                                u.visuals().widgets.noninteractive.bg_stroke,
+                            );
+                        }
+                        continue;
+                    }
+                    for j in *a..*b {
+                        let p = &self.photos[self.filtered[j]];
+                        let r = Rect::from_min_size(
+                            pos + vec2((j - a) as f32 * (lay.cell + 10.), 0.),
+                            Vec2::splat(lay.cell),
+                        );
+                        let response = u
+                            .interact(r, u.id().with(&p.id), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        if self.dialog.kind.is_empty() && self.tour == 0 {
+                            response.clone().on_hover_text(&p.name);
+                        }
+                        thumb(u, &mut self.images, &p.id, r, None);
+                        let selected = self.selection.contains(&p.id);
+                        let t =
+                            u.ctx()
+                                .animate_bool_with_time(response.id, response.hovered(), 0.12);
+                        if t > 0. {
+                            glow(u, r, t, 13)
+                        }
+                        if selected {
+                            u.painter().rect_stroke(
+                                r,
+                                13,
+                                Stroke::new(3.0_f32, accent(u)),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if self.selecting {
+                            let center = r.min + vec2(19., 19.);
+                            u.painter().circle(
+                                center,
+                                11.,
+                                if selected {
+                                    Color32::from_rgb(12, 112, 83)
+                                } else {
+                                    Color32::from_black_alpha(100)
+                                },
+                                Stroke::new(1_f32, Color32::WHITE),
+                            );
+                            if selected {
+                                check(u.painter(), center, Color32::WHITE);
+                            }
+                        }
+                        if p.video || names && self.rank.is_none() {
+                            let r2 = Rect::from_min_max(r.left_bottom() - vec2(0., 27.), r.max);
+                            u.painter()
+                                .rect_filled(r2, 5, Color32::from_black_alpha(153));
+                            let mut caption = if p.video {
+                                format!("\u{e768} {:02}:{:02} ", p.secs / 60, p.secs % 60)
+                            } else {
+                                String::new()
+                            };
+                            if names && self.rank.is_none() {
+                                let mut count = p.name.chars().count();
+                                let measure = |txt: &str| {
+                                    u.painter()
+                                        .layout_no_wrap(
+                                            txt.to_owned(),
+                                            FontId::proportional(12.),
+                                            Color32::WHITE,
+                                        )
+                                        .size()
+                                        .x
+                                };
+                                let maxw = r.width() - 12. - measure(&caption);
+                                let mut name = p.name.clone();
+                                if measure(&name) > maxw {
+                                    let tail = p
+                                        .name
+                                        .chars()
+                                        .skip(count.saturating_sub(7))
+                                        .collect::<String>();
+                                    count =
+                                        count.saturating_sub(8).min((maxw / 6.).max(0.) as usize);
+                                    loop {
+                                        name = format!(
+                                            "{}…{}",
+                                            p.name.chars().take(count).collect::<String>(),
+                                            tail
+                                        );
+                                        if count == 0 || measure(&name) <= maxw {
+                                            break;
+                                        }
+                                        count -= 1
+                                    }
+                                }
+                                caption.push_str(&name);
+                            }
+                            u.painter()
+                                .with_clip_rect(r2.intersect(u.clip_rect()))
+                                .text(
+                                    r2.center(),
+                                    Align2::CENTER_CENTER,
+                                    caption,
+                                    FontId::proportional(12.),
+                                    Color32::WHITE,
+                                );
+                        }
+                        if response.clicked() {
+                            if self.selecting || u.input(|i| i.modifiers.ctrl) {
+                                self.selecting = true;
+                                if !self.selection.remove(&p.id) {
+                                    self.selection.insert(p.id.clone());
+                                }
+                            } else {
+                                open = Some(j)
+                            }
+                        }
+                    }
+                }
+            });
+            self.layout.top = out.state.offset.y;
+            if self.layout.marks.is_empty() {
+                return;
+            }
+            let active = self
+                .layout
+                .marks
+                .partition_point(|(_, y)| *y <= self.layout.top + 20.)
+                .saturating_sub(1);
+            self.mark("索引", u.available_rect_before_wrap());
+            let marks = &self.layout.marks;
+            u.vertical(|u| {
+                if names {
+                    let row = ((h - 4.) / marks.len() as f32).clamp(18., 34.);
+                    u.spacing_mut().item_spacing.y = 0.;
+                    ScrollArea::vertical()
+                        .id_salt(("letters", self.tour > 0))
+                        .max_height(h)
+                        .show(u, |u| {
+                            for (i, (k, y)) in marks.iter().enumerate() {
+                                let (rect, b) =
+                                    u.allocate_exact_size(vec2(37., row), Sense::click());
+                                let b = b.on_hover_cursor(CursorIcon::PointingHand);
+                                if b.hovered() {
+                                    u.painter().rect_filled(
+                                        rect,
+                                        7,
+                                        accent(u).gamma_multiply(0.13),
+                                    );
+                                }
+                                let center = rect.center() - vec2(6., 0.);
+                                u.painter().vline(
+                                    rect.right() - 4.,
+                                    rect.y_range(),
+                                    Stroke::new(
+                                        1.5_f32,
+                                        u.visuals().widgets.noninteractive.bg_stroke.color,
+                                    ),
+                                );
+                                if i == active {
+                                    u.painter().rect_filled(
+                                        Rect::from_center_size(
+                                            pos2(rect.right() - 4., center.y),
+                                            vec2(7., row.min(24.)),
+                                        ),
+                                        4,
+                                        accent(u),
+                                    );
+                                }
+                                u.painter().text(
+                                    center,
+                                    Align2::CENTER_CENTER,
+                                    k,
+                                    FontId::proportional(if i == active { 15. } else { 13. }),
+                                    if i == active || b.hovered() {
+                                        accent(u)
+                                    } else {
+                                        muted(u)
+                                    },
+                                );
+                                if i == active
+                                    && !u.rect_contains_pointer(u.max_rect())
+                                    && !u.is_rect_visible(b.rect)
+                                {
+                                    b.scroll_to_me(None)
+                                }
+                                if b.clicked()
+                                    || b.contains_pointer() && u.input(|x| x.pointer.primary_down())
+                                {
+                                    self.layout.jump = Some(*y);
+                                    u.ctx().request_repaint();
+                                }
+                            }
+                        });
+                } else {
+                    let (r, b) = u.allocate_exact_size(vec2(57., h - 8.), Sense::click_and_drag());
+                    let line = r.shrink2(vec2(6., 13.));
+                    let count = (marks.len() - 1).max(1) as f32;
+                    u.painter().vline(
+                        line.right(),
+                        line.y_range(),
+                        Stroke::new(2_f32, u.visuals().widgets.noninteractive.bg_stroke.color),
+                    );
+                    let mut last = -100.;
+                    for (i, (k, _)) in marks.iter().enumerate() {
+                        let y = line.top() + i as f32 / count * line.height();
+                        if i > 0 && marks.len() > 12 && marks[i - 1].0.get(..4) == k.get(..4)
+                            || y - last < 30.
+                        {
+                            continue;
+                        }
+                        last = y;
+                        u.painter().text(
+                            pos2(line.right() - 10., y),
+                            Align2::RIGHT_CENTER,
+                            k.chars()
+                                .take(if marks.len() > 12 { 4 } else { 7 })
+                                .collect::<String>(),
+                            FontId::proportional(12.),
+                            muted(u),
+                        );
+                    }
+                    let y = line.top() + active as f32 / count * line.height();
+                    u.painter().rect_filled(
+                        Rect::from_center_size(pos2(line.right(), y), vec2(10., 25.)),
+                        5,
+                        accent(u),
+                    );
+                    if let Some(p) = b.interact_pointer_pos() {
+                        let i = (((p.y - line.top()) / line.height()).clamp(0., 1.) * count).round()
+                            as usize;
+                        if let Some((mark, target)) = marks.get(i) {
+                            self.layout.jump = Some(*target);
+                            u.ctx().request_repaint();
+                            u.painter().text(
+                                p - vec2(18., 0.),
+                                Align2::RIGHT_CENTER,
+                                mark,
+                                FontId::proportional(15.),
+                                accent(u),
+                            );
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(i) = open {
+            self.open(i, false)
+        }
+    }
+}
