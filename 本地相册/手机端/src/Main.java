@@ -21,9 +21,24 @@ import java.net.*;
 public class Main extends Activity {
  final int white=Color.WHITE;
  int bg,fg,green,muted,pale,surface,line,accentInk,placeholder,warningColor;
- boolean night;
+ boolean night,galleryNight;
+ Appearance appearance=Appearance.SYSTEM;
+ static final String LOOK="appearance";
+ @Override protected void attachBaseContext(Context base){
+  appearance=Appearance.read(base.getSharedPreferences(LOOK,MODE_PRIVATE).getString("mode",null));
+  if(appearance!=Appearance.SYSTEM){
+   // Scope the night qualifier to this activity, including dialogs and system widgets.
+   Configuration override=new Configuration();
+   override.uiMode=appearance==Appearance.DARK?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO;
+   base=base.createConfigurationContext(override);
+  }
+  super.attachBaseContext(base);
+ }
+ boolean darkNow(){
+  return appearance.dark((getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
+ }
  void palette(){
-  night=(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+  night=darkNow();
   bg=night?0xff101513:0xfff8f8f3;
   fg=night?0xffecf3ef:0xff183e36;
   green=night?0xff88dcbb:0xff246653;
@@ -165,6 +180,36 @@ public class Main extends Activity {
   TextView title=text(label,15,muted,true);title.setPadding(dp(6),dp(24),0,dp(10));container.addView(title);
   LinearLayout card=row(true);card.setBackground(fill(surface,18));container.addView(card);return card;
  }
+ void appearancePicker(LinearLayout body){
+  LinearLayout box=section(body,"外观");
+  RadioGroup group=new RadioGroup(this);
+  Configuration cfg=getResources().getConfiguration();
+  boolean stack=cfg.screenWidthDp-50<3*(56*cfg.fontScale+12);
+  group.setOrientation(stack?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+  pad(group,4,4);box.addView(group);
+  for(Appearance mode:Appearance.values()){
+   boolean active=mode==appearance;
+   RadioButton b=new RadioButton(this);
+   b.setId(View.generateViewId());b.setText(mode.label);b.setTextSize(14);
+   b.setButtonDrawable((Drawable)null);b.setGravity(Gravity.CENTER);
+   b.setMinWidth(0);b.setMinimumWidth(0);b.setMinimumHeight(dp(48));pad(b,4,8);
+   b.setTextColor(active?accentInk:fg);b.setBackground(fill(active?green:surface,14));
+   if(active)b.setTypeface(Typeface.DEFAULT_BOLD);
+   group.addView(b,new RadioGroup.LayoutParams(stack?-1:0,-2,stack?0:1));
+   if(active)b.setChecked(true);
+  }
+  group.setOnCheckedChangeListener((g,id)->{
+   int i=g.indexOfChild(g.findViewById(id));
+   if(i<0)return;
+   Appearance next=Appearance.values()[i];
+   if(appearance==next)return;
+   if(busy){g.check(g.getChildAt(appearance.ordinal()).getId());toast("请等当前操作完成后再切换外观");return;}
+   g.setOnCheckedChangeListener(null);
+   getSharedPreferences(LOOK,MODE_PRIVATE).edit().putString("mode",next.key).apply();
+   // Recreate even when the colors match, so system following is enabled or removed.
+   recreate();
+  });
+ }
  void manage(){
   Dialog d=sectionDialog(1);
   ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(bg);
@@ -175,6 +220,7 @@ public class Main extends Activity {
   TextView linkCard=button(online?"电脑已连接    ·    更新预览  ›":"连接电脑  ›",true,()->{d.dismiss();connectDialog();});
   LinearLayout.LayoutParams linkParams=new LinearLayout.LayoutParams(-1,dp(54));linkParams.topMargin=dp(19);
   body.addView(linkCard,linkParams);
+  appearancePicker(body);
   LinearLayout safe=section(body,"手机空间");
   toolRow(safe,d,"手机保留",()->go(6));toolRow(safe,d,"疑似证件",()->go(5));toolRow(safe,d,"释放空间",this::spaceDialog);
   LinearLayout link=section(body,"离线浏览");
@@ -266,7 +312,7 @@ public class Main extends Activity {
  }
  void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
  public void onCreate(Bundle b){
-  super.onCreate(b);palette();
+  super.onCreate(b);palette();galleryNight=night;
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
   root=row(true);root.setBackgroundColor(bg);setContentView(root);
@@ -853,8 +899,13 @@ public class Main extends Activity {
  final Runnable checkAppearance=new Runnable(){
   public void run(){
    if(isFinishing()||isDestroyed())return;
-   boolean darkNow=(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
-   if(darkNow==night)return;
+   boolean dark=darkNow();
+   if(viewer!=null&&viewer.isShowing()){
+    // Keep the same Surface, playback position, mute state and image zoom.
+    if(dark!=night){palette();styleViewer();}
+    return;
+   }
+   if(dark==galleryNight){if(night!=dark)palette();return;}
    if(busy){handler.postDelayed(this,750);return;}
    recreate();
   }
@@ -969,7 +1020,32 @@ public class Main extends Activity {
   d.setContentView(scroll);d.show();
  }
  Dialog viewer;
- TextView status,action,details;
+ TextView status,action,details,backButton,infoButton,previousButton,nextButton,audio;
+ LinearLayout viewerBody,controls;
+ void viewerButton(TextView v,boolean primary){
+  v.setTextColor(primary?accentInk:green);
+  v.setBackground(fill(primary?green:pale,13));
+ }
+ void styleViewer(){
+  viewerBody.setBackgroundColor(bg);details.setTextColor(fg);status.setTextColor(muted);
+  for(TextView v:new TextView[]{backButton,infoButton,previousButton,nextButton})viewerButton(v,true);
+  viewerButton(action,false);
+  if(controls!=null){
+   controls.setBackgroundColor((surface&0xffffff)|0xee000000);
+   viewerButton(pause,true);viewerButton(audio,true);
+   android.content.res.ColorStateList tint=android.content.res.ColorStateList.valueOf(green);
+   timeline.setThumbTintList(tint);timeline.setProgressTintList(tint);
+   timeline.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(line));
+  }
+  Window w=viewer.getWindow();
+  if(w!=null){
+   w.setStatusBarColor(bg);w.setNavigationBarColor(bg);
+   View decor=w.getDecorView();
+   int flags=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+   int old=decor.getSystemUiVisibility();
+   decor.setSystemUiVisibility(night?old&~flags:old|flags);
+  }
+ }
  PhotoStage stage;
  Zoom photo;
  MediaPlayer player;
@@ -980,19 +1056,22 @@ public class Main extends Activity {
  List<Vault.Item> sequence;
  void show(int i){
   sequence=new ArrayList<>(shown);
-  viewer=new Dialog(this,android.R.style.Theme_Material_NoActionBar);
-  LinearLayout layout=row(true);layout.setBackgroundColor(0xff101814);
-  LinearLayout top=row(false);pad(top,10,12);top.addView(button("‹ 返回",true,()->viewer.dismiss()));
-  details=text("",16,white,true);details.setMaxLines(2);details.setGravity(Gravity.CENTER);add(top,details,0,-2,1,6);top.addView(button("详情",true,()->{
+  viewer=new Dialog(this,getApplicationInfo().theme);
+  LinearLayout layout=viewerBody=row(true);
+  LinearLayout top=row(false);pad(top,10,12);top.addView(backButton=button("‹ 返回",true,()->viewer.dismiss()));
+  details=text("",16,fg,true);details.setMaxLines(2);details.setGravity(Gravity.CENTER);add(top,details,0,-2,1,6);top.addView(infoButton=button("详情",true,()->{
    Vault.Item item=sequence.get(at);
    new AlertDialog.Builder(this).setTitle(item.name).setMessage(item.date+(areas.has(item.tag)?"\n"+areas.optString(item.tag):"")+"\n\n"+item.album+"\n\n"+String.format(Locale.CHINA,"%.2f MB",item.size/1e6)+(kept(item)?"  ·  手机保留":"")).setPositiveButton("关闭",null).show();
   }));layout.addView(top);
   stage=new PhotoStage();add(layout,stage,-1,0,1,0);
-  status=text("",15,0xffcbdfd5,false);status.setGravity(Gravity.CENTER);pad(status,12,8);add(layout,status,-1,-2,0,0);
-  LinearLayout nav=row(false);pad(nav,9,12);add(nav,button("上一项",true,()->stage.step(-1)),-2,-2,0,3);
-  action=button("",false,this::openOriginal);add(nav,action,0,-2,1,3);add(nav,button("下一项",true,()->stage.step(1)),-2,-2,0,3);layout.addView(nav);
-  viewer.setContentView(layout);viewer.setOnDismissListener(d->{epoch++;release();stage.clearPages();sequence=null;viewer=null;});
-  viewer.show();display(i);
+  status=text("",15,muted,false);status.setGravity(Gravity.CENTER);pad(status,12,8);add(layout,status,-1,-2,0,0);
+  LinearLayout nav=row(false);pad(nav,9,12);add(nav,previousButton=button("上一项",true,()->stage.step(-1)),-2,-2,0,3);
+  action=button("",false,this::openOriginal);add(nav,action,0,-2,1,3);add(nav,nextButton=button("下一项",true,()->stage.step(1)),-2,-2,0,3);layout.addView(nav);
+  viewer.setContentView(layout);viewer.setOnDismissListener(d->{
+   epoch++;release();stage.clearPages();sequence=null;viewer=null;
+   if(!isDestroyed()&&night!=galleryNight)handler.post(checkAppearance);
+  });
+  styleViewer();viewer.show();display(i);
  }
  void display(int i){
   if(sequence==null||i<0||i>=sequence.size())return;
@@ -1161,6 +1240,7 @@ public class Main extends Activity {
   public boolean onTouchEvent(MotionEvent e){pinch.onTouchEvent(e);gesture.onTouchEvent(e);return true;}
  }
  void release(){
+  controls=null;audio=null;
   handler.removeCallbacks(tick);
   if(video!=null){video.close();video=null;}
   if(player!=null){MediaPlayer p=player;player=null;media.execute(()->{try{p.release();}catch(Exception ignored){}});}
@@ -1178,16 +1258,16 @@ public class Main extends Activity {
   status.setText("正在连接电脑，按需加载视频…");action.setText("返回首帧");
   TextureView screen=new TextureView(this);
   stage.addView(screen,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-  LinearLayout controls=row(false);controls.setBackgroundColor(0xaa16221b);pad(controls,8,4);
+  controls=row(false);pad(controls,8,4);
   pause=button("暂停",true,()->{if(player!=null)try{if(player.isPlaying()){player.pause();pause.setText("播放");}else{player.start();pause.setText("暂停");}}catch(Exception ignored){}});
   pause.setEnabled(false);controls.addView(pause);timeline=new SeekBar(this);timeline.setEnabled(false);add(controls,timeline,0,dp(45),1,2);
-  TextView audio=button("开启声音",true,()->{});audio.setEnabled(false);controls.addView(audio);
+  audio=button("开启声音",true,()->{});audio.setEnabled(false);controls.addView(audio);
   audio.setOnClickListener(v->{
    if(player==null||epoch!=serial)return;
    boolean enable=!audio.isSelected();
    try{player.setVolume(enable?1f:0f,enable?1f:0f);audio.setSelected(enable);audio.setText(enable?"静音":"开启声音");}catch(IllegalStateException ignored){}
   });
-  stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+  stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));styleViewer();
   timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onProgressChanged(SeekBar b,int v,boolean u){}
    public void onStartTrackingTouch(SeekBar b){}
