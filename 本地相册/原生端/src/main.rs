@@ -14,6 +14,7 @@ mod bench;
 mod guide;
 mod navigation;
 mod compare;
+mod slides;
 mod panels;
 mod ui;
 mod viewer;
@@ -124,6 +125,16 @@ struct Photo {
     key: Vec<u16>,
     letter: char,
     search: String,
+    screen: bool,
+}
+fn is_screenshot(name: &str, album: &str) -> bool {
+    let leaf = album.rsplit('/').next().unwrap_or("").to_lowercase();
+    if matches!(leaf.as_str(), "screenshots" | "screen shots" | "截屏" | "屏幕截图") {
+        return true;
+    }
+    let name = name.to_lowercase();
+    ["screenshot_", "screenshot-", "screenshot ", "screen shot ", "屏幕截图", "截屏"]
+        .iter().any(|prefix| name.starts_with(prefix))
 }
 impl Photo {
     fn new(v: &Value) -> Self {
@@ -147,6 +158,7 @@ impl Photo {
         )
         .to_lowercase();
         Self {
+            screen: !video && is_screenshot(&name, v["album"].as_str().unwrap_or_default()),
             key: name.encode_utf16().chain([0]).collect(),
             letter: initial(&name),
             name,
@@ -164,16 +176,45 @@ impl Photo {
         }
     }
 }
+fn filter_group(word: &str) -> usize {
+    match word {
+        "仅照片" | "仅视频" | "仅截屏" => 1,
+        "已收藏" | "未收藏" => 2,
+        "往年今日" | "那年今日" | "今天" | "昨天" | "近7天" | "近30天" => 3,
+        _ => 0,
+    }
+}
+fn toggle_filter(query: &str, word: &str) -> String {
+    let group = filter_group(word);
+    let mut terms: Vec<_> = query.split_whitespace()
+        .filter(|s| *s != word && (group == 0 || filter_group(s) != group)).collect();
+    if !query.split_whitespace().any(|s| s == word) { terms.push(word); }
+    terms.join(" ")
+}
 enum SearchTerm<'a> {
     Text(&'a str),
     Date(String),
+    Range(String, String),
     Anniversary(&'a str),
+    Video(bool),
+    Favorite(bool),
+    Screenshot,
+    Location,
+    Large,
+    Extension(&'a str),
 }
 impl SearchTerm<'_> {
-    fn matches(&self, p: &Photo) -> bool {
+    fn matches(&self, p: &Photo, favorites: &HashSet<String>) -> bool {
         match self {
             Self::Text(word) => p.search.contains(word),
+            Self::Video(video) => p.video == *video,
+            Self::Favorite(yes) => favorites.contains(&p.id) == *yes,
+            Self::Screenshot => p.screen,
+            Self::Location => !p.place.trim().is_empty(),
+            Self::Large => p.size >= 10_000_000,
+            Self::Extension(ext) => p.name.rsplit_once('.').is_some_and(|(_, s)| s.eq_ignore_ascii_case(ext)),
             Self::Date(date) => p.date.starts_with(date),
+            Self::Range(start, end) => p.date.get(..10).is_some_and(|d| d >= start.as_str() && d <= end.as_str()),
             Self::Anniversary(today) => p.date.get(..10).is_some_and(|d| d < *today && d.get(4..) == today.get(4..)),
         }
     }
@@ -189,8 +230,45 @@ fn calendar_key(word: &str) -> Option<String> {
     let d = tail.trim_end_matches(['日','号']).parse::<u8>().ok()?;
     (1..=31).contains(&d).then(|| format!("{year}-{m:02}-{d:02}"))
 }
+fn valid_iso_day(s: &str) -> bool {
+    if s.len() != 10 || !s.bytes().enumerate().all(|(i, b)| {
+        if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }
+    }) { return false; }
+    let y = s[..4].parse::<u16>().unwrap();
+    let m = s[5..7].parse::<u8>().unwrap();
+    let d = s[8..].parse::<u8>().unwrap();
+    let days = match m {
+        2 => 28 + u8::from(y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    y > 0 && d > 0 && d <= days
+}
 fn search_terms<'a>(query: &'a str, today: &'a str) -> Vec<SearchTerm<'a>> {
     query.split_whitespace().map(|word| match word {
+        "仅照片" => SearchTerm::Video(false),
+        "仅视频" => SearchTerm::Video(true),
+        "仅截屏" => SearchTerm::Screenshot,
+        "已收藏" => SearchTerm::Favorite(true),
+        "未收藏" => SearchTerm::Favorite(false),
+        "有地点" => SearchTerm::Location,
+        "大文件" => SearchTerm::Large,
+        "近7天" | "近30天" => {
+            let n = if word == "近7天" { 7 } else { 30 };
+            let start = (1..n).fold(today.to_owned(), |date, _| yesterday(&date));
+            SearchTerm::Range(start, today.to_owned())
+        }
+        _ if word.contains("..") => {
+            let (start, end) = word.split_once("..").unwrap();
+            if valid_iso_day(start) && valid_iso_day(end) && start <= end {
+                SearchTerm::Range(start.to_owned(), end.to_owned())
+            } else { SearchTerm::Text(word) }
+        }
+        _ if word.starts_with("格式:") || word.starts_with("格式：") => {
+            let ext = word.split_once([':', '：']).unwrap().1.trim_start_matches('.');
+            if ext.is_empty() { SearchTerm::Text(word) } else { SearchTerm::Extension(ext) }
+        }
         "今天" => SearchTerm::Date(today.to_owned()),
         "昨天" => SearchTerm::Date(yesterday(today)),
         "往年今日" | "那年今日" => SearchTerm::Anniversary(today),
@@ -251,6 +329,7 @@ struct App {
     docs: HashSet<String>,
     favorites: HashSet<String>,
     compare: Option<compare::Pair>,
+    slides: Option<slides::Slides>,
     orders: [Vec<usize>; 3],
     folders: BTreeMap<String, usize>,
     albums: BTreeMap<String, Vec<usize>>,
@@ -459,6 +538,7 @@ impl App {
             docs: Default::default(),
             favorites: Default::default(),
             compare: None,
+            slides: None,
             orders: Default::default(),
             folders: Default::default(),
             albums: Default::default(),
@@ -595,6 +675,14 @@ impl App {
             .iter()
             .find(|g| g["id"] == self.person)
     }
+    fn favorite_filter(&self) -> bool {
+        self.mode == Favorites || self.search.split_whitespace().any(|s| filter_group(s) == 2)
+    }
+    fn photo_list(&self) -> bool {
+        (self.mode != Visual || self.rank.is_some())
+            && !matches!(self.mode, Albums | Trash)
+            && (self.mode != People || !self.person.is_empty())
+    }
     fn rebuild(&mut self) {
         let query = self.search.to_lowercase();
         let today = day();
@@ -611,7 +699,7 @@ impl App {
                 && (self.mode != Videos || p.video)
                 && (self.mode != Favorites || self.favorites.contains(&p.id))
                 && (self.mode != Docs || self.docs.contains(&p.id))
-                && terms.iter().all(|term| term.matches(p))
+                && terms.iter().all(|term| term.matches(p, &self.favorites))
         };
         self.filtered = if let Some(rank) = &self.rank {
             rank.iter()
@@ -724,7 +812,7 @@ impl App {
                 }
                 "library" => {
                     if self.tour == 0
-                        && self.view.is_none()
+                        && self.view.is_none() && self.compare.is_none() && self.slides.is_none()
                         && self.dialog.kind.is_empty()
                         && !self.selecting
                     {
@@ -736,7 +824,7 @@ impl App {
                         && self.tour == 0
                         && self.revision != v["revision"]
                         && !flag(&v["scanning"])
-                        && self.view.is_none()
+                        && self.view.is_none() && self.compare.is_none() && self.slides.is_none()
                         && !self.selecting
                         && self.dialog.kind.is_empty()
                     {
@@ -761,7 +849,7 @@ impl App {
                 }
                 "people" => {
                     self.groups = v;
-                    if !self.person.is_empty() && !self.selecting && self.view.is_none() {
+                    if !self.person.is_empty() && !self.selecting && self.view.is_none() && self.compare.is_none() && self.slides.is_none() {
                         self.rebuild()
                     }
                 }
@@ -771,10 +859,10 @@ impl App {
                         if added { self.favorites.insert(id); } else { self.favorites.remove(&id); }
                     }
                     // Keep an open comparison or viewer stable until the user leaves.
-                    if self.mode != Favorites && self.revision == v["previous"] {
+                    if self.revision == v["previous"] {
                         self.revision = v["revision"].clone();
                     }
-                    if self.mode == Favorites && self.view.is_none() && self.compare.is_none() {
+                    if self.favorite_filter() && self.view.is_none() && self.compare.is_none() && self.slides.is_none() {
                         self.rebuild();
                     }
                     self.say(if added {"已加入个人收藏"} else {"已取消收藏"});
@@ -974,6 +1062,38 @@ fn main() {
 mod version_tests {
     use super::*;
     #[test]
+    fn date_windows_include_both_ends_and_respect_leap_days() {
+        let favorite = HashSet::new();
+        let matches = |q: &str, date: &str| {
+            let p = Photo::new(&json!({"date": date}));
+            search_terms(q, "2024-03-06").iter().all(|w| w.matches(&p, &favorite))
+        };
+        assert!(matches("近7天", "2024-02-29 06:50"));
+        assert!(matches("近30天", "2024-02-06"));
+        assert!(!matches("近7天", "2024-02-28"));
+        assert!(!matches("近7天", "2024-03-07"));
+        assert!(matches("2024-02-29..2024-03-06", "2024-03-06 23:59"));
+        assert!(!matches("2024-02-30..2024-03-06", "2024-03-01"));
+        assert_eq!(toggle_filter("昨天 杭州 仅照片", "近7天"), "杭州 仅照片 近7天");
+        assert!(!valid_iso_day("年年年1"));
+    }
+    #[test]
+    fn smart_filters_preserve_words_and_switch_exclusive_terms() {
+        let q = toggle_filter("杭州 2025年8月 仅视频 未收藏", "仅截屏");
+        assert_eq!(toggle_filter(&q, "已收藏"), "杭州 2025年8月 仅截屏 已收藏");
+        assert_eq!(toggle_filter(&q, "未收藏"), "杭州 2025年8月 仅截屏");
+        let p = Photo::new(&json!({"name":"Screenshot_001.PNG","path":"视频/phone.png","id":"s",
+            "place":"杭州","date":"2025-08-01","size":10_000_000,"video":false}));
+        let favs = HashSet::from([String::from("s")]);
+        let matches = |q: &str| search_terms(q, "2026-08-01").iter().all(|w| w.matches(&p, &favs));
+        assert!(matches("杭州 2025年8月 已收藏 仅照片 仅截屏 有地点 大文件 格式：.png 往年今日"));
+        assert!(!matches("未收藏"));
+        assert!(!matches("仅视频"));
+        assert!(!matches("格式:jpg"));
+        assert!(is_screenshot("pic.jpg", "foo/Screen Shots"));
+        assert!(!is_screenshot("pic.jpg", "foo/Screenshots2020"));
+    }
+    #[test]
     fn binds_selection_and_sample_to_displayed_items() {
         let snapshot = HashMap::from([("a".into(), "old".into()), ("b".into(), "v".into())]);
         assert_eq!(selected_versions(&snapshot, &json!({"ids":["a","missing"]})), json!({"a":"old"}));
@@ -984,7 +1104,7 @@ mod version_tests {
     #[test]
     fn matches_place_date_and_anniversaries() {
         let p = Photo::new(&json!({"date":"2024-02-29 15:00:00", "place":"厦门", "path":"A/2023-02-28.jpg"}));
-        let test = |s: &str, today: &str| search_terms(s, today).iter().all(|w| w.matches(&p));
+        let test = |s: &str, today: &str| search_terms(s, today).iter().all(|w| w.matches(&p, &HashSet::new()));
         assert!(test("厦门 2024年2月29日 照片", "2024-05-11"));
         assert!(test("昨天", "2024-03-01"));
         assert!(test("往年今日", "2028-02-29"));

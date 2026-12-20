@@ -95,7 +95,7 @@ public class Main extends Activity {
   if(v.step>=0)root.post(()->{tour();guide.page(v.step);});
  }
  final ExecutorService jobs=Executors.newSingleThreadExecutor(),images=Executors.newFixedThreadPool(3),media=Executors.newFixedThreadPool(2);
- final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(26000){protected int sizeOf(String key,Bitmap value){return Math.max(1,value.getByteCount()/1024);}};
+ final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(20000){protected int sizeOf(String key,Bitmap value){return Math.max(1,value.getByteCount()/1024);}};
  Vault vault;
  LinearLayout root,columns,filters;
  ListView grid;
@@ -518,16 +518,19 @@ public class Main extends Activity {
   search.addTextChangedListener(new TextWatcher(){public void onTextChanged(CharSequence s,int a,int b,int c){q=s.toString().toLowerCase(Locale.ROOT).trim();filter();}public void beforeTextChanged(CharSequence s,int a,int b,int c){} public void afterTextChanged(Editable e){}});
   add(queryBar,search,0,dp(46),1,2);add(queryBar,button("搜画面",true,this::sceneDialog),-2,dp(46),0,2);
   LinearLayout quick=row(false);
-  for(String when:new String[]{"往年今日","今天","昨天"}){
+  for(String when:new String[]{"往年今日","近7天","近30天","今天","昨天"}){
    TextView v=button(when,false,()->{
-    search.setText(when);search.setSelection(when.length());
+    String next=AlbumQuery.toggleTime(search.getText().toString(),when);
+    search.setText(next);search.setSelection(next.length());
     getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
    });
    v.setTextSize(14);pad(v,8,6);v.setBackground(fill(pale,20));
    add(quick,v,-2,dp(40),0,3);
   }
-  find.addView(quick);root.addView(find);
-  cols=Math.max(1,Math.min(6,vault.pref.getInt("columns",3)));
+  HorizontalScrollView dates=new HorizontalScrollView(this);
+  dates.setHorizontalScrollBarEnabled(false);dates.addView(quick);find.addView(dates);root.addView(find);
+  fitTiles=vault.pref.getBoolean("fitTiles",false);
+  cols=GridScale.restore(vault.pref.getInt("columns",3));
   filters=row(false);filters.setBackgroundColor(surface);pad(filters,5,4);
   group=text("",14,muted,false);pad(group,3,7);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
   group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4)sceneDialog();else if(tab==1)chooseAlbum();});
@@ -536,9 +539,10 @@ public class Main extends Activity {
   colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,8);colButton.setBackgroundColor(Color.TRANSPARENT);strip.addView(colButton);
   root.addView(strip);
   progress=text("",13,green,true);pad(progress,15,6);progress.setVisibility(View.GONE);root.addView(progress);
-  FrameLayout stack=new FrameLayout(this);add(root,stack,-1,0,1,0);
+  FrameLayout stack=new FrameLayout(this);stack.setMotionEventSplittingEnabled(false);add(root,stack,-1,0,1,0);
   grid=new PinchGrid();grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
-  grid.setVerticalScrollBarEnabled(false);pad(grid,4,2);grid.setAdapter(adapter);stack.addView(grid);
+  grid.setVerticalScrollBarEnabled(false);grid.setPadding(dp(4),dp(2),dp(GridScale.compact(cols)?20:4),dp(2));
+  colButton.setContentDescription(GridScale.title(cols)+"，调整网格");grid.setAdapter(adapter);stack.addView(grid);
   empty=text(emptyMessage(),16,muted,false);
   empty.setGravity(Gravity.CENTER);empty.setLineSpacing(dp(3),1);stack.addView(empty);grid.setEmptyView(empty);pinned=new FrameLayout(this);
   pinned.setBackgroundColor(bg);pinned.setClickable(true);pinned.setVisibility(View.GONE);
@@ -583,7 +587,7 @@ public class Main extends Activity {
     int added=vault.sync((a,b)->ui(()->note("正在补齐预览  "+a+" / "+b)));
     loadAreas(true);updateDocs(true);loadPeople(vault.people());
     vault.get("sync/"+id+"/done/"+vault.list.size()+"/"+added,1024);
-    ui(()->{cache.evictAll();filter();note("");toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
+    ui(()->{clearPreviews();filter();note("");toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
    }catch(Exception e){
     try{vault.get("sync/"+id+"/failed",1024);}catch(Exception ignored){}
     ui(()->{filter();note("同步未完成，请重新运行电脑导入。"+reason(e));});
@@ -595,6 +599,7 @@ public class Main extends Activity {
  }
  int cols;
  TextView colButton;
+ boolean fitTiles;
  class PinchGrid extends ListView{
   float startSpan;
   int spread=-1;
@@ -608,7 +613,7 @@ public class Main extends Activity {
    GridAdapter.DayRow r=adapter.rows.get(row);
    if(r.heading)return -1;
    LinearLayout line=(LinearLayout)getChildAt(row-getFirstVisiblePosition());
-   if(line==null)return -1;
+   if(line==null||line.getChildAt(0) instanceof TextView)return -1;
    for(int i=0;i<line.getChildCount()&&r.start+i<r.end;i++){
     View cell=line.getChildAt(i);
     if(x>=line.getLeft()+cell.getLeft()&&x<line.getLeft()+cell.getRight())return r.start+i;
@@ -651,33 +656,115 @@ public class Main extends Activity {
    MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
    super.dispatchTouchEvent(cancel);cancel.recycle();
   }
+  int initialCols,focusIndex=-1,focusY;
+  float focusX,zoomFactor=1;
+  boolean blocked;
+  android.animation.ValueAnimator settle;
+  final Paint spot=new Paint(Paint.ANTI_ALIAS_FLAG);
+  final RectF rim=new RectF();
+  int signal=-1;
+  long signalTime;
+  void hint(int pos){
+   signal=pos;signalTime=SystemClock.uptimeMillis();postInvalidateOnAnimation();
+  }
+  void settleZoom(){
+   if(settle!=null)settle.cancel();
+   if(zoomFactor==1)return;
+   settle=android.animation.ValueAnimator.ofFloat(zoomFactor,1f);
+   settle.setDuration(155);
+   settle.setInterpolator(new android.view.animation.PathInterpolator(.23f,.75f,.22f,1));
+   settle.addUpdateListener(a->{zoomFactor=(float)a.getAnimatedValue();invalidate();});
+   settle.start();
+  }
+  void resetZoom(){
+   if(settle!=null)settle.cancel();
+   zoomFactor=1;signal=-1;invalidate();
+  }
+  void finishPinch(){
+   if(!pinching||blocked)return;
+   blocked=true;
+   if(initialCols!=cols){
+    vault.pref.edit().putInt("columns",cols).apply();
+    if(!opened)hint(focusIndex);
+   }
+   settleZoom();
+  }
+  int nearest(float x,float y){
+   int at=hit(x,y);if(at>=0)return at;
+   int pos=pointToPosition((int)x,(int)y);
+   if(pos<0)pos=y>getHeight()/2?getLastVisiblePosition():getFirstVisiblePosition();
+   if(pos>=0&&pos<adapter.rows.size()){
+    GridAdapter.DayRow r=adapter.rows.get(pos);
+    if(!r.heading)return Math.min(r.end-1,r.start+Math.max(0,(int)((x-getPaddingLeft())/(cellSize(cols)+gap(cols)))));
+   }
+   return adapter.photoAt(pos);
+  }
+  void pinch(MotionEvent e){
+   int action=e.getActionMasked();
+   float span=(float)Math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1));
+   float x=(e.getX(0)+e.getX(1))*.5f,y=(e.getY(0)+e.getY(1))*.5f;
+   if(!pinching){
+    endDrag(true);cancelChild(e);resetZoom();
+    pinching=true;initialCols=cols;startSpan=Math.max(dp(12),span);
+    focusX=x;focusY=(int)y;focusIndex=nearest(x,y);
+    int first=hit(e.getX(0),e.getY(0));
+    if(!selection.active&&!GridScale.compact(cols)&&first>=0&&first==hit(e.getX(1),e.getY(1)))spread=first;
+   }
+   if(e.getPointerCount()!=2||action==MotionEvent.ACTION_POINTER_UP||action==MotionEvent.ACTION_CANCEL){
+    finishPinch();return;
+   }
+   if(blocked||action!=MotionEvent.ACTION_MOVE||shown.isEmpty())return;
+   if(spread>=0&&span>startSpan){
+    if(span-startSpan>dp(34)&&spread<shown.size()&&!selection.active){
+     opened=true;finishPinch();show(spread);
+    }
+    return;
+   }
+   if(Math.abs(span-startSpan)<dp(6)&&cols==initialCols){
+    zoomFactor=1;invalidate();return;
+   }
+   spread=-1;
+   int count=GridScale.choose(initialCols,cols,startSpan,Math.max(dp(8),span));
+   focusY=(int)y;focusX=x;
+   if(count!=cols)resizeGrid(count,focusIndex,focusY);
+   zoomFactor=PhotoMotion.clamp((span/startSpan)*cols/initialCols,.88f,1.14f);
+   invalidate();
+  }
+  @Override protected void dispatchDraw(Canvas canvas){
+   int save=canvas.save();
+   if(zoomFactor!=1)canvas.scale(zoomFactor,zoomFactor,focusX,focusY);
+   super.dispatchDraw(canvas);
+   long elapsed=SystemClock.uptimeMillis()-signalTime;
+   if(signal>=0&&elapsed<700&&signal<shown.size()){
+    int row=adapter.rowAt(signal);
+    if(row<adapter.rows.size()&&adapter.rows.get(row).heading)row++;
+    View v=getChildAt(row-getFirstVisiblePosition());
+    if(v instanceof LinearLayout&&row<adapter.rows.size()){
+     LinearLayout parent=(LinearLayout)v;
+     int index=signal-adapter.rows.get(row).start;
+     if(index>=0&&index<parent.getChildCount()){
+      View tile=parent.getChildAt(index);
+      rim.set(parent.getLeft()+tile.getLeft(),parent.getTop()+tile.getTop(),parent.getLeft()+tile.getRight(),parent.getTop()+tile.getBottom());
+      rim.inset(dp(2),dp(2));
+      int alpha=(int)(255*Math.min(1,(700-elapsed)/360f));
+      spot.setStyle(Paint.Style.STROKE);spot.setColor(white);spot.setAlpha(alpha);
+      spot.setStrokeWidth(dp(4));canvas.drawRoundRect(rim,dp(4),dp(4),spot);
+      spot.setColor(green);spot.setAlpha(alpha);spot.setStrokeWidth(dp(2));canvas.drawRoundRect(rim,dp(4),dp(4),spot);
+     }
+    }
+    postInvalidateOnAnimation();
+   }
+   canvas.restoreToCount(save);
+  }
   PinchGrid(){super(Main.this);}
   public boolean dispatchTouchEvent(MotionEvent event){
    int action=event.getActionMasked();
-   if(action==MotionEvent.ACTION_DOWN){pinching=opened=false;spread=-1;}
-   if(opened)return true;
-   if(event.getPointerCount()>=2){
-    float span=(float)Math.hypot(event.getX(0)-event.getX(1),event.getY(0)-event.getY(1));
-    if(!pinching){endDrag(true);
-     MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
-     super.dispatchTouchEvent(cancel);cancel.recycle();
-     pinching=true;startSpan=span;
-     int first=hit(event.getX(0),event.getY(0));
-     if(!selection.active&&first>=0&&first==hit(event.getX(1),event.getY(1)))spread=first;
-    }else if(event.getPointerCount()>2){spread=-1;}
-    else if(action==MotionEvent.ACTION_MOVE&&Math.abs(span-startSpan)>dp(34)){
-     if(spread>=0&&span>startSpan&&spread<shown.size()&&!selection.active){
-      opened=true;show(spread);return true;
-     }
-     spread=-1;
-     float x=(event.getX(0)+event.getX(1))/2,y=(event.getY(0)+event.getY(1))/2;
-     int index=hit(x,y);
-     if(index<0)index=adapter.photoAt(Math.max(getFirstVisiblePosition(),pointToPosition((int)x,(int)y)));
-     resizeGrid(cols+(span<startSpan?1:-1),index,(int)y);startSpan=span;
-    }
-    return true;
+   if(action==MotionEvent.ACTION_DOWN){
+    pinching=opened=blocked=false;spread=-1;resetZoom();
    }
-   if(pinching)return true;
+   if(opened)return true;
+   if(event.getPointerCount()>=2){pinch(event);return true;}
+   if(pinching){finishPinch();return true;}
    if(action==MotionEvent.ACTION_DOWN){
     downX=event.getX();downY=event.getY();down=hit(downX,downY);
    }
@@ -700,26 +787,68 @@ public class Main extends Activity {
    return super.dispatchTouchEvent(event);
   }
  }
- int cellSize(int n){return Math.max(1,(grid.getWidth()-grid.getPaddingLeft()-grid.getPaddingRight()-(n-1)*dp(2))/n);}
+ int gap(int count){return dp(GridScale.compact(count)?1:2);}
+ int cellSize(int n){
+  int w=grid.getWidth()>0?grid.getWidth():getResources().getDisplayMetrics().widthPixels;
+  return GridScale.cell(w-grid.getPaddingLeft()-grid.getPaddingRight(),gap(n),n);
+ }
  void changeColumns(int count,int anchor){
-  resizeGrid(count,adapter.photoAt(Math.max(grid.getFirstVisiblePosition(),anchor)),-1);
+  PinchGrid g=(PinchGrid)grid;
+  int y=g.getHeight()/2;
+  int index=y>0?g.nearest(g.getWidth()*.5f,y):adapter.photoAt(anchor);
+  g.resetZoom();resizeGrid(count,index,y);g.hint(index);
  }
  void resizeGrid(int count,int pos,int y){
-  if(count<1||count>6||count==cols)return;
-  cols=count;vault.pref.edit().putInt("columns",cols).apply();
+  if(GridScale.restore(count)!=count||count==cols)return;
+  cols=count;
+  PinchGrid g=(PinchGrid)grid;
+  if(!g.pinching||g.blocked)vault.pref.edit().putInt("columns",cols).apply();
   colButton.setText(cols+" 列");
+  colButton.setContentDescription(GridScale.title(cols)+"，调整网格");
+  grid.setPadding(dp(4),dp(2),dp(GridScale.compact(cols)?20:4),dp(2));
   adapter.rebuild();adapter.notifyDataSetChanged();
-
   if(!shown.isEmpty()){
    int row=adapter.rowAt(pos);
    if(y>=0&&adapter.rows.get(row).heading)row++;
-   grid.setSelectionFromTop(row,y>=0?y-cellSize(cols)/2:0);
+   int top=Math.max(dp(41),Math.min(y-cellSize(cols)/2,grid.getHeight()-cellSize(cols)));
+   grid.setSelectionFromTop(row,y>=0?top:0);
   }
  }
+ void toggleFit(){
+  fitTiles=!fitTiles;vault.pref.edit().putBoolean("fitTiles",fitTiles).apply();
+  int first=grid.getFirstVisiblePosition();
+  int top=grid.getChildCount()==0?0:grid.getChildAt(0).getTop()-grid.getPaddingTop();
+  adapter.notifyDataSetChanged();
+  if(!shown.isEmpty())grid.setSelectionFromTop(first,top);
+  toast(fitTiles?"按原比例显示完整照片":"缩略图填满方格");
+ }
  void columnPicker(){
-  new AlertDialog.Builder(this).setTitle("每行照片数 · 也可双指缩放").setSingleChoiceItems(new String[]{"1 张","2 张","3 张","4 张","5 张","6 张"},cols-1,(d,i)->{
-   changeColumns(i+1,grid.getFirstVisiblePosition());d.dismiss();
-  }).setNegativeButton("取消",null).show();
+  String[] titles=new String[GridScale.STEPS.length];int picked=0;
+  for(int i=0;i<titles.length;i++){
+   int c=GridScale.STEPS[i];
+   titles[i]=GridScale.title(c);if(c==cols)picked=i;
+  }
+  LinearLayout title=row(true);pad(title,16,12);
+  add(title,text("照片网格",20,fg,true),-1,dp(38),0,0);
+  LinearLayout scales=row(false);title.addView(scales);
+  AlertDialog dlg=new AlertDialog.Builder(this).setCustomTitle(title).setSingleChoiceItems(titles,picked,(d,i)->{
+   changeColumns(GridScale.STEPS[i],grid.getFirstVisiblePosition());d.dismiss();
+  }).setNeutralButton(fitTiles?"填满方格":"显示完整照片",(d,i)->toggleFit()).setNegativeButton("取消",null).create();
+  if(tab==4)scales.setVisibility(View.GONE);
+  int[] levels={20,10,5};
+  for(int n:levels){
+   boolean active=GridScale.precision(n)==GridScale.precision(cols);
+   TextView chip=button(n==20?"年":n==10?"月":"日",active,()->{
+    changeColumns(n,grid.getFirstVisiblePosition());dlg.dismiss();
+   });
+   pad(chip,4,5);add(scales,chip,0,dp(42),1,3);
+  }
+  dlg.show();
+ }
+ String periodLabel(String key){
+  if(key.length()==4)return key+"年";
+  if(key.length()==7)return key.substring(0,4)+"年"+(key.charAt(5)=='0'?key.substring(6):key.substring(5))+"月";
+  return dayLabel(key);
  }
  final Map<String,String> named=new HashMap<>();
  volatile List<Person> people=new ArrayList<>();
@@ -895,7 +1024,7 @@ public class Main extends Activity {
    next.add(x);
   }
   if(tab==4)Collections.sort(next,Comparator.comparingInt(x->results.get(x.id)));
-  shown=next;nav();
+  ((PinchGrid)grid).resetZoom();shown=next;nav();
   empty.setText(vault.list.isEmpty()?emptyMessage():tab==FAVORITES&&q.isEmpty()?"还没有收藏\n\n打开照片，轻点底部的爱心。":tab==6&&q.isEmpty()?"还没有保留项目。\n回到照片，点选择或长按缩略图。":"没有匹配的照片或视频");
   group.setText(tab==ON_DAY?dayFilter+" · "+next.size()+" 项":tab==3||tab==4?resultTitle+"   ·   "+next.size()+" 项":tab==1?albumLabel(album)+"  ·  "+next.size()+" 项":next.size()+" 项");
   adapter.rebuild();months.reset();adapter.notifyDataSetChanged();grid.setSelectionFromTop(0,0);
@@ -925,6 +1054,121 @@ public class Main extends Activity {
   }
   pinned.setTranslationY(shift);
  }
+ // Dense grids use one drawing surface per item. Only two outstanding tiny decodes
+ // can compete with the full-size viewer. Rebinding a cell replaces its stale work.
+ final LruCache<String,Bitmap> tiles=new LruCache<String,Bitmap>(7168){
+  protected int sizeOf(String id,Bitmap b){return Math.max(1,(b.getAllocationByteCount()+1023)/1024);}
+ };
+ final LinkedHashSet<MiniTile> tinyPending=new LinkedHashSet<>();
+ int tinyRunning,tinyEpoch;
+ boolean tinyPosted;
+ void clearPreviews(){
+  tinyEpoch++;tinyPending.clear();tiles.evictAll();cache.evictAll();
+ }
+ void requestTiny(){
+  if(tinyPosted||tinyPending.isEmpty()||tinyRunning>=2||images.isShutdown())return;
+  tinyPosted=true;handler.post(this::pumpTiny);
+ }
+ void pumpTiny(){
+  tinyPosted=false;
+  if(isDestroyed()||isFinishing()||images.isShutdown())return;
+  while(tinyRunning<2&&!tinyPending.isEmpty()){
+   Iterator<MiniTile> iterator=tinyPending.iterator();
+   MiniTile tile=iterator.next();iterator.remove();
+   if(!tile.isAttachedToWindow()||tile.image!=null||!GridScale.compact(cols))continue;
+   Vault.Item item=(Vault.Item)tile.getTag();
+   Bitmap ready=tiles.get(item.key());
+   if(ready!=null){tile.image=ready;tile.invalidate();continue;}
+   int epoch=tinyEpoch;
+   tinyRunning++;
+   images.execute(()->{
+    Bitmap small=vault.tiny(item);
+    ui(()->{
+     tinyRunning--;
+     if(small!=null&&epoch==tinyEpoch){
+      tiles.put(item.key(),small);
+      if(tile.getTag()==item){tile.image=small;tile.invalidate();}
+     }
+     requestTiny();
+    });
+   });
+  }
+ }
+ class MiniTile extends View{
+  Bitmap image;
+  boolean star,movie,protectedItem;
+  final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+  final Rect from=new Rect(),to=new Rect();
+  int index;
+  MiniTile(){
+   super(Main.this);
+   setOnClickListener(v->{
+    if(index>=shown.size()||getTag()!=shown.get(index))return;
+    if(!selection.active&&cols>=12){
+     int y=((View)getParent()).getTop()+getHeight()/2;
+     resizeGrid(5,index,y);((PinchGrid)grid).hint(index);
+    }else toggleItem(index);
+   });
+   setOnLongClickListener(v->{
+    if(index<shown.size()&&getTag()==shown.get(index))((PinchGrid)grid).beginDrag(index);
+    return true;
+   });
+  }
+  void bind(int i){
+   index=i;Vault.Item item=shown.get(i);setTag(item);setAlpha(1f);
+   image=tiles.get(item.key());if(image==null)image=cache.get(item.key());
+   tinyPending.remove(this);
+   if(image==null){tinyPending.add(this);requestTiny();}
+   mark();
+  }
+  void mark(){
+   Vault.Item item=(Vault.Item)getTag();
+   star=favorite(item);movie=item.video;protectedItem=kept(item);
+   setSelected(selection.active&&selection.has(item.tag));
+   setContentDescription(item.name+(movie?"，视频":"")+(star?"，已收藏":"")+
+     (protectedItem?"，已保留":"")+(isSelected()?"，已选":"")+
+     (!selection.active&&cols>=12?"，轻点展开这一天":""));
+   invalidate();
+  }
+  protected void onAttachedToWindow(){
+   super.onAttachedToWindow();
+   if(image==null){tinyPending.add(this);requestTiny();}
+  }
+  protected void onDetachedFromWindow(){tinyPending.remove(this);super.onDetachedFromWindow();}
+  protected void onDraw(Canvas c){
+   int n=getWidth();to.set(0,0,n,getHeight());
+   if(image==null)c.drawColor(placeholder);
+   else{
+    int w=image.getWidth(),h=image.getHeight(),side=Math.min(w,h);
+    if(fitTiles){
+     c.drawColor(placeholder);from.set(0,0,w,h);
+     int dw=Math.max(1,n*w/Math.max(w,h)),dh=Math.max(1,n*h/Math.max(w,h));
+     to.set((n-dw)/2,(n-dh)/2,(n-dw)/2+dw,(n-dh)/2+dh);
+    }else from.set((w-side)/2,(h-side)/2,(w-side)/2+side,(h-side)/2+side);
+    pen.setStyle(Paint.Style.FILL);pen.setAlpha(255);
+    c.drawBitmap(image,from,to,pen);
+   }
+   float r=Math.min(dp(4),n*.135f);
+   pen.setStyle(Paint.Style.FILL);
+   if(isSelected()){
+    c.drawColor(0x7704433b);pen.setColor(white);pen.setStrokeCap(Paint.Cap.ROUND);
+    pen.setStrokeWidth(Math.max(2,r*.75f));
+    c.drawLine(n*.26f,n*.5f,n*.44f,n*.68f,pen);c.drawLine(n*.44f,n*.68f,n*.76f,n*.32f,pen);
+   }else{
+    if(star||protectedItem){
+     pen.setColor(white);c.drawCircle(n-r*1.65f,r*1.65f,r*1.25f,pen);
+     pen.setColor(star?0xffd73c61:0xff137465);c.drawCircle(n-r*1.65f,r*1.65f,r,pen);
+    }
+    if(movie){
+     pen.setColor(0xbe0c1718);c.drawCircle(r*2,n-r*2,r*1.65f,pen);
+     pen.setColor(white);pen.setStrokeWidth(r*.8f);pen.setStrokeCap(Paint.Cap.BUTT);
+     c.drawLine(r*1.62f,n-r*2.75f,r*1.62f,n-r*1.25f,pen);
+     c.drawLine(r*2.29f,n-r*2.5f,r*2.29f,n-r*1.5f,pen);
+     c.drawLine(r*2.8f,n-r*2.27f,r*2.8f,n-r*1.73f,pen);
+    }
+   }
+  }
+ }
  class GridAdapter extends BaseAdapter {
   final ArrayList<DayRow> rows=new ArrayList<>();
   int[] positionByPhoto=new int[0];
@@ -932,24 +1176,40 @@ public class Main extends Activity {
    int start,end,header;boolean heading;String day,area;
    DayRow(int a,int b,boolean head,String date,String place){start=a;end=b;heading=head;day=date;area=place;}
   }
+  final ArrayList<DayRow> sections=new ArrayList<>();
+  List<Vault.Item> lastItems;
+  JSONObject lastPlaces;
+  int lastPrecision=-1;
   void rebuild(){
-   pinnedIndex=-1;if(pinned!=null)pinned.setVisibility(View.GONE);rows.clear();positionByPhoto=new int[shown.size()];
-   for(int i=0;i<shown.size();){
-    String day=shown.get(i).date.substring(0,10);
-    int end=i;LinkedHashSet<String> names=new LinkedHashSet<>();
-    while(end<shown.size()&&(tab==4||shown.get(end).date.startsWith(day))){
-     String place=areas.optString(shown.get(end).tag,"");if(!place.isEmpty())names.add(place);
-     end++;
+   pinnedIndex=-1;if(pinned!=null)pinned.setVisibility(View.GONE);
+   rows.clear();
+   int precision=tab==4?0:GridScale.precision(cols);
+   if(lastItems!=shown||lastPlaces!=areas||lastPrecision!=precision){
+    sections.clear();lastItems=shown;lastPlaces=areas;lastPrecision=precision;
+    for(int i=0;i<shown.size();){
+     String period=shown.get(i).date.substring(0,precision);
+     int end=i;
+     LinkedHashSet<String> places=precision==10?new LinkedHashSet<>():null;
+     while(end<shown.size()&&shown.get(end).date.startsWith(period)){
+      if(places!=null){
+       String name=areas.optString(shown.get(end).tag,"");if(!name.isEmpty())places.add(name);
+      }
+      end++;
+     }
+     String sub=places==null?(end-i)+" 项":places.isEmpty()?"":places.iterator().next()+(places.size()>1?" 等"+places.size()+"地":"");
+     sections.add(new DayRow(i,end,true,period,sub));i=end;
     }
-    int section=rows.size();
-    if(tab!=4)rows.add(new DayRow(i,end,true,day,names.isEmpty()?"":names.iterator().next()+(names.size()>1?" 等"+names.size()+"地":"")));
-    for(int a=i;a<end;a+=cols){
-     int b=Math.min(end,a+cols);
-     for(int k=a;k<b;k++)positionByPhoto[k]=k==i?section:rows.size();
-     rows.add(new DayRow(a,b,false,day,""));
+   }
+   if(positionByPhoto.length!=shown.size())positionByPhoto=new int[shown.size()];
+   for(DayRow header:sections){
+    int section=rows.size();header.header=section;
+    if(precision>0)rows.add(header);
+    for(int a=header.start;a<header.end;a+=cols){
+     int b=Math.min(header.end,a+cols);
+     Arrays.fill(positionByPhoto,a,b,rows.size());
+     DayRow row=new DayRow(a,b,false,header.day,"");row.header=section;rows.add(row);
     }
-    for(int r=section;r<rows.size();r++)rows.get(r).header=section;
-    i=end;
+    positionByPhoto[header.start]=section;
    }
   }
   int photoAt(int row){return rows.isEmpty()?0:rows.get(Math.max(0,Math.min(rows.size()-1,row))).start;}
@@ -957,10 +1217,10 @@ public class Main extends Activity {
   public int getCount(){return rows.size();}
   public Object getItem(int i){return rows.get(i);}
   public long getItemId(int i){return i;}
-  public int getViewTypeCount(){return 2;}
-  public int getItemViewType(int i){return rows.get(i).heading?0:1;}
-  public boolean areAllItemsEnabled(){return false;}
-  public boolean isEnabled(int i){return false;}
+  public int getViewTypeCount(){return 3;}
+  public int getItemViewType(int i){return rows.get(i).heading?0:GridScale.compact(cols)?2:1;}
+  // ListView skips disabled positions on keyboard and accessibility jumps.
+  // Keep rows positionable. Individual cells handle the actual taps.
   public View getView(int index,View reuse,ViewGroup parent){
    DayRow r=rows.get(index);
    LinearLayout line=(LinearLayout)reuse;
@@ -973,22 +1233,39 @@ public class Main extends Activity {
     }
     line.setPadding(dp(10),dp(index==0?5:17),dp(6),dp(9));
     TextView date=(TextView)line.getChildAt(0),area=(TextView)line.getChildAt(1);
-    date.setText(dayLabel(r.day));date.setContentDescription(r.day);
+    date.setText(periodLabel(r.day));date.setContentDescription(r.day);
     int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
     area.setMaxWidth(Math.max(dp(40),width-dp(50)-(int)date.getPaint().measureText(date.getText().toString())));
     area.setText(r.area.isEmpty()?"":"  ·  "+r.area);
+    boolean zoom=GridScale.compact(cols);
+    line.setOnClickListener(zoom?v->{
+     if(!selection.active&&!busy&&r.start<shown.size()){
+      int y=Math.max(dp(84),v.getTop()+v.getHeight());
+      resizeGrid(cols>=16?10:5,r.start,y);((PinchGrid)grid).hint(r.start);
+     }
+    }:null);
+    line.setClickable(zoom);
+    date.setContentDescription(zoom?periodLabel(r.day)+(cols>=16?"，轻点按月显示":"，轻点按日显示"):r.day);
     line.setLayoutParams(new AbsListView.LayoutParams(-1,-2));return line;
    }
+   if(line!=null&&line.getChildCount()>0&&(line.getChildAt(0) instanceof MiniTile)!=GridScale.compact(cols))line=null;
    if(line==null)line=row(false);
    int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
-   int size=Math.max(dp(20),(width-grid.getPaddingLeft()-grid.getPaddingRight()-(cols-1)*dp(2))/cols);
-   line.setLayoutParams(new AbsListView.LayoutParams(-1,size+dp(2)));
+   int gap=gap(cols),available=width-grid.getPaddingLeft()-grid.getPaddingRight();
+   int size=GridScale.cell(available,gap,cols),spare=available-size*cols-gap*(cols-1);
+   line.setLayoutParams(new AbsListView.LayoutParams(-1,size+gap));
    int count=r.end-r.start;
    if(line.getChildCount()>count)line.removeViews(count,line.getChildCount()-count);
    for(int k=0;k<count;k++){
     int i=r.start+k;
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);
+    lp.leftMargin=k==0?0:gap+(k*spare/Math.max(1,cols-1)-(k-1)*spare/Math.max(1,cols-1));
+    if(GridScale.compact(cols)){
+     MiniTile tile=(MiniTile)line.getChildAt(k);
+     if(tile==null){tile=new MiniTile();line.addView(tile,lp);}else tile.setLayoutParams(lp);
+     tile.bind(i);continue;
+    }
     FrameLayout c=bindCell(i,(FrameLayout)line.getChildAt(k),size);
-    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);lp.leftMargin=k==0?0:dp(2);
     if(c.getParent()==null)line.addView(c,lp);else c.setLayoutParams(lp);
     String key=shown.get(i).tag;
     c.setOnClickListener(v->{if(i<shown.size()&&key.equals(shown.get(i).tag))toggleItem(i);});
@@ -1003,6 +1280,7 @@ public class Main extends Activity {
     LinearLayout line=(LinearLayout)v;
     for(int k=0;k<line.getChildCount();k++){
      View child=line.getChildAt(k);
+     if(child instanceof MiniTile){((MiniTile)child).mark();continue;}
      if(!(child instanceof FrameLayout)||!(child.getTag() instanceof Vault.Item))continue;
      updateMark((FrameLayout)child,(Vault.Item)child.getTag(),child.getWidth());
     }
@@ -1026,6 +1304,7 @@ public class Main extends Activity {
    }
 
    Vault.Item x=shown.get(i);ImageView iv=(ImageView)cell.getChildAt(0);iv.setTag(x.key());iv.setContentDescription(x.name);
+   iv.setScaleType(fitTiles?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
    TextView badge=(TextView)cell.getChildAt(1);badge.setVisibility(x.video?View.VISIBLE:View.GONE);
    if(x.video){
     int t=x.seconds;
@@ -1080,7 +1359,7 @@ public class Main extends Activity {
   jobs.execute(()->{try{
    getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);
    vault.open(u);
-   ui(()->{cache.evictAll();filter();note("");toast("离线预览已就绪。请保留下载目录中的预览包。");});
+   ui(()->{clearPreviews();filter();note("");toast("离线预览已就绪。请保留下载目录中的预览包。");});
   }catch(Exception e){ui(()->note("打开失败："+reason(e)));}finally{ui(()->{busy=false;if(!foreground)vault.tunnel.stop();});}});
  }
  void note(String s){progress.setText(s);progress.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
@@ -1108,7 +1387,7 @@ public class Main extends Activity {
    View v=((LinearLayout)child).getChildAt(0);
    if(v instanceof TextView&&v.getContentDescription()!=null)
     {
-     TextView date=(TextView)v;String label=dayLabel(date.getContentDescription().toString());
+     TextView date=(TextView)v;String label=periodLabel(date.getContentDescription().toString());
      if(!label.contentEquals(date.getText())){
       date.setText(label);
       TextView area=(TextView)((LinearLayout)child).getChildAt(1);
@@ -1234,7 +1513,7 @@ public class Main extends Activity {
        try{updateDocs(true);}catch(Exception ignored){}
        try{loadPeople(vault.people());}catch(Exception ignored){}
        try{loadAreas(true);}catch(Exception ignored){}
-       ui(()->{cache.evictAll();filter();note("");hint.setText("已核对 "+vault.list.size()+" 项，补齐 "+count+" 项预览。");});
+       ui(()->{clearPreviews();filter();note("");hint.setText("已核对 "+vault.list.size()+" 项，补齐 "+count+" 项预览。");});
       }
      }catch(Exception e){
       final boolean linked=connected;
@@ -2001,6 +2280,7 @@ public class Main extends Activity {
  protected void onDestroy(){handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
   if(spacePopup!=null)spacePopup.dismiss();
   if(viewer!=null){epoch++;release();viewer.dismiss();}
+  tinyPending.clear();if(grid instanceof PinchGrid)((PinchGrid)grid).resetZoom();
   jobs.shutdownNow();images.shutdownNow();media.shutdown();super.onDestroy();}
 
 
@@ -2025,10 +2305,12 @@ public class Main extends Activity {
     this.title=title;this.description=description;this.target=target;
    }
   }
-  final int newsCount=7;
+  final int newsCount=9;
   View photoTarget(){return grid.getChildCount()>0?grid.getChildAt(0):empty;}
   final Tip[] tips={
-   new Tip("捏小照片，回到网格","在同一张缩略图上双指张开，进入大图。双指往里捏，先恢复全图。轻捏松手会回弹，继续捏小再松手就回到网格。也可以直接下拉。",this::photoTarget),
+   new Tip("把几年的照片放进一屏","跨照片双指捏合，或点「列」。8 至 12 列按月，16 和 20 列按年。12 列以上轻点小图，会展开到 5 列并框出刚才的位置。多选时轻点仍是勾选。",()->colButton),
+   new Tip("按年、月、日找照片","点「列」可以切换年、月、日，也可以直接点年份或月份标题逐级展开。长截图看不全，点「显示完整照片」。搜索里点「近7天」可保留已经输入的地点。",()->colButton),
+   new Tip("捏小照片，回到网格","在 1 到 6 列的同一张缩略图上双指张开，进入大图。双指往里捏，先恢复全图。轻捏松手会回弹，继续捏小再松手就回到网格。也可以直接下拉。",this::photoTarget),
    new Tip("拖着底片挑一张","看大图时，在底部一排小照片上按住左右滑动，大图会跟着切换。滑到喜欢的那张再松手。看不到底片时，轻点照片显示按钮。",this::photoTarget),
    new Tip("回到拍摄的那一天","在未放大的照片上往上滑，或点右上角的信息按钮。点「查看当天」回看同一天的照片，点「所在相册」看同一目录。下拉卡片即可收起。",this::photoTarget),
    new Tip("用照片找相似画面","上滑打开照片详情，点「查找相似照片」。第一次需要连接电脑并完成画面分析。有了结果后，离线也能查看这张照片上次的结果。",this::photoTarget),
@@ -2036,7 +2318,7 @@ public class Main extends Activity {
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
    new Tip("相册管理","电脑点「连接手机」开启只读连接。首次在这里填地址和配对码，以后自动重连。导入原件用电脑「数据线同步」，不会删除手机原件。",()->filters.getChildAt(4)),
-   new Tip("调整网格","在同一张缩略图上双指张开，直接看大图。跨照片捏合或张开可调整列数，也可点这里选 1 到 6 列。",()->colButton),
+   new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","在「相册」里按原文件夹浏览。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),
    new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑上操作。",()->filters.getChildAt(2)),

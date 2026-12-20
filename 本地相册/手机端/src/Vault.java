@@ -98,6 +98,21 @@ final class Vault {
   while(b.hasRemaining())if(ch.read(b,base+entry.offset+b.position())<=0)throw new EOFException();
   return b.array();
  }
+ Bitmap tiny(Item item){
+  try{
+   byte[] bytes=blob(item);
+   BitmapFactory.Options opts=new BitmapFactory.Options();
+   opts.inJustDecodeBounds=true;
+   BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+   opts.inSampleSize=1;
+   int edge=Math.max(opts.outHeight,opts.outWidth);
+   if(edge<=0)return null;
+   while(edge/opts.inSampleSize>128)opts.inSampleSize*=2;
+   opts.inJustDecodeBounds=false;
+   opts.inPreferredConfig=Bitmap.Config.RGB_565;
+   return BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+  }catch(Exception ignored){return null;}
+ }
  Bitmap thumb(Item x){
   try{byte[] b=blob(x);return BitmapFactory.decodeByteArray(b,0,b.length);}catch(Exception e){return null;}
  }

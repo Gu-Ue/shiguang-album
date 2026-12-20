@@ -80,7 +80,7 @@ impl App {
         });
         if close {
             self.images.clear_large();
-            if self.mode == Favorites { self.rebuild(); }
+            if self.favorite_filter() { self.rebuild(); }
             c.request_repaint();
             return;
         }

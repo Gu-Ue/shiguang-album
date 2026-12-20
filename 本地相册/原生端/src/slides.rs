@@ -1,0 +1,292 @@
+use super::*;
+
+pub(super) struct Slides {
+    photos: Vec<usize>,
+    at: usize,
+    seconds: u64,
+    repeat: bool,
+    playing: bool,
+    due: Option<Instant>,
+    reveal: Option<Instant>,
+}
+
+impl Slides {
+    fn new(photos: Vec<usize>) -> Self {
+        Self {
+            playing: photos.len() > 1,
+            photos,
+            at: 0,
+            repeat: false,
+            seconds: 5,
+            due: None,
+            reveal: None,
+        }
+    }
+    fn next(&self) -> Option<usize> {
+        if self.at + 1 < self.photos.len() {
+            Some(self.at + 1)
+        } else if self.repeat && self.photos.len() > 1 {
+            Some(0)
+        } else {
+            None
+        }
+    }
+    fn step(&mut self, forward: bool) {
+        self.due = None;
+        let target = if forward {
+            self.next()
+        } else if self.at > 0 {
+            Some(self.at - 1)
+        } else if self.repeat {
+            Some(self.photos.len() - 1)
+        } else {
+            None
+        };
+        if let Some(i) = target {
+            self.at = i;
+            self.reveal = None;
+        }
+        if self.next().is_none() {
+            self.playing = false;
+        }
+    }
+    fn toggle(&mut self) {
+        if self.photos.len() == 1 {
+            return;
+        }
+        self.due = None;
+        self.playing = !self.playing;
+        if self.playing && self.next().is_none() {
+            self.at = 0;
+            self.reveal = None;
+        }
+    }
+    // A slow photo gets the same reading time as a cached one.
+    fn tick(&mut self, now: Instant, ready: bool) -> Option<Duration> {
+        if !ready || !self.playing {
+            self.due = None;
+            return None;
+        }
+        let due = *self
+            .due
+            .get_or_insert(now + Duration::from_secs(self.seconds));
+        if now >= due {
+            self.step(true);
+            return Some(Duration::ZERO);
+        }
+        Some(due - now)
+    }
+}
+
+impl App {
+    pub(super) fn start_slides(&mut self) {
+        if !self.ready
+            || self.tour != 0
+            || !self.busy.is_empty()
+            || !self.dialog.kind.is_empty()
+            || !self.photo_list()
+            || self.view.is_some()
+            || self.compare.is_some()
+            || self.slides.is_some()
+        {
+            return;
+        }
+        let photos: Vec<_> = self
+            .filtered
+            .iter()
+            .copied()
+            .filter(|i| {
+                let p = &self.photos[*i];
+                !p.video
+                    && !p.version.is_empty()
+                    && !self.docs.contains(&p.id)
+                    && (self.selection.is_empty() || self.selection.contains(&p.id))
+            })
+            .collect();
+        if photos.is_empty() {
+            self.say("没有可播放的照片。已跳过视频、疑似证件和缺少预览的项目");
+            return;
+        }
+        self.slides = Some(Slides::new(photos));
+    }
+
+    pub(super) fn slides_view(&mut self, c: &Context) {
+        let mut s = self.slides.take().unwrap();
+        let mut close = c.input(|i| {
+            if !i.focused {
+                s.playing = false;
+            } else if i.key_pressed(Key::Space) {
+                s.toggle();
+            } else if i.key_pressed(Key::ArrowLeft) {
+                s.step(false);
+            } else if i.key_pressed(Key::ArrowRight) {
+                s.step(true);
+            }
+            i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Extra1)
+        });
+        let bg = Color32::from_rgb(14, 19, 22);
+        let dim = Color32::from_rgb(182, 201, 199);
+        TopBottomPanel::bottom("slide_controls")
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(26, 34, 37))
+                    .inner_margin(12),
+            )
+            .show(c, |u| {
+                u.style_mut().visuals = c.style_of(Theme::Dark).visuals.clone();
+                u.spacing_mut().interact_size.y = 34.;
+                u.horizontal_wrapped(|u| {
+                    close |= u.button("‹  返回").on_hover_text("Esc").clicked();
+                    u.add_space(6.);
+                    let many = s.photos.len() > 1;
+                    if u.add_enabled(s.at > 0 || (many && s.repeat), Button::new("上一张"))
+                        .clicked()
+                    {
+                        s.step(false);
+                    }
+                    let label = if s.playing {
+                        "暂停"
+                    } else if s.next().is_none() && many {
+                        "重播"
+                    } else {
+                        "播放"
+                    };
+                    if u.add_enabled(
+                        many,
+                        Button::new(RichText::new(label).color(Color32::from_rgb(20, 47, 43)))
+                            .fill(Color32::from_rgb(161, 225, 205))
+                            .min_size(vec2(66., 34.)),
+                    )
+                    .on_hover_text("空格键")
+                    .clicked()
+                    {
+                        s.toggle();
+                    }
+                    if u.add_enabled(s.next().is_some(), Button::new("下一张"))
+                        .clicked()
+                    {
+                        s.step(true);
+                    }
+                    u.add_space(8.);
+                    for sec in [3, 5, 8] {
+                        if u.selectable_label(s.seconds == sec, format!("{sec} 秒"))
+                            .clicked()
+                        {
+                            s.seconds = sec;
+                            s.due = None;
+                        }
+                    }
+                    if u.checkbox(&mut s.repeat, "循环").changed() && s.next().is_none() {
+                        s.playing = false;
+                    }
+                    u.add_space(8.);
+                    u.colored_label(dim, format!("{} / {}", s.at + 1, s.photos.len()));
+                    if u.available_width() > 110. {
+                        let photo = &self.photos[s.photos[s.at]];
+                        u.colored_label(dim, photo.date.get(..10).unwrap_or(""))
+                            .on_hover_text(&photo.name);
+                    }
+                });
+            });
+        if close {
+            self.images.clear_large();
+            c.request_repaint();
+            return;
+        }
+
+        let now = Instant::now();
+        let key = |i: usize| self.images.versioned(&self.photos[s.photos[i]].id);
+        let id = key(s.at);
+        let path = format!("/fit/1600x1000/{id}");
+        let next = s
+            .next()
+            .map(|i| format!("/fit/1600x1000/{}", key(i)))
+            .unwrap_or_default();
+        self.images.set_pair(&path, &next);
+        let full = self.images.image(path.clone());
+        let thumb = format!("/thumb/{id}");
+        let image = full.or_else(|| self.images.image(thumb.clone()));
+        let ready = full.is_some()
+            || (self.images.failed(&path) && (image.is_some() || self.images.failed(&thumb)));
+        if ready && !next.is_empty() && s.playing {
+            self.images.image(next);
+        }
+
+        CentralPanel::default()
+            .frame(Frame::new().fill(bg))
+            .show(c, |u| {
+                let area = u.max_rect().shrink(6.);
+                if let Some((texture, size)) = image {
+                    let scale = (area.width() / size.x).min(area.height() / size.y);
+                    let rect = Rect::from_center_size(area.center(), size * scale);
+                    let age = now
+                        .duration_since(*s.reveal.get_or_insert(now))
+                        .as_secs_f32();
+                    let opacity = (age / 0.18).clamp(0., 1.);
+                    if opacity < 1. {
+                        c.request_repaint_after(Duration::from_millis(16));
+                    }
+                    u.painter().image(
+                        texture,
+                        rect,
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE.gamma_multiply(opacity),
+                    );
+                } else {
+                    u.painter().text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        if ready {
+                            "这张照片暂时无法预览"
+                        } else {
+                            "正在加载…"
+                        },
+                        FontId::proportional(17.),
+                        dim,
+                    );
+                }
+            });
+        if let Some(wait) = s.tick(now, ready) {
+            c.request_repaint_after(wait);
+        }
+        self.slides = Some(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn timer_starts_only_when_ready_and_stops_at_the_last_photo() {
+        let mut s = Slides::new(vec![2, 1, 4]);
+        let t = Instant::now();
+        let d = Duration::from_secs(5);
+        assert_eq!(s.tick(t, false), None);
+        assert_eq!(s.tick(t + d, true), Some(d));
+        s.tick(t + d * 2, true);
+        assert_eq!(s.at, 1);
+        s.toggle();
+        assert_eq!(s.tick(t + d * 8, true), None);
+        s.toggle();
+        assert_eq!(s.tick(t + d * 9, true), Some(d));
+        s.tick(t + d * 10, true);
+        assert_eq!(s.at, 2);
+        assert!(!s.playing);
+        s.toggle();
+        assert!(s.playing && s.at == 0);
+    }
+    #[test]
+    fn wrap_in_both_directions_and_ignore_single_item_play() {
+        let mut s = Slides::new(vec![2, 4]);
+        s.repeat = true;
+        s.step(false);
+        assert_eq!(s.at, 1);
+        s.step(true);
+        assert_eq!(s.at, 0);
+        assert!(s.playing && s.due.is_none());
+        let mut s = Slides::new(vec![3]);
+        s.toggle();
+        assert!(!s.playing);
+    }
+}

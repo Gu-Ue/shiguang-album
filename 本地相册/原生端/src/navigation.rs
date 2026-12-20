@@ -172,7 +172,7 @@ impl App {
                 None
             }
         });
-        if let Some(fwd) = side.filter(|_| self.compare.is_none()) {
+        if let Some(fwd) = side.filter(|_| self.compare.is_none() && self.slides.is_none()) {
             self.travel(fwd, c);
             c.request_repaint()
         }

@@ -13,6 +13,14 @@ public class AlbumQueryTest {
   check(new AlbumQuery("2020年3月1日",day).dateMatches("2020-03-01"));
   check(new AlbumQuery("2020年3月",day).dateMatches("2020-03-10"));
   check(new AlbumQuery("今天",day).dateMatches("2024-03-01"));
+  check(AlbumQuery.toggleTime("湖 昨天 照片","近7天").equals("湖 照片 近7天"));
+  check(AlbumQuery.toggleTime("湖 近7天","近7天").equals("湖"));
+  check(new AlbumQuery("近7天",day).dateMatches("2024-02-24"));
+  check(!new AlbumQuery("近7天",day).dateMatches("2024-02-23"));
+  check(!new AlbumQuery("近30天",day).dateMatches("2024-03-02"));
+  check(new AlbumQuery("2024-02-29..2024-03-01",day).dateMatches("2024-03-01 23:00:00"));
+  check(!new AlbumQuery("2024-02-29..2024-03-01",day).dateMatches("2024-03-02"));
+  check(new AlbumQuery("2024-02-30..2024-03-01",day).hasWords());
   System.out.println("AlbumQuery passed");
  }
 }

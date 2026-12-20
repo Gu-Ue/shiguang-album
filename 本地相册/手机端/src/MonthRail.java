@@ -47,6 +47,7 @@ final class MonthRail extends View {
  public boolean onTouchEvent(MotionEvent e){
   if(offsets.size()<2)return false;
   int type=e.getActionMasked();
+  if(type==0&&GridScale.compact(m.cols)&&e.getX()<getWidth()-m.dp(20))return false;
   if(type==0){sliding=true;getParent().requestDisallowInterceptTouchEvent(true);}
   if(type==0||type==2||type==1){
    index=Math.max(0,Math.min(offsets.size()-1,Math.round((e.getY()-m.dp(24))*(offsets.size()-1)/height())));
@@ -54,7 +55,10 @@ final class MonthRail extends View {
    String d=m.shown.get(pos).date;
    bubble.setText(d.substring(0,4)+" 年 "+d.substring(5,7)+" 月");
    bubble.setVisibility(VISIBLE);bubble.setTranslationY(Math.max(0,Math.min(getHeight()-m.dp(56),y(index)-m.dp(25))));
-   m.grid.setSelectionFromTop(m.adapter.rowAt(pos),0);invalidate();
+   int row=m.adapter.rowAt(pos);
+   m.grid.setSelectionFromTop(row,m.adapter.rows.get(row).heading?0:m.dp(48));
+   if(type==MotionEvent.ACTION_UP)((Main.PinchGrid)m.grid).hint(pos);
+   invalidate();
   }
   if(type==1||type==3){sliding=false;bubble.setVisibility(GONE);getParent().requestDisallowInterceptTouchEvent(false);}
   return true;

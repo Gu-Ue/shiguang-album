@@ -324,7 +324,8 @@ impl App {
         }
         if quit {
             self.close_view();
-            if self.mode == Favorites && self.filtered.iter().any(|i| !self.favorites.contains(&self.photos[*i].id)) {
+            let want_favorite = !self.search.split_whitespace().any(|s| s == "未收藏");
+            if self.favorite_filter() && self.filtered.iter().any(|i| self.favorites.contains(&self.photos[*i].id) != want_favorite) {
                 self.rebuild();
             }
             c.request_repaint();

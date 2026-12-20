@@ -209,7 +209,7 @@ impl App {
             .frame(Frame::new().fill(panel))
             .show(c, |ui| {
                 ui.horizontal(|u| {
-                    if self.view.is_none() && self.tour == 0 {
+                    if self.view.is_none() && self.slides.is_none() && self.tour == 0 {
                         let toggle = u
                             .add_sized(
                                 [36., 32.],
@@ -265,7 +265,14 @@ impl App {
                     }
                 });
             });
-        if self.compare.is_some() {
+        if self.slides.is_none() && self.view.is_none() && self.compare.is_none()
+            && self.tour == 0 && self.ready && self.dialog.kind.is_empty() && self.photo_list()
+            && !c.memory(|m| m.any_popup_open()) && c.input(|i| i.key_pressed(Key::F5)) {
+            self.start_slides();
+        }
+        if self.slides.is_some() {
+            self.slides_view(c)
+        } else if self.compare.is_some() {
             self.compare_view(c)
         } else if self.view.is_some() {
             self.viewer(c)
@@ -465,10 +472,7 @@ impl App {
         }
     }
     fn header(&mut self, u: &mut Ui) {
-        let list = (self.mode != Visual || self.rank.is_some())
-            && self.mode != Albums
-            && self.mode != Trash
-            && (self.mode != People || !self.person.is_empty());
+        let list = self.photo_list();
         let name = if !self.person.is_empty() {
             let t = self.group().map(|v| st(&v["name"])).unwrap_or_default();
             if t.is_empty() {
@@ -539,6 +543,13 @@ impl App {
                     ui.set_width(312.);
                     ui.spacing_mut().item_spacing.y = 10.;
                     if list {
+                        if !matches!(self.mode, Videos | Docs) {
+                            if ui.button("幻灯片播放     F5").clicked() {
+                                ui.close_menu();
+                                self.start_slides();
+                            }
+                            ui.separator();
+                        }
                         ui.strong("排列顺序");
                         let options = &["从新到旧", "从旧到新", "按文件名"];
                         if let Some(i) = segments(ui, options, self.order()) {
@@ -605,6 +616,11 @@ impl App {
                         self.rebuild()
                     }
                 }
+                if list && !matches!(self.mode, Videos | Docs) && u.available_width() > 106. {
+                    let play = u.button("\u{e768}  幻灯片").on_hover_text("播放所选照片或当前结果，跳过视频和疑似证件  ·  F5");
+                    self.mark("幻灯片", play.rect);
+                    if play.clicked() { self.start_slides(); }
+                }
             });
         });
         u.add_space(if self.mode == Albums { 22. } else { 13. });
@@ -629,10 +645,10 @@ impl App {
                     self.rebuild()
                 }
                 if self.mode != People && u.available_width() > 195. {
-                    let memory = u.button("往年今日");
+                    let memory = u.selectable_label(self.search.split_whitespace().any(|s| s=="往年今日"), "往年今日");
                     self.mark("往年今日", memory.rect);
                     if memory.clicked() {
-                        self.search = "往年今日".into();
+                        self.search = toggle_filter(&self.search, "往年今日");
                         self.rebuild();
                     }
                 }
@@ -642,6 +658,29 @@ impl App {
                     resp.request_focus()
                 }
             });
+            if list {
+                u.add_space(4.);
+                let chips = u.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    for word in ["仅照片","仅视频","仅截屏","已收藏","未收藏","有地点","大文件","近7天","近30天"] {
+                        if (self.mode == Videos && filter_group(word) == 1)
+                            || (self.mode == Favorites && filter_group(word) == 2) { continue; }
+                        let on = self.search.split_whitespace().any(|s| s == word);
+                        let r = ui.selectable_label(on, word).on_hover_text(match word {
+                            "大文件" => "文件大小至少 10 MB",
+                            "近7天" | "近30天" => "含今天。自定日期可以输入 2025-07-01..2025-07-15",
+                            "仅截屏" => "按截屏文件名和相册名识别",
+                            "有地点" => "已有地点文字的项目",
+                            _ => "再次点击可移除此条件",
+                        });
+                        if r.clicked() {
+                            self.search = toggle_filter(&self.search, word);
+                            self.rebuild();
+                        }
+                    }
+                });
+                self.mark("组合筛选", chips.response.rect);
+            }
         }
         if self.mode == Visual {
             u.horizontal_wrapped(|ui| {
@@ -857,7 +896,7 @@ impl App {
                 if !names {
                     lay.days.push(lay.rows.len());
                 }
-                lay.rows.push((i, i, lay.height, label));
+                lay.rows.push((i, end, lay.height, label));
                 lay.height += 49.;
             }
             while i < end {
@@ -922,6 +961,7 @@ impl App {
                 scroll = scroll.vertical_scroll_offset(y)
             }
             let mut pinned = None;
+            let mut change_day = None;
             let out = scroll.show_viewport(u, |u, v| {
                 u.set_min_size(vec2(width, self.layout.height));
                 let origin = u.min_rect().min;
@@ -930,11 +970,29 @@ impl App {
                     .rows
                     .partition_point(|r| r.2 < v.min.y)
                     .saturating_sub(1);
-                let draw_title = |u: &Ui, pos: Pos2, label: &String| {
+                let day_controls = self.selecting && !names;
+                let mut draw_title = |u: &Ui, pos: Pos2, label: &String, day: std::ops::Range<usize>, picked: &HashSet<String>| {
                     let painter = u.painter().with_clip_rect(
                         u.clip_rect()
                             .intersect(Rect::from_min_size(pos, vec2(width, 49.))),
                     );
+                    let painter = if day_controls && !day.is_empty() {
+                        let complete = self.filtered[day.clone()].iter().all(|&i| picked.contains(&self.photos[i].id));
+                        let caption = if complete { "取消当天".to_owned() } else { format!("选这天 · {}", day.len()) };
+                        let rect = Rect::from_min_size(pos + vec2(width - 116., 4.), vec2(112., 32.));
+                        let resp = u.interact(rect, u.id().with(("day-group", day.start)), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        let bg = accent(u).gamma_multiply(if resp.hovered() { 0.18 } else { 0.085 });
+                        painter.rect_filled(rect, 16., bg);
+                        painter.text(rect.center(), Align2::CENTER_CENTER, caption, FontId::proportional(14.), accent(u));
+                        // A pushed-up sticky heading can be partly clipped at a day boundary.
+                        if resp.clicked() && self.tour == 0 && self.dialog.kind.is_empty() && self.busy.is_empty() {
+                            change_day = Some((day, complete));
+                        }
+                        let mut clip = painter.clip_rect();
+                        clip.max.x = rect.left() - 8.;
+                        painter.with_clip_rect(clip)
+                    } else { painter };
                     let (date, place) = label.split_once("    ·    ").unwrap_or((label, ""));
                     let text = if !names && date.len() == 10 {
                         date_label(date)
@@ -963,7 +1021,7 @@ impl App {
                         .map_or(f32::INFINITY, |&idx| lay.rows[idx].2);
                     let y = v.min.y.min(next - 49.);
                     pinned = Some((k - 1, y - v.min.y));
-                    draw_title(u, origin + vec2(0., y), &active.3);
+                    draw_title(u, origin + vec2(0., y), &active.3, active.0..active.1, &self.selection);
                     content_top = origin.y + y + 49.;
                 }
                 let mut clip = u.clip_rect();
@@ -976,7 +1034,7 @@ impl App {
                     let pos = origin + vec2(0., *y);
                     if !label.is_empty() {
                         if names || *y > v.min.y {
-                            draw_title(u, pos, label);
+                            draw_title(u, pos, label, *a..*b, &self.selection);
                         }
                         continue;
                     }
@@ -1134,6 +1192,14 @@ impl App {
                     }
                 }
             });
+            if let Some((range, remove)) = change_day {
+                self.anchor_pick = None;
+                for &i in &self.filtered[range] {
+                    let id = &self.photos[i].id;
+                    if remove { self.selection.remove(id); } else { self.selection.insert(id.clone()); }
+                }
+                u.ctx().request_repaint();
+            }
             self.layout.pinned = pinned;
             self.layout.top = out.state.offset.y;
             if self.layout.marks.is_empty() {

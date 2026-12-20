@@ -19,6 +19,7 @@ CHECKS = r"""(()=>{
  const press=(el,key,extra={})=>el.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key,...extra}))
  const click=(el,extra={})=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,...extra}))
  const input=text=>{$('#search').value=text;$('#search').dispatchEvent(new Event('input'))}
+ const chip=word=>[...$('#smartFilters').children].find(b=>b.textContent===word)
  const sort=value=>{$('#sort').value=value;$('#sort').dispatchEvent(new Event('change'))}
  try{
   navigate('all');sort('new')
@@ -27,6 +28,30 @@ CHECKS = r"""(()=>{
   check(parseSearch('往年今日',new Date(2026,9,18))[0](filtered[0]),'previous anniversary')
   check(!parseSearch('往年今日',new Date(2025,9,18))[0](filtered[0]),'exclude today')
   check(parseSearch('昨天',new Date(2024,2,1))[0]({date:'2024-02-29'}),'leap date')
+  const matches=(q,d)=>parseSearch(q,new Date(2024,2,1))[0]({date:d+' 23:59:59',path:'test',album:'mock'})
+  check(matches('近7天','2024-02-24')&&matches('近7天','2024-03-01')&&!matches('近7天','2024-02-23')&&!matches('近7天','2024-03-02'),'last seven days')
+  check(matches('近30天','2024-02-01')&&!matches('近30天','2024-01-31'),'last thirty days')
+  const days='2024-02-29..2024-03-01'
+  check(matches(days,'2024-02-29')&&matches(days,'2024-03-01')&&!matches(days,'2024-03-02'),'inclusive date range')
+  for(const literal of ['2023-02-29..2023-03-12','2024-02-29..2024-02-28','0000-01-01..2024-02-29']){
+   const term=parseSearch(literal)[0]
+   check(term({date:'2024-03-01',path:literal,album:'mock'})&&!term({date:'2023-03-01',path:'test',album:'mock'}),'literal invalid range')
+  }
+  input('星港 2025年10月');chip('仅照片').click();chip('有地点').click()
+  check(!$('#smartFilters').hidden&&filtered.length===1&&chip('有地点').getAttribute('aria-pressed')==='true','combined filters')
+  chip('仅视频').click()
+  check(!filtered.length&&query==='星港 2025年10月 有地点 仅视频','exclusive type')
+  chip('仅视频').click();chip('有地点').click()
+  check(query==='星港 2025年10月'&&filtered.length===1,'toggle chips')
+  input('仅照片 今天');chip('近7天').click();chip('近30天').click();$('#memory').click()
+  check(query==='仅照片 往年今日'&&$('#memory').getAttribute('aria-pressed')==='true','exclusive relative day')
+  $('#memory').click();chip('已收藏').click();chip('未收藏').click()
+  check(query==='仅照片 未收藏'&&filtered.every(x=>!x.video),'exclusive favorites')
+  input('仅截屏 大文件 格式：.PNG')
+  check(filtered.length===1&&filtered[0]===library[12],'exact type format screenshot and size')
+  check(!isScreenshot({video:true,name:'Screenshot_000.mp4',album:'Screenshots'})&&isScreenshot({video:false,name:'x.jpg',album:'sub/Screen Shots'}),'screenshot names and albums')
+  input('格式:jpg');check(filtered.length&&filtered.every(x=>x.name.endsWith('.jpg')),'ascii extension')
+  input('格式:pg');check(!filtered.length,'extension is not substring')
   input('')
   const grid=sheet.node.getBoundingClientRect()
   const top=scrollY+grid.top,next=sheet.headers[1].y
@@ -34,6 +59,18 @@ CHECKS = r"""(()=>{
   check($('.pinDay h2').title===filtered[0].date.slice(0,10)&&parseFloat($('.pinDay').style.top)<0,'day push')
   scrollTo(0,top+next+5);updateSheet()
   check($('.pinDay h2').title===filtered[sheet.rows[sheet.days[1]].start].date.slice(0,10),'day change')
+  const day=sheet.rows[sheet.days[1]],pickDay=$('.pinDay .pickDay')
+  check(pickDay.hidden,'no day action outside selection')
+  $('#select').click();toggleSelect(filtered[0].id);toggleSelect(filtered[day.start].id)
+  check(!pickDay.hidden&&pickDay.textContent==='选这天 · '+(day.end-day.start),'partial pinned day')
+  pickDay.click()
+  check(selected.size===day.end-day.start+1&&pickDay.textContent==='取消当天'&&pickDay.getAttribute('aria-pressed')==='true','complete pinned day')
+  pickDay.click();check(selected.size===1&&selected.has(filtered[0].id),'remove only this day')
+  $('#cancelSelect').click()
+  input('仅照片 2025年10月17日');scrollTo(0,0);updateSheet()
+  $('#select').click();$('.pickDay').click()
+  check(selected.size===filtered.length&&filtered.every(x=>selected.has(x.id))&&!selected.has(library[2].id),'select only matching day photos')
+  $('#cancelSelect').click();input('')
   sort('old');scrollTo(0,sheet.node.getBoundingClientRect().top+50);updateSheet()
   check($('.pinDay h2').title===filtered[0].date.slice(0,10),'oldest first')
   sort('name');check(!$('.datehead')&&$('.fileCaption'),'filename sort')
@@ -59,6 +96,7 @@ CHECKS = r"""(()=>{
   press($('#search'),'Escape',{isComposing:true});check(!$('.search').hidden,'IME')
   press($('#search'),'Escape');check($('.search').hidden&&document.activeElement===$('#showSearch'),'Escape')
   navigate('albums');searchBar(true,true);input('no such album')
+  check($('#slideStart').hidden&&$('#smartFilters').hidden,'buttons hidden for album covers')
   check(!!$('#resetFilter')&&$('#content').textContent.includes('没有找到匹配的相册'),'empty albums')
   $('#resetFilter').click()
   const cards=document.querySelectorAll('.album')
@@ -66,6 +104,9 @@ CHECKS = r"""(()=>{
   check(document.querySelectorAll('.album[aria-pressed=true]').length===3,'album range')
   $('#cancelSelect').click()
   navigate('docs');check(filtered.length===1&&documentIds.has(filtered[0].id),'document filter')
+  press(document.body,'F5');check($('#slideStart').hidden&&!slideModal.open,'no document slideshow')
+  navigate('videos');searchBar(true)
+  check($('#slideStart').hidden&&chip('仅照片').hidden&&!chip('有地点').hidden,'hide conflicting video chips')
   navigate('visual');ranking=new Map(library.slice(0,80).map((x,i)=>[x.id,i]));render()
   check(filtered.length===60&&!$('.datehead')&&rail.hidden,'visual top 60')
   navigate('all');openViewer(0)
@@ -87,6 +128,11 @@ CHECKS = r"""(()=>{
   check($('#viewer').open&&spot===$('#similarPhoto')&&!$('#fileMenu').hidden,'similar guide')
   guideAt(4)
   check(!$('.search').hidden&&spot===$('#memory'),'memory guide')
+  guideAt(6)
+  check(spot===$('#smartFilters')&&!spot.hidden,'smart filter guide')
+  guideAt(7)
+  check(spot===$('#slideStart')&&!spot.hidden,'slideshow guide')
+  press($('#guideNext'),'F5');check(!slideModal.open,'guide blocks F5')
   guideAt(guideSteps.length-1);endGuide()
   check(!touring&&!$('#tutorial').open&&mode==='all'&&!selected.size,'guide restore')
   selecting=true;pickAnchor=filtered[8].id;selected.add(pickAnchor);render()
@@ -116,11 +162,16 @@ def run():
         album = ['海岸', '山谷', '湖边', '公园'][i // 8 % 4]
         date = dt.datetime(2025, 10, 18) - dt.timedelta(days=i // 8, seconds=i % 8)
         name = f"spring{i}.{'mp4' if video else 'jpg'}"
+        if i == 12:
+            name = 'Screenshot_012.png'
         items.append(dict(version=f'{i+1:032x}', id=f'{i+1:024x}', name=name, path=album+'/'+name, album=album,
-                          place="星港" if i==0 else "", date=str(date), video=video, size=2400000, dateSource='test', seconds=61))
+                          place="星港" if i==0 else "", date=str(date), video=video,
+                          size=10000000 if i==12 else 2400000, dateSource='test', seconds=61))
+    items[18]['version'] = ''
     payload = json.dumps(dict(ready=True, items=items, documents=[items[10]['id']],
                               revision=1, guideVideo=True, root='mock', token='mock')).encode()
     state = {'mode': 'offline', 'requests': 0}
+    release_frame = threading.Event()
     stop = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -182,6 +233,8 @@ def run():
             elif self.path == '/api/people':
                 body = b'{"groups":[],"done":0,"total":0}'
             elif self.path.startswith(('/media/', '/thumb/', '/fit/', '/compare/')) and not self.path.split('?')[0].endswith('007'):
+                if self.path.startswith('/fit/1600x1000/'+items[15]['id']):
+                    release_frame.wait(timeout=5)
                 body = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="10"/></svg>'
                 mime = 'image/svg+xml'
             else:
@@ -261,6 +314,47 @@ def run():
             js("$('#pairBack').click()")
             wait_until(lambda: js("!pair && selected.size===5"))
             print('PASS: version-bound favorites and comparison, video filtering, pin, zoom, swap and return')
+            js("""navigate('all');toggleFilter('已收藏');openViewer(0);$('#viewerHeart').click()""")
+            wait_until(lambda: js("!savingHearts&&!favorites.size"))
+            assert js("$('#viewer').open&&filtered.length===1")
+            js("closeViewer()")
+            wait_until(lambda: js("!filtered.length"))
+            js("""toggleFilter('未收藏');$('#select').click();$('.tile').click();$('#batchHeart').click()""")
+            wait_until(lambda: js("!savingHearts&&favorites.size===1&&!selected.size"))
+            assert js("!filtered.includes(library[0])&&filtered.length===library.length-1")
+            print('PASS: favorite filters refresh after viewer or batch updates')
+            js("""navigate('all');selecting=true;for(const i of [18,16,15,10,2])selected.add(library[i].id)
+                refreshSelection();scrollTo(0,1200);updateSheet();window.playbackTop=scrollY
+                window.slideKey=key=>document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key,cancelable:true}))
+                window.slideKey('F5')""")
+            assert js("""slideModal.open&&slides.items.length===2&&slides.items[0]===library[15]
+                      &&slides.items[1]===library[16]&&!slides.ready&&!slides.timer&&!slides.next&&slides.seconds===5""")
+            release_frame.set()
+            wait_until(lambda: js("slides.ready&&slides.timer>0&&slides.next?.naturalWidth>0"))
+            assert js("""$('#slideStage img').src.endsWith('?v='+library[15].version)&&slides.next.src.endsWith('?v='+library[16].version)""")
+            js("window.slideKey(' ')")
+            assert js("!slides.playing&&!slides.timer")
+            js("window.slideKey('ArrowRight')")
+            assert js("slides.index===1&&!slides.playing&&$('#slidePlay').textContent==='重播'")
+            js("""$('#slideLoop').click();window.slideKey('ArrowRight')""")
+            assert js("slides.index===0&&slides.loop")
+            js("""window.slideKey('ArrowLeft')""")
+            assert js("slides.index===1")
+            js("""$('#slideLoop').click();$('[data-seconds="8"]').click();window.slideKey(' ')""")
+            assert js("slides.index===0&&slides.playing&&slides.seconds===8")
+            js("window.dispatchEvent(new Event('blur'))")
+            assert js("!slides.playing&&!slides.timer")
+            js("""$('[data-seconds="3"]').click();window.slideKey(' ')""")
+            wait_until(lambda: js("slides.index===1&&slides.ready&&!slides.playing&&!slides.timer"))
+            js("window.slideKey('Escape')")
+            assert js("!slideModal.open&&!slides&&selected.size===5&&!$('#slideStage img')&&selecting&&window.playbackTop===scrollY")
+            wait_until(lambda: js("!scrollFrame"))
+            assert js("window.playbackTop===scrollY")
+            js("""navigate('all');toggleFilter('spring6.jpg');$('#slideStart').click()""")
+            wait_until(lambda: js("slides?.ready&&slideStage.textContent.includes('预览不可用')"))
+            assert js("slides.items.length===1&&!slides.timer&&$('#slidePlay').disabled")
+            js("$('#slideBack').click()")
+            print('PASS: F5 selection, fit wait, prefetch, pause, loop, replay, timer, focus, missing preview and return')
             js("navigate('all');$('#select').click();$('.tile').click()")
             key = js("[...selected][0]")
             stamp = js("fileVersions.get([...selected][0])")
@@ -281,6 +375,11 @@ def run():
                 js("navigate('all');$('#select').click();$('.tile').click()")
                 assert js("document.documentElement.scrollWidth<=innerWidth && $('#title').clientHeight<50"), width
                 assert js("$('#selectionbar').getBoundingClientRect().right<=innerWidth"), width
+                js("searchBar(true);$('#slideStart').click()")
+                assert js("slideModal.open&&slideModal.scrollWidth<=innerWidth&&$('#slideBar').getBoundingClientRect().bottom<=innerHeight+1"), width
+                js("$('#slideBack').click()")
+                assert js("!$('#smartFilters').hidden&&document.documentElement.scrollWidth<=innerWidth"), width
+                assert js("$('#clear').getBoundingClientRect().right<=rail.getBoundingClientRect().left"), width
             print('PASS: 5 viewport widths')
             view.resize(720, 480)
             wait_until(lambda: js('innerWidth===720 && innerHeight===480'))
