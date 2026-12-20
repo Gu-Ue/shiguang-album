@@ -20,6 +20,8 @@ extern "system" {
     ) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn ShowWindow(hwnd: isize, command: i32) -> i32;
+    fn GetWindow(hwnd: isize, which: u32) -> isize;
+    fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: isize, process: *mut u32) -> u32;
     fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
 }
@@ -37,11 +39,11 @@ impl VideoHost {
                 0,
                 class.as_ptr(),
                 null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | 4, // SS_BLACKRECT
                 0,
                 0,
-                0,
-                0,
+                640,
+                360,
                 parent,
                 0,
                 0,
@@ -61,6 +63,16 @@ impl VideoHost {
         const SWP_SHOWWINDOW: u32 = 0x40;
         if unsafe { SetWindowPos(self.0, 0, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) } == 0 {
             self.hide();
+        }
+    }
+    pub fn visible(&self) -> bool {
+        unsafe { GetWindowLongW(self.0, -16) & 0x10000000 != 0 }
+    }
+    pub fn child_ready(&self) -> bool {
+        // IsWindowVisible also checks ancestors. This parent is still hidden.
+        unsafe {
+            let child = GetWindow(self.0, 5); // GW_CHILD
+            child != 0 && GetWindowLongW(child, -16) & 0x10000000 != 0
         }
     }
     pub fn hide(&self) {
@@ -89,7 +101,6 @@ mod tests {
     use super::*;
     #[link(name = "user32")]
     extern "system" {
-        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
         fn DestroyWindow(hwnd: isize) -> i32;
     }
 

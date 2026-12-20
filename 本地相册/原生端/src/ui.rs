@@ -184,6 +184,14 @@ impl App {
         };
         c.layer_painter(LayerId::background())
             .rect_filled(c.screen_rect(), 0, panel);
+        if self.movie_full {
+            if self.movie.is_some() && self.view.is_some() {
+                self.viewer(c);
+                return;
+            }
+            self.movie_full = false;
+            c.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
         let maxim = c.input(|i| i.viewport().maximized.unwrap_or(false));
         TopBottomPanel::top("window")
             .show_separator_line(false)

@@ -21,6 +21,7 @@ fn video_bounds(area: Rect, pixels: f32) -> [i32; 4] {
 
 impl App {
     pub fn stop_player(&mut self) {
+        self.movie = None;
         let host = self.video_host.take();
         if let Some(slot) = &host {
             slot.hide();
@@ -78,6 +79,18 @@ impl App {
     }
     pub fn play(&mut self, compatible: bool) {
         self.stop_player();
+        if !compatible {
+            let item = &self.photos[self.filtered[self.view.unwrap()]];
+            self.movie =
+                native_video::Session::start(self.hwnd, self.root.clone(), item, self.movie_volume);
+            if self.movie.is_some() {
+                return;
+            }
+        }
+        self.play_qt(compatible);
+    }
+    fn play_qt(&mut self, compatible: bool) {
+        self.stop_player();
         let host = match VideoHost::new(self.hwnd) {
             Ok(h) => h,
             Err(e) => {
@@ -125,6 +138,18 @@ impl App {
             .join(p.path.replace('/', r"\"))
             .display()
             .to_string();
+        if let Some(session) = self.movie.as_mut() {
+            if let Err(error) = session.update() {
+                match error {
+                    native_video::Failure::Source => {
+                        self.stop_player();
+                        self.say("视频版本或路径无法确认，请重新扫描后再打开");
+                    }
+                    native_video::Failure::Decoder => self.play_qt(false),
+                }
+                c.request_repaint();
+            }
+        }
         let mut next = None;
         let mut quit = false;
         let mut scale = 1.;
@@ -134,7 +159,9 @@ impl App {
             && !c.wants_keyboard_input()
         {
             if c.input(|i| i.key_pressed(Key::Escape)) {
-                if self.details {
+                if self.movie_full {
+                    self.toggle_movie_fullscreen(c);
+                } else if self.details {
                     self.details = false;
                 } else if self.sample {
                     self.sample = false;
@@ -151,7 +178,14 @@ impl App {
                     next = Some(j + 1)
                 }
                 if c.input(|i| i.key_pressed(Key::Space)) && video {
-                    self.command("toggle")
+                    if let Some(movie) = &self.movie {
+                        movie.send(native_video::Command::Toggle);
+                    } else {
+                        self.command("toggle");
+                    }
+                }
+                if self.movie.is_some() && c.input(|i| i.key_pressed(Key::F)) {
+                    self.toggle_movie_fullscreen(c);
                 }
             }
         }
@@ -174,105 +208,109 @@ impl App {
             u.spacing_mut().item_spacing = vec2(10., 0.);
             u.style_mut().override_font_id = Some(FontId::proportional(15.));
         };
-        TopBottomPanel::top("preview_head")
-            .show_separator_line(false)
-            .exact_height(68.)
-            .frame(
-                Frame::new()
-                    .fill(bar)
-                    .inner_margin(Margin::symmetric(22, 14)),
-            )
-            .show(c, |u| {
-                style(u);
-                u.horizontal_centered(|u| {
-                    let mut actions = vec![];
-                    if !self.sample {
-                        actions.push(("打开并选中文件", 133.));
-                        if video {
-                            actions.extend([("本机播放", 88.), ("兼容播放", 88.)]);
-                        } else {
-                            actions.push(("框选人脸", 88.));
-                            if self.person.is_empty() {
-                                actions.push(("添加到人物", 103.));
+        if !self.movie_full {
+            TopBottomPanel::top("preview_head")
+                .show_separator_line(false)
+                .exact_height(68.)
+                .frame(
+                    Frame::new()
+                        .fill(bar)
+                        .inner_margin(Margin::symmetric(22, 14)),
+                )
+                .show(c, |u| {
+                    style(u);
+                    u.horizontal_centered(|u| {
+                        let mut actions = vec![];
+                        if !self.sample {
+                            actions.push(("打开并选中文件", 133.));
+                            if video {
+                                actions.extend([("本机播放", 88.), ("兼容播放", 88.)]);
+                            } else {
+                                actions.push(("框选人脸", 88.));
+                                if self.person.is_empty() {
+                                    actions.push(("添加到人物", 103.));
+                                }
+                            }
+                            if !self.person.is_empty() {
+                                actions.extend([("归到其他人物", 118.), ("移出此人物", 103.)]);
                             }
                         }
-                        if !self.person.is_empty() {
-                            actions.extend([("归到其他人物", 118.), ("移出此人物", 103.)]);
-                        }
-                    }
-                    let position = format!("{} / {}", j + 1, self.filtered.len());
-                    let pw = u
-                        .painter()
-                        .layout_no_wrap(position.clone(), FontId::proportional(16.), ink)
-                        .size()
-                        .x;
-                    let reserve = actions.iter().map(|(_, w)| w + 10.).sum::<f32>()
-                        + pw
-                        + if self.sample { 80. } else { 144. };
-                    let (label, response) = u.allocate_exact_size(
-                        vec2((u.available_width() - reserve).max(36.), 40.),
-                        Sense::hover(),
-                    );
-                    response.on_hover_text(&name);
-                    let mut job = egui::text::LayoutJob::simple_singleline(
-                        name.clone(),
-                        FontId::proportional(17.),
-                        ink,
-                    );
-                    job.wrap.max_width = label.width();
-                    job.wrap.max_rows = 1;
-                    job.wrap.break_anywhere = true;
-                    let galley = u.painter().layout_job(job);
-                    u.painter_at(label).galley(
-                        pos2(label.left(), label.center().y - galley.size().y / 2.),
-                        galley,
-                        ink,
-                    );
-                    u.label(RichText::new(position).size(16.).color(muted(u)));
-                    u.add_space(10.);
-                    for (action, w) in actions {
-                        let btn = u.add_sized([w, 40.], Button::new(action));
-                        self.mark(action, btn.rect);
-                        if btn.clicked() {
-                            self.details = false;
-                            match action {
-                                "打开并选中文件" => self.post("reveal", json!({"id":id})),
-                                "本机播放" => {
-                                    self.stop_player();
-                                    self.post("native", json!({"id":id}))
+                        let position = format!("{} / {}", j + 1, self.filtered.len());
+                        let pw = u
+                            .painter()
+                            .layout_no_wrap(position.clone(), FontId::proportional(16.), ink)
+                            .size()
+                            .x;
+                        let reserve = actions.iter().map(|(_, w)| w + 10.).sum::<f32>()
+                            + pw
+                            + if self.sample { 80. } else { 144. };
+                        let (label, response) = u.allocate_exact_size(
+                            vec2((u.available_width() - reserve).max(36.), 40.),
+                            Sense::hover(),
+                        );
+                        response.on_hover_text(&name);
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            name.clone(),
+                            FontId::proportional(17.),
+                            ink,
+                        );
+                        job.wrap.max_width = label.width();
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        let galley = u.painter().layout_job(job);
+                        u.painter_at(label).galley(
+                            pos2(label.left(), label.center().y - galley.size().y / 2.),
+                            galley,
+                            ink,
+                        );
+                        u.label(RichText::new(position).size(16.).color(muted(u)));
+                        u.add_space(10.);
+                        for (action, w) in actions {
+                            let btn = u.add_sized([w, 40.], Button::new(action));
+                            self.mark(action, btn.rect);
+                            if btn.clicked() {
+                                self.details = false;
+                                match action {
+                                    "打开并选中文件" => {
+                                        self.post("reveal", json!({"id":id}))
+                                    }
+                                    "本机播放" => {
+                                        self.stop_player();
+                                        self.post("native", json!({"id":id}))
+                                    }
+                                    "兼容播放" => self.play(true),
+                                    "框选人脸" => {
+                                        self.sample = true;
+                                        self.face = None;
+                                        self.zoom = 1.;
+                                        self.pan = Vec2::ZERO
+                                    }
+                                    "移出此人物" => self.dialog("移出人物"),
+                                    x => self.dialog(x),
                                 }
-                                "兼容播放" => self.play(true),
-                                "框选人脸" => {
-                                    self.sample = true;
-                                    self.face = None;
-                                    self.zoom = 1.;
-                                    self.pan = Vec2::ZERO
-                                }
-                                "移出此人物" => self.dialog("移出人物"),
-                                x => self.dialog(x),
                             }
                         }
-                    }
-                    if !self.sample {
-                        let mut toggle = Button::new("详情");
-                        if self.details {
-                            toggle = toggle
-                                .fill(u.visuals().widgets.hovered.weak_bg_fill)
-                                .stroke(Stroke::new(1_f32, accent(u)))
-                                .corner_radius(10);
+                        if !self.sample {
+                            let mut toggle = Button::new("详情");
+                            if self.details {
+                                toggle = toggle
+                                    .fill(u.visuals().widgets.hovered.weak_bg_fill)
+                                    .stroke(Stroke::new(1_f32, accent(u)))
+                                    .corner_radius(10);
+                            }
+                            if u.add_sized([58., 40.], toggle).clicked() {
+                                self.details = !self.details;
+                            }
                         }
-                        if u.add_sized([58., 40.], toggle).clicked() {
-                            self.details = !self.details;
+                        if u.add_sized([40., 40.], Button::new("\u{e8bb}"))
+                            .on_hover_text("关闭预览")
+                            .clicked()
+                        {
+                            quit = true;
                         }
-                    }
-                    if u.add_sized([40., 40.], Button::new("\u{e8bb}"))
-                        .on_hover_text("关闭预览")
-                        .clicked()
-                    {
-                        quit = true;
-                    }
+                    });
                 });
-            });
+        }
         if quit {
             self.close_view();
             c.request_repaint();
@@ -324,9 +362,20 @@ impl App {
                             }
                         });
                     u.separator();
-                    if video && u.button("原始播放").clicked() {
+                    if video
+                        && u.button(if self.movie.is_some() {
+                            "备用播放"
+                        } else {
+                            "原始播放"
+                        })
+                        .clicked()
+                    {
                         self.details = false;
-                        self.play(false);
+                        if self.movie.is_some() {
+                            self.play_qt(false);
+                        } else {
+                            self.play(false);
+                        }
                     }
                     u.spacing_mut().button_padding.x = 10.;
                     u.horizontal_wrapped(|u| {
@@ -371,6 +420,7 @@ impl App {
                     });
                 });
         }
+        self.movie_controls(c, bar);
         CentralPanel::default()
             .frame(Frame::new().fill(canvas))
             .show(c, |u| {
@@ -393,6 +443,28 @@ impl App {
                     }
                 };
                 if video {
+                    if let Some(movie) = self.movie.as_mut() {
+                        let showing =
+                            self.dialog.kind.is_empty() && !c.memory(|m| m.any_popup_open());
+                        let ready = movie.state.length > 0.;
+                        let bounds = video_bounds(r, c.pixels_per_point());
+                        movie.layout((ready && showing).then_some(bounds));
+                        if !ready {
+                            loading(u, &mut self.images, &id, r);
+                        }
+                        c.request_repaint_after(Duration::from_millis(if !ready {
+                            12
+                        } else if movie.state.playing {
+                            42
+                        } else {
+                            100
+                        }));
+                        if res.double_clicked() {
+                            self.toggle_movie_fullscreen(c);
+                        }
+                        controls(u, &mut next);
+                        return;
+                    }
                     if self
                         .player
                         .as_mut()
@@ -405,17 +477,25 @@ impl App {
                         let clip = (self.dialog.kind.is_empty()
                             && !c.memory(|m| m.any_popup_open()))
                         .then(|| (video_bounds(r, c.pixels_per_point()), dark));
-                        if self.clip != clip {
+                        let changed = self.clip != clip;
+                        if changed {
                             if let Some((bounds, dark)) = clip {
-                                if let Some(slot) = &self.video_host {
-                                    slot.show(bounds);
-                                }
                                 let theme = if dark { "dark" } else { "light" };
                                 self.command(&format!("0 0 {} {} {theme}", bounds[2], bounds[3]));
                             } else if let Some(slot) = &self.video_host {
                                 slot.hide();
                             }
                             self.clip = clip;
+                        }
+                        if let (Some((bounds, _)), Some(slot)) = (clip, &self.video_host) {
+                            if slot.child_ready() {
+                                if changed || !slot.visible() {
+                                    slot.show(bounds);
+                                }
+                            } else {
+                                loading(u, &mut self.images, &id, r);
+                                c.request_repaint_after(Duration::from_millis(16));
+                            }
                         }
                     } else {
                         u.painter().text(
@@ -595,4 +675,134 @@ mod tests {
             }
         }
     }
+}
+
+fn clock(t: f64) -> String {
+    let seconds = t.max(0.) as u64;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+impl App {
+    fn toggle_movie_fullscreen(&mut self, c: &Context) {
+        self.movie_full = !self.movie_full;
+        self.details = false;
+        c.send_viewport_cmd(ViewportCommand::Fullscreen(self.movie_full));
+        c.request_repaint();
+    }
+    fn movie_controls(&mut self, c: &Context, bar: Color32) {
+        use crate::native_video::Command::*;
+        let Some(session) = &self.movie else { return };
+        let st = session.state;
+        let mut expand = false;
+        let mut save = false;
+        TopBottomPanel::bottom("movie_controls")
+            .frame(
+                Frame::new()
+                    .fill(bar)
+                    .inner_margin(Margin::symmetric(18, 10)),
+            )
+            .show_separator_line(false)
+            .show(c, |u| {
+                let width = u.available_width();
+                let color = accent(u);
+                u.visuals_mut().selection.bg_fill = color;
+                if st.length == 0. {
+                    u.disable();
+                }
+                u.spacing_mut().slider_width = width;
+                u.spacing_mut().button_padding = vec2(12., 8.);
+                let mut t = st.position;
+                let seek = u
+                    .add(
+                        Slider::new(&mut t, 0.0..=st.length.max(0.001))
+                            .show_value(false)
+                            .trailing_fill(true),
+                    )
+                    .on_hover_text("调整播放进度");
+                if seek.changed() {
+                    session.send(Seek(t));
+                }
+                u.horizontal(|u| {
+                    if u.button(if st.length == 0. {
+                        "加载中"
+                    } else if st.playing {
+                        "暂停"
+                    } else if st.position >= st.length - 0.02 {
+                        "重播"
+                    } else {
+                        "播放"
+                    })
+                    .clicked()
+                    {
+                        session.send(Toggle);
+                    }
+                    u.label(format!("{}  /  {}", clock(t), clock(st.length)));
+                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                        expand = u
+                            .button(if self.movie_full {
+                                "退出全屏"
+                            } else {
+                                "全屏"
+                            })
+                            .clicked();
+                        u.spacing_mut().slider_width = 92.;
+                        let volume = u
+                            .add(
+                                Slider::new(&mut self.movie_volume, 0.0..=1.0)
+                                    .show_value(false)
+                                    .trailing_fill(true),
+                            )
+                            .on_hover_text("音量");
+                        save = volume.drag_stopped() || volume.changed() && !volume.dragged();
+                        if volume.changed() {
+                            session.send(Volume(self.movie_volume));
+                        }
+                        if u.button(if st.muted { "开启声音" } else { "静音" })
+                            .clicked()
+                        {
+                            session.send(Mute(!st.muted));
+                        }
+                        if u.button(format!("{}×", if st.length == 0. { 1. } else { st.rate }))
+                            .on_hover_text("切换倍速")
+                            .clicked()
+                        {
+                            let rates = [1., 1.25, 1.5, 2., 0.5, 0.75];
+                            let i = rates
+                                .iter()
+                                .position(|v| (*v - st.rate).abs() < 0.01)
+                                .unwrap_or(0);
+                            session.send(Rate(rates[(i + 1) % rates.len()]));
+                        }
+                    });
+                });
+            });
+        if save {
+            self.save_settings();
+        }
+        if expand {
+            self.toggle_movie_fullscreen(c);
+        }
+    }
+}
+fn loading(u: &mut Ui, images: &mut Images, id: &str, r: Rect) {
+    let key = images.versioned(id);
+    if let Some((tex, size)) = images.image(format!("/thumb/{key}")) {
+        let crop = r.shrink2(vec2(if r.width() < 680. { 48. } else { 68. }, 0.));
+        let wh = size * (crop.size() / size).min_elem();
+        u.painter_at(r).image(
+            tex,
+            Rect::from_center_size(r.center(), wh),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+    }
+    let pill = Rect::from_center_size(r.center_bottom() - vec2(0., 40.), vec2(154., 38.));
+    u.painter().rect_filled(pill, 12, u.visuals().window_fill);
+    u.painter().text(
+        pill.center(),
+        Align2::CENTER_CENTER,
+        "正在打开视频…",
+        FontId::proportional(15.),
+        u.visuals().text_color(),
+    );
 }

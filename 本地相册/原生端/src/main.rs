@@ -17,6 +17,8 @@ mod panels;
 mod ui;
 mod viewer;
 mod video_host;
+mod media_foundation;
+mod native_video;
 fn st(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
@@ -255,6 +257,9 @@ struct App {
     hwnd: isize,
     player: Option<std::process::Child>,
     video_host: Option<video_host::VideoHost>,
+    movie: Option<native_video::Session>,
+    movie_full: bool,
+    movie_volume: f32,
     clip: Option<([i32; 4], bool)>,
     details: bool,
     nav: navigation::Navigation,
@@ -457,6 +462,9 @@ impl App {
             hwnd,
             player: None,
             video_host: None,
+            movie: None,
+            movie_full: false,
+            movie_volume: pref["movieVolume"].as_f64().unwrap_or(0.70).clamp(0.,1.) as f32,
             clip: None,
             details: false,
             nav: Default::default(),
@@ -480,7 +488,7 @@ impl App {
     }
     fn save_settings(&self) {
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside}).to_string());
+            let _=fs::write(prefs(),json!({"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {
@@ -776,7 +784,7 @@ impl eframe::App for App {
         if self.bench.is_none() {
             c.input(|i|{
             let v=i.viewport();
-            if v.minimized==Some(true){return}
+            if v.minimized==Some(true)||v.fullscreen==Some(true){return}
             if v.maximized==Some(true){
               if self.placement.is_none(){self.placement=Some(geometry())}
               if let Some(saved)=self.placement.as_mut(){saved["max"]=json!(true)}
