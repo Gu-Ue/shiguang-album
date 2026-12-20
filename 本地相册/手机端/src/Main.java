@@ -81,7 +81,7 @@ public class Main extends Activity {
  void resumeBrowse(BrowseState v){
   if(v==null){filter();return;}
   album=v.folder;dayFilter=v.day;tab=v.tab;resultTitle=v.title;results.putAll(v.result);
-  search.setText(v.query);filter();
+  setQuery(v.query);
   if(v.find){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
   if(v.selecting&&!shown.isEmpty()){
    startSelection(-1);for(String key:v.selected)selection.toggle(key);refreshSelection();
@@ -95,7 +95,7 @@ public class Main extends Activity {
   if(v.step>=0)root.post(()->{tour();guide.page(v.step);});
  }
  final ExecutorService jobs=Executors.newSingleThreadExecutor(),images=Executors.newFixedThreadPool(3),media=Executors.newFixedThreadPool(2);
- final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(20000){protected int sizeOf(String key,Bitmap value){return Math.max(1,value.getByteCount()/1024);}};
+ final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(18000){protected int sizeOf(String key,Bitmap value){return Math.max(1,(value.getAllocationByteCount()+1023)/1024);}};
  Vault vault;
  LinearLayout root,columns,filters;
  ListView grid;
@@ -105,7 +105,7 @@ public class Main extends Activity {
   byte[] data=live?vault.get("places",3000000):Vault.read(new FileInputStream(f),3000000);
   JSONObject names=new JSONObject(new String(data,"UTF-8"));
   if(live)Vault.save(f,data);
-  boolean changed=!areas.toString().equals(names.toString());
+  boolean changed=live&&!areas.toString().equals(names.toString());
   areas=names;
   if(live&&changed)ui(()->{
    adapter.rebuild();
@@ -318,7 +318,7 @@ public class Main extends Activity {
  void go(int target){
   stopSelection();tab=target;
   if(target==5||target==6)resultTitle=target==5?"疑似证件":"手机保留";
-  search.setText("");hideSearch();filter();note("");
+  hideSearch();setQuery("");note("");
  }
  void hideSearch(){
   find.setVisibility(View.GONE);findButton.setText("搜索");search.clearFocus();
@@ -329,7 +329,16 @@ public class Main extends Activity {
   find.setVisibility(View.VISIBLE);findButton.setText("收起");search.requestFocus();
   search.post(()->getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(search,0));
  }
+ boolean settingQuery;
+ void setQuery(String value){
+  settingQuery=true;
+  try{search.setText(value);}finally{settingQuery=false;}
+  filter();
+ }
+ int renderedTab=-1;
  void nav(){
+  if(renderedTab==tab&&filters.getChildCount()==5)return;
+  renderedTab=tab;
   filters.removeAllViews();String[] labels={"照片","相册","人物","保留","管理"};
   for(int i=0;i<5;i++){
    final int slot=i;
@@ -429,18 +438,17 @@ public class Main extends Activity {
   else show(i);
  }
  void refreshSelection(){
-  int marked=0,stars=0;
-  for(Vault.Item x:shown)if(selection.has(x.tag)){
-   if(kept(x))marked++;
-   if(favorite(x))stars++;
+  int marked=0,stars=0,n=selection.count();
+  for(String tag:selection.tags()){
+   if(vault.pref.getBoolean("keep."+tag,false)||(docs.optInt(tag,0)==1&&!vault.pref.getBoolean("ordinary."+tag,false)))marked++;
+   if(protectedFavorite(tag))stars++;
   }
-  int n=selection.count();
   markHeart(markSelected,n>0&&stars==n);markSelected.setEnabled(n>0);
   markSelected.setAlpha(n==0?.4f:1f);
   selectionCount.setText("已选 "+n+" 项");allButton.setText(n==shown.size()?"清空":"全选");
   addKeep.setEnabled(n>marked);removeKeep.setEnabled(marked>0);
   addKeep.setAlpha(n>marked?1f:.38f);removeKeep.setAlpha(marked>0?1f:.38f);
-  adapter.updateVisible();
+  adapter.updateVisible(true);
  }
  void changeKeep(boolean add){
   if(!selection.active)return;
@@ -515,7 +523,7 @@ public class Main extends Activity {
   LinearLayout queryBar=row(false);find.addView(queryBar);
   search=new EditText(this);search.setHint("名字、日期、地点");search.setTextSize(16);search.setTextColor(fg);search.setHintTextColor(muted);
   search.setSingleLine(true);search.setBackground(fill(night?placeholder:0xffeaf0eb,14));pad(search,13,10);
-  search.addTextChangedListener(new TextWatcher(){public void onTextChanged(CharSequence s,int a,int b,int c){q=s.toString().toLowerCase(Locale.ROOT).trim();filter();}public void beforeTextChanged(CharSequence s,int a,int b,int c){} public void afterTextChanged(Editable e){}});
+  search.addTextChangedListener(new TextWatcher(){public void onTextChanged(CharSequence s,int a,int b,int c){String next=s.toString().toLowerCase(Locale.ROOT).trim();if(!next.equals(q)){q=next;if(!settingQuery)filter();}}public void beforeTextChanged(CharSequence s,int a,int b,int c){} public void afterTextChanged(Editable e){}});
   add(queryBar,search,0,dp(46),1,2);add(queryBar,button("搜画面",true,this::sceneDialog),-2,dp(46),0,2);
   LinearLayout quick=row(false);
   for(String when:new String[]{"往年今日","近7天","近30天","今天","昨天"}){
@@ -850,7 +858,7 @@ public class Main extends Activity {
   if(key.length()==7)return key.substring(0,4)+"年"+(key.charAt(5)=='0'?key.substring(6):key.substring(5))+"月";
   return dayLabel(key);
  }
- final Map<String,String> named=new HashMap<>();
+ Map<String,String> named=new HashMap<>();
  volatile List<Person> people=new ArrayList<>();
  Map<String,Integer> results=new HashMap<>();
  String resultTitle="";
@@ -869,7 +877,7 @@ public class Main extends Activity {
    Person p=new Person(a.getJSONObject(i));all.add(p);
    if(!p.name.isEmpty())for(String id:p.ids)names.put(id,names.getOrDefault(id,"")+" "+p.name);
   }
-  ui(()->{people=all;named.clear();named.putAll(names);});
+  ui(()->{people=all;named=names;});
  }
  void choosePerson(){
   if(people.isEmpty()){toast("请先连接电脑同步人物分组");return;}
@@ -917,7 +925,7 @@ public class Main extends Activity {
  }
  void setResults(int type,String title,List<String> ids){
   hideSearch();tab=type;resultTitle=title;results.clear();int rank=0;for(String id:ids)results.put(id,rank++);
-  search.setText("");filter();note("");
+  setQuery("");note("");
  }
  void sceneDialog(){
   LinearLayout body=row(true);pad(body,18,8);
@@ -1009,10 +1017,12 @@ public class Main extends Activity {
  }
  void filter(){
   if(grid==null||selection.active)return;
-  List<Vault.Item> next=new ArrayList<>();
   boolean hide=vault.pref.getBoolean("hideShots",false);
+  boolean entire=tab==0&&!hide&&q.isEmpty();
+  List<Vault.Item> all=vault.list;
+  List<Vault.Item> next=entire?all:new ArrayList<>();
   AlbumQuery query=q.isEmpty()?null:new AlbumQuery(q,java.time.LocalDate.now());
-  for(Vault.Item x:vault.list){
+  if(!entire)for(Vault.Item x:all){
    if((tab==3||tab==4)&&!results.containsKey(x.id)||tab==5&&!suspect(x)||tab==6&&!kept(x))continue;
    if(tab==1&&!album.equals(x.album)||tab==2&&!x.video)continue;
    if(!visibleInCollection(x,hide))continue;
@@ -1054,52 +1064,138 @@ public class Main extends Activity {
   }
   pinned.setTranslationY(shift);
  }
- // Dense grids use one drawing surface per item. Only two outstanding tiny decodes
- // can compete with the full-size viewer. Rebinding a cell replaces its stale work.
- final LruCache<String,Bitmap> tiles=new LruCache<String,Bitmap>(7168){
-  protected int sizeOf(String id,Bitmap b){return Math.max(1,(b.getAllocationByteCount()+1023)/1024);}
- };
+ // Reuse the same preview across grid, film strip and adjacent viewer pages.
+ // No ImageView operations run on workers. Stale subscribers are pruned before IO.
+ final class Preview {
+  final Vault.Item item;
+  final ArrayList<Target> targets=new ArrayList<>();
+  Preview(Vault.Item x){item=x;}
+ }
+ static final class Target {
+  final java.util.function.BooleanSupplier active;
+  final java.util.function.Consumer<Bitmap> show;
+  Target(java.util.function.BooleanSupplier a,java.util.function.Consumer<Bitmap> s){active=a;show=s;}
+ }
+ final Map<String,Preview> loading=new HashMap<>();
+ final ArrayDeque<Preview> pending=new ArrayDeque<>();
+ int loadingCount;
+ void requestPreview(Vault.Item x,boolean priority,java.util.function.BooleanSupplier active,java.util.function.Consumer<Bitmap> show){
+  Bitmap ready=cache.get(x.key());
+  if(ready!=null){show.accept(ready);return;}
+  Preview work=loading.get(x.key());
+  if(work==null){
+   work=new Preview(x);loading.put(x.key(),work);
+   if(priority)pending.addFirst(work);else pending.addLast(work);
+  }else if(priority&&pending.remove(work))pending.addFirst(work);
+  work.targets.add(new Target(active,show));pumpPreviews();
+ }
+ void pumpPreviews(){
+  if(images.isShutdown()||pausedPreviews)return;
+  while(loadingCount<3&&!pending.isEmpty()){
+   Preview work=pending.removeFirst();
+   work.targets.removeIf(t->!t.active.getAsBoolean());
+   if(work.targets.isEmpty()){loading.remove(work.item.key());continue;}
+   loadingCount++;
+   images.execute(()->{
+    Bitmap result=vault.thumb(work.item);
+    ui(()->{
+     loadingCount--;
+     if(loading.remove(work.item.key(),work)&&result!=null){
+      cache.put(work.item.key(),result);
+      for(Target t:work.targets)if(t.active.getAsBoolean())t.show.accept(result);
+     }
+     pumpPreviews();
+    });
+   });
+  }
+ }
+ // The combined bitmap budget is below 27 MiB. A 40px overview tile normally
+ // takes about 2.4 KB. An 80px tile is reused on wider grids and while zooming.
+ LruCache<String,Bitmap> tileCache(int kb){
+  return new LruCache<String,Bitmap>(kb){
+   protected int sizeOf(String id,Bitmap b){return Math.max(1,(b.getAllocationByteCount()+1023)/1024);}
+  };
+ }
+ final LruCache<String,Bitmap> tiles=tileCache(4096),microTiles=tileCache(5120);
  final LinkedHashSet<MiniTile> tinyPending=new LinkedHashSet<>();
- int tinyRunning,tinyEpoch;
- boolean tinyPosted;
+ final int tileWorkers=Runtime.getRuntime().availableProcessors()>=6?3:2;
+ int tinyRunning;
+ volatile int tinyEpoch;
+ boolean tinyPosted,pausedPreviews;
+ Bitmap fallback(String key){
+  Bitmap b=tiles.get(key);return b==null?microTiles.get(key):b;
+ }
  void clearPreviews(){
-  tinyEpoch++;tinyPending.clear();tiles.evictAll();cache.evictAll();
+  tinyEpoch++;tinyPending.clear();loading.clear();pending.clear();
+  microTiles.evictAll();tiles.evictAll();cache.evictAll();
  }
  void requestTiny(){
-  if(tinyPosted||tinyPending.isEmpty()||tinyRunning>=2||images.isShutdown())return;
+  if(tinyPosted||pausedPreviews||tinyPending.isEmpty()||tinyRunning>=tileWorkers||images.isShutdown())return;
   tinyPosted=true;handler.post(this::pumpTiny);
+ }
+ final class TileJob{
+  final MiniTile tile;
+  final Vault.Item item;
+  final int token;
+  Bitmap result;
+  TileJob(MiniTile t){tile=t;item=(Vault.Item)t.getTag();token=t.token;}
  }
  void pumpTiny(){
   tinyPosted=false;
-  if(isDestroyed()||isFinishing()||images.isShutdown())return;
-  while(tinyRunning<2&&!tinyPending.isEmpty()){
-   Iterator<MiniTile> iterator=tinyPending.iterator();
-   MiniTile tile=iterator.next();iterator.remove();
-   if(!tile.isAttachedToWindow()||tile.image!=null||!GridScale.compact(cols))continue;
-   Vault.Item item=(Vault.Item)tile.getTag();
-   Bitmap ready=tiles.get(item.key());
-   if(ready!=null){tile.image=ready;tile.invalidate();continue;}
-   int epoch=tinyEpoch;
+  if(pausedPreviews||isDestroyed()||isFinishing()||images.isShutdown())return;
+  if(!GridScale.compact(cols)){tinyPending.clear();return;}
+  boolean micro=cols>=16;
+  int generation=tinyEpoch;
+  boolean first=tinyRunning==0;
+  while(tinyRunning<tileWorkers&&!tinyPending.isEmpty()){
+   int size=first?1:12;first=false;
+   ArrayList<TileJob> batch=new ArrayList<>(size);
+   Iterator<MiniTile> it=tinyPending.iterator();
+   while(it.hasNext()&&batch.size()<size){
+    MiniTile tile=it.next();it.remove();
+    if(!tile.needsLoad||!tile.isAttachedToWindow()||!(tile.getParent() instanceof View)
+       ||((View)tile.getParent()).getParent()!=grid)continue;
+    tile.needsLoad=false;
+    batch.add(new TileJob(tile));
+   }
+   if(batch.isEmpty())break;
    tinyRunning++;
    images.execute(()->{
-    Bitmap small=vault.tiny(item);
+    for(TileJob job:batch){
+     if(generation!=tinyEpoch||Thread.currentThread().isInterrupted())break;
+     if(job.tile.token!=job.token)continue;
+     String key=job.item.key();
+     Bitmap b=tiles.get(key);
+     if(micro&&b==null)b=microTiles.get(key);
+     if(b==null)b=cache.get(key);
+     if(b==null)b=vault.tiny(job.item,micro);
+     job.result=b;
+    }
     ui(()->{
      tinyRunning--;
-     if(small!=null&&epoch==tinyEpoch){
-      tiles.put(item.key(),small);
-      if(tile.getTag()==item){tile.image=small;tile.invalidate();}
+     if(generation==tinyEpoch)for(TileJob job:batch){
+      Bitmap b=job.result;if(b==null)continue;
+      String key=job.item.key();
+      if(Math.max(b.getWidth(),b.getHeight())<=48)microTiles.put(key,b);
+      else if(Math.max(b.getWidth(),b.getHeight())<=96)tiles.put(key,b);
+      if(job.tile.token==job.token&&job.tile.getTag()==job.item){
+       job.tile.image=b;job.tile.invalidate();
+      }
      }
      requestTiny();
     });
    });
   }
  }
+ // All tiles are drawn on the UI thread, so one set of drawing tools suffices.
+ final Paint tilePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+ final Rect tileSource=new Rect(),tileDest=new Rect();
  class MiniTile extends View{
   Bitmap image;
   boolean star,movie,protectedItem;
-  final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-  final Rect from=new Rect(),to=new Rect();
   int index;
+  volatile int token;
+  boolean needsLoad,wasSelecting;
   MiniTile(){
    super(Main.this);
    setOnClickListener(v->{
@@ -1116,26 +1212,47 @@ public class Main extends Activity {
   }
   void bind(int i){
    index=i;Vault.Item item=shown.get(i);setTag(item);setAlpha(1f);
-   image=tiles.get(item.key());if(image==null)image=cache.get(item.key());
-   tinyPending.remove(this);
-   if(image==null){tinyPending.add(this);requestTiny();}
+   token++;tinyPending.remove(this);
+   image=tiles.get(item.key());
+   if(image==null)image=cache.get(item.key());
+   if(image==null&&cols>=16)image=microTiles.get(item.key());
+   needsLoad=image==null;
+   if(needsLoad){
+    image=microTiles.get(item.key());
+    tinyPending.add(this);requestTiny();
+   }
    mark();
   }
   void mark(){
    Vault.Item item=(Vault.Item)getTag();
    star=favorite(item);movie=item.video;protectedItem=kept(item);
-   setSelected(selection.active&&selection.has(item.tag));
-   setContentDescription(item.name+(movie?"，视频":"")+(star?"，已收藏":"")+
-     (protectedItem?"，已保留":"")+(isSelected()?"，已选":"")+
-     (!selection.active&&cols>=12?"，轻点展开这一天":""));
+   wasSelecting=selection.active;setSelected(selection.active&&selection.has(item.tag));
    invalidate();
+  }
+  @Override public CharSequence getContentDescription(){
+   if(!(getTag() instanceof Vault.Item))return super.getContentDescription();
+   Vault.Item item=(Vault.Item)getTag();
+   return item.name+(movie?"，视频":"")+(star?"，已收藏":"")+
+     (protectedItem?"，已保留":"")+(isSelected()?"，已选":"")+
+     (!selection.active&&cols>=12?"，轻点展开这一天":"");
   }
   protected void onAttachedToWindow(){
    super.onAttachedToWindow();
-   if(image==null){tinyPending.add(this);requestTiny();}
+   if(image==null)needsLoad=true;
+   if(needsLoad){
+    tinyPending.add(this);
+    // Start the leading tile as soon as the first row attaches. Its disk read
+    // overlaps the measure/layout of the remaining hundreds of cells.
+    if(tinyRunning==0&&tinyPending.size()<=cols)pumpTiny();
+    requestTiny();
+   }
   }
-  protected void onDetachedFromWindow(){tinyPending.remove(this);super.onDetachedFromWindow();}
+  protected void onDetachedFromWindow(){
+   token++;tinyPending.remove(this);image=null;needsLoad=true;super.onDetachedFromWindow();
+  }
   protected void onDraw(Canvas c){
+   Paint pen=tilePaint;
+   Rect from=tileSource,to=tileDest;
    int n=getWidth();to.set(0,0,n,getHeight());
    if(image==null)c.drawColor(placeholder);
    else{
@@ -1233,7 +1350,7 @@ public class Main extends Activity {
     }
     line.setPadding(dp(10),dp(index==0?5:17),dp(6),dp(9));
     TextView date=(TextView)line.getChildAt(0),area=(TextView)line.getChildAt(1);
-    date.setText(periodLabel(r.day));date.setContentDescription(r.day);
+    date.setText(periodLabel(r.day));date.setTag(r.day);
     int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
     area.setMaxWidth(Math.max(dp(40),width-dp(50)-(int)date.getPaint().measureText(date.getText().toString())));
     area.setText(r.area.isEmpty()?"":"  ·  "+r.area);
@@ -1273,14 +1390,19 @@ public class Main extends Activity {
    }
    return line;
   }
-  void updateVisible(){
+  void updateVisible(){updateVisible(false);}
+  void updateVisible(boolean selectingOnly){
    for(int j=0;j<grid.getChildCount();j++){
     View v=grid.getChildAt(j);
     if(!(v instanceof LinearLayout))continue;
     LinearLayout line=(LinearLayout)v;
     for(int k=0;k<line.getChildCount();k++){
      View child=line.getChildAt(k);
-     if(child instanceof MiniTile){((MiniTile)child).mark();continue;}
+     if(child instanceof MiniTile){
+      MiniTile tile=(MiniTile)child;
+      if(!selectingOnly||tile.wasSelecting!=selection.active||tile.isSelected()!=selection.has(((Vault.Item)child.getTag()).tag))tile.mark();
+      continue;
+     }
      if(!(child instanceof FrameLayout)||!(child.getTag() instanceof Vault.Item))continue;
      updateMark((FrameLayout)child,(Vault.Item)child.getTag(),child.getWidth());
     }
@@ -1316,8 +1438,8 @@ public class Main extends Activity {
     badge.setText(label);badge.setContentDescription("视频 "+duration);
    }
    cell.setAlpha(1f);cell.setTag(x);updateMark(cell,x,size);
-   Bitmap thumb=cache.get(x.key());iv.setImageBitmap(thumb);
-   if(thumb==null)images.execute(()->{if(!x.key().equals(iv.getTag()))return;Bitmap im=vault.thumb(x);if(im!=null){cache.put(x.key(),im);ui(()->{if(x.key().equals(iv.getTag()))iv.setImageBitmap(im);});}});
+   Bitmap thumb=cache.get(x.key());iv.setImageBitmap(thumb==null?fallback(x.key()):thumb);
+   if(thumb==null)requestPreview(x,false,()->x.key().equals(iv.getTag())&&!GridScale.compact(cols),iv::setImageBitmap);
    return cell;
   }
   void updateMark(FrameLayout cell,Vault.Item x,int width){
@@ -1385,9 +1507,9 @@ public class Main extends Activity {
    View child=grid.getChildAt(j);
    if(!(child instanceof LinearLayout))continue;
    View v=((LinearLayout)child).getChildAt(0);
-   if(v instanceof TextView&&v.getContentDescription()!=null)
+   if(v instanceof TextView&&v.getTag() instanceof String)
     {
-     TextView date=(TextView)v;String label=periodLabel(date.getContentDescription().toString());
+     TextView date=(TextView)v;String label=periodLabel((String)date.getTag());
      if(!label.contentEquals(date.getText())){
       date.setText(label);
       TextView area=(TextView)((LinearLayout)child).getChildAt(1);
@@ -1422,7 +1544,8 @@ public class Main extends Activity {
  }
  protected void onResume(){super.onResume();updateDay();}
  protected void onStart(){
-  super.onStart();foreground=true;
+  super.onStart();foreground=true;pausedPreviews=false;
+  requestTiny();pumpPreviews();
   IntentFilter clock=new IntentFilter(Intent.ACTION_DATE_CHANGED);
   clock.addAction(Intent.ACTION_TIME_CHANGED);clock.addAction(Intent.ACTION_TIMEZONE_CHANGED);
   registerReceiver(clockChange,clock);
@@ -1642,11 +1765,12 @@ public class Main extends Activity {
  Vault.Video video;
  SeekBar timeline;
  TextView pause;
- int at,epoch;
+ int at;
+ volatile int epoch;
  List<Vault.Item> sequence;
  void show(int i){
   if(viewer!=null||i<0||i>=shown.size())return;
-  sequence=new ArrayList<>(shown);chromeHidden=false;reveal=0;
+  sequence=shown;chromeHidden=false;reveal=0;
   viewer=new Dialog(this,getApplicationInfo().theme);
   Window window=viewer.getWindow();
   if(window!=null){
@@ -1799,14 +1923,14 @@ public class Main extends Activity {
  void refreshFilm(){
   FilmStrip strip=(FilmStrip)film;
   if(strip.tracking){strip.highlight();return;}
-  final int generation=++filmGeneration;
-  film.removeAllViews();
   int width=getResources().getConfiguration().screenWidthDp;
   int count=Math.min(sequence.size(),width>=380?7:5);
-  if(count<=1||getResources().getConfiguration().screenHeightDp<460||photo==null){film.setVisibility(View.GONE);return;}
+  if(count<=1||getResources().getConfiguration().screenHeightDp<460||photo==null){filmGeneration++;film.removeAllViews();film.setVisibility(View.GONE);return;}
   film.setVisibility(View.VISIBLE);
   int start=Math.max(0,Math.min(at-count/2,sequence.size()-count));
-  strip.start=start;
+  if(strip.start==start&&film.getChildCount()==count){strip.highlight();return;}
+  final int generation=++filmGeneration;
+  film.removeAllViews();strip.start=start;
   for(int j=start;j<start+count;j++){
    final int index=j;
    Vault.Item item=sequence.get(j);String key=item.key();
@@ -1820,16 +1944,9 @@ public class Main extends Activity {
    tile.addView(iv,new FrameLayout.LayoutParams(dp(j==at?46:38),dp(j==at?46:38),Gravity.CENTER));
    add(film,tile,dp(48),dp(54),0,0);
    tile.setOnClickListener(v->{if(stage.idle()&&photo!=null&&index!=at)display(index);});
-   Bitmap b=cache.get(key);iv.setImageBitmap(b);
-   if(b==null){
-    final LinearLayout owner=film;
-    images.execute(()->{
-     if(generation!=filmGeneration)return;
-     Bitmap thumb=cache.get(key);if(thumb==null)thumb=vault.thumb(item);if(thumb==null)return;
-     cache.put(key,thumb);Bitmap loaded=thumb;
-     ui(()->{if(owner==film&&tile.getParent()==owner)iv.setImageBitmap(loaded);});
-    });
-   }
+   iv.setImageBitmap(fallback(key));
+   final LinearLayout owner=film;
+   requestPreview(item,false,()->generation==filmGeneration&&owner==film&&tile.getParent()==owner,iv::setImageBitmap);
   }
  }
  View gridCell(){
@@ -1863,17 +1980,7 @@ public class Main extends Activity {
   Vault.Item item=sequence.get(i);
   Zoom page=new Zoom();
   stage.addView(page,new FrameLayout.LayoutParams(-1,-1));
-  Bitmap bitmap=cache.get(item.key());
-  if(bitmap!=null)page.putPreview(bitmap);
-  else images.execute(()->{
-   if(page.detached)return;
-   Bitmap b=cache.get(item.key());
-   if(b==null)b=vault.thumb(item);
-   if(b==null)return;
-   cache.put(item.key(),b);
-   final Bitmap loaded=b;
-   ui(()->{if(stage!=null&&page.getParent()==stage)page.putPreview(loaded);});
-  });
+  requestPreview(item,true,()->!page.detached&&stage!=null&&page.getParent()==stage,page::putPreview);
   return page;
  }
  class PhotoStage extends FrameLayout {
@@ -1988,7 +2095,7 @@ public class Main extends Activity {
   if(x.video){play(x);return;}
   int serial=epoch;action.setEnabled(false);message("正在从电脑读取原图…");
   media.execute(()->{
-   try{Bitmap b=vault.original(x);ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){photo.put(b);message("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
+   try{Bitmap b=vault.original(x,()->epoch==serial);ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){photo.put(b);message("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
    catch(Throwable e){ui(()->{if(epoch==serial){message(reason(e));action.setEnabled(true);}});}
   });
  }
@@ -2270,7 +2377,15 @@ public class Main extends Activity {
   Matrix m=new Matrix();m.setScale(f*w/v.getWidth(),f*h/v.getHeight(),v.getWidth()/2f,v.getHeight()/2f);v.setTransform(m);
  }
  protected void onPause(){try{if(player!=null&&pause!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();pause.setText("播放");}}catch(IllegalStateException ignored){}super.onPause();}
+ public void onTrimMemory(int level){
+  super.onTrimMemory(level);
+  if(level>=TRIM_MEMORY_RUNNING_LOW){
+   cache.trimToSize(cache.maxSize()/3);tiles.trimToSize(tiles.maxSize()/3);microTiles.trimToSize(microTiles.maxSize()/3);
+  }
+  if(level>=TRIM_MEMORY_BACKGROUND&&vault!=null&&!images.isShutdown())images.execute(vault::closeTiles);
+ }
  protected void onStop(){
+  pausedPreviews=true;
   unregisterReceiver(clockChange);handler.removeCallbacks(dayTick);
   if(grid!=null)((PinchGrid)grid).endDrag(true);if(spaceTask!=null)spaceTask.stopped=true;clearReview();foreground=false;handler.removeCallbacks(reconnect);
   if(cm!=null&&callback!=null)try{cm.unregisterNetworkCallback(callback);}catch(Exception ignored){}
@@ -2280,7 +2395,7 @@ public class Main extends Activity {
  protected void onDestroy(){handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
   if(spacePopup!=null)spacePopup.dismiss();
   if(viewer!=null){epoch++;release();viewer.dismiss();}
-  tinyPending.clear();if(grid instanceof PinchGrid)((PinchGrid)grid).resetZoom();
+  clearPreviews();if(grid instanceof PinchGrid)((PinchGrid)grid).resetZoom();
   jobs.shutdownNow();images.shutdownNow();media.shutdown();super.onDestroy();}
 
 

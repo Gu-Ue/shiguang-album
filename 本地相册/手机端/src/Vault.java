@@ -23,13 +23,13 @@ final class Vault {
   Item(JSONObject j)throws Exception {
    id=j.getString("id");tag=j.getString("tag");previewKey=VersionKey.preview(tag,j.has("version")?j.optString("version",""):null);name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
    if(date.length()<10||date.charAt(4)!='-'||date.charAt(7)!='-')throw new IOException("预览日期格式不正确");
-   if(!tag.matches("[0-9a-f]{32}")||!id.matches("[0-9a-f]{24}")||size<=0)throw new IOException("预览目录格式错误");
+   if(!VersionKey.hex(id,24)||size<=0)throw new IOException("预览目录格式错误");
    offset=j.optLong("offset",-1);bytes=j.optInt("bytes",0);seconds=j.optInt("seconds",0);
   }
  }
  static List<Item> parse(String json)throws Exception {
-  List<Item> list=new ArrayList<>();
   JSONArray a=new JSONArray(json);
+  List<Item> list=new ArrayList<>(a.length());
   for(int i=0;i<a.length();i++)list.add(new Item(a.getJSONObject(i)));
   return list;
  }
@@ -89,33 +89,122 @@ final class Vault {
   }catch(Exception e){input.close();throw e;}
  }
  File small(Item x){return new File(folder,x.key()+".jpg");}
- synchronized byte[] blob(Item x)throws Exception {
-  if(small(x).isFile())return read(new FileInputStream(small(x)),2000000);
-  Item entry=packed.get(x.key());
-  if(entry==null)return read(new FileInputStream(small(x)),2000000);
-  ByteBuffer b=ByteBuffer.allocate(entry.bytes);
-  FileChannel ch=stream.getChannel();
-  while(b.hasRemaining())if(ch.read(b,base+entry.offset+b.position())<=0)throw new EOFException();
-  return b.array();
+ // The private JPEG files are replaced atomically. Only the shared offline
+ // pack descriptor needs the same lock as open().
+ static class Scratch {
+  byte[] data=new byte[32768];
+  final byte[] pixels=new byte[TileStore.SLOT];
+  final ByteBuffer buffer=ByteBuffer.wrap(pixels);
+  int length;
+  boolean packed;
+  private int[] colors;
+  private boolean direct=true;
+  // Some decoders supply ARGB even for opaque JPEGs. Fall back to converting
+  // the tiny rectangle explicitly if the direct RGB_565 copy is unavailable.
+  int transfer(Bitmap b,boolean write){
+   int w=b.getWidth(),h=b.getHeight(),stride=(w*2+3)&~3;
+   if(w>40||h>40)return 0;
+   if(direct&&b.getConfig()==Bitmap.Config.RGB_565&&b.getRowBytes()==stride)try{
+    buffer.clear();
+    if(write)b.copyPixelsToBuffer(buffer);else b.copyPixelsFromBuffer(buffer);
+    return stride*h;
+   }catch(RuntimeException unsupported){direct=false;}
+   if(colors==null)colors=new int[1600];
+   if(write)b.getPixels(colors,0,w,0,0,w,h);
+   for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+    int off=stride*y+x*2,at=y*w+x;
+    if(write){
+     int c=colors[at];
+     int v=((c>>>8)&0xf800)|((c>>>5)&0x07e0)|((c>>>3)&31);
+     pixels[off]=(byte)v;pixels[off+1]=(byte)(v>>>8);
+    }else{
+     int v=(pixels[off]&255)|((pixels[off+1]&255)<<8);
+     int r=(v>>>11)*255/31,g=((v>>>5)&63)*255/63,bv=(v&31)*255/31;
+     colors[at]=0xff000000|(r<<16)|(g<<8)|bv;
+    }
+   }
+   if(!write)b.setPixels(colors,0,w,0,0,w,h);
+   return stride*h;
+  }
+  byte[] bytes(int n)throws IOException{
+   if(n<1||n>2000000)throw new IOException("预览大小无效");
+   length=n;
+   if(n>131072)return new byte[n];
+   if(n>data.length)data=new byte[n];
+   return data;
+  }
  }
- Bitmap tiny(Item item){
+ private static final ThreadLocal<Scratch> scratch=ThreadLocal.withInitial(Scratch::new);
+ private static TileStore store;
+ private TileStore tileStore(){
+  synchronized(Vault.class){
+   if(store==null)store=new TileStore(new File(ctx.getCacheDir(),"grid-40-v1.bin"));
+   return store;
+  }
+ }
+ void closeTiles(){synchronized(Vault.class){if(store!=null)store.close();}}
+ private byte[] previewBytes(Item x,Scratch work)throws Exception{
+  File f=small(x);
+  if(work!=null)work.packed=false;
+  if(packed.isEmpty()||f.isFile()){
+   try(FileInputStream in=new FileInputStream(f)){
+    long n=in.getChannel().size();
+    if(n<1||n>2000000)throw new IOException("预览大小无效");
+    byte[] b=work==null?new byte[(int)n]:work.bytes((int)n);
+    new DataInputStream(in).readFully(b,0,(int)n);
+    return b;
+   }catch(FileNotFoundException missing){
+    if(packed.isEmpty())throw missing;
+   }
+  }
+  synchronized(this){
+   Item entry=packed.get(x.key());
+   if(entry==null||stream==null)throw new FileNotFoundException();
+   if(work!=null)work.packed=true;
+   byte[] data=work==null?new byte[entry.bytes]:work.bytes(entry.bytes);
+   ByteBuffer b=ByteBuffer.wrap(data,0,entry.bytes);
+   FileChannel ch=stream.getChannel();
+   while(b.hasRemaining())if(ch.read(b,base+entry.offset+b.position())<=0)throw new EOFException();
+   return data;
+  }
+ }
+ byte[] blob(Item x)throws Exception{return previewBytes(x,null);}
+ // Standard previews are at most 320px. Bound unknown/legacy inputs before
+ // allocating a bitmap. Never decode originals while populating a grid.
+ Bitmap preview(Item item,int sample){
   try{
-   byte[] bytes=blob(item);
+   Scratch s=scratch.get();
+   byte[] bytes=previewBytes(item,s);
    BitmapFactory.Options opts=new BitmapFactory.Options();
-   opts.inJustDecodeBounds=true;
-   BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
-   opts.inSampleSize=1;
-   int edge=Math.max(opts.outHeight,opts.outWidth);
-   if(edge<=0)return null;
-   while(edge/opts.inSampleSize>128)opts.inSampleSize*=2;
-   opts.inJustDecodeBounds=false;
-   opts.inPreferredConfig=Bitmap.Config.RGB_565;
-   return BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+   opts.inSampleSize=sample;
+   if(s.packed||item.key().length()!=65||s.length>131072){
+    opts.inJustDecodeBounds=true;
+    BitmapFactory.decodeByteArray(bytes,0,s.length,opts);
+    int edge=Math.max(opts.outHeight,opts.outWidth);
+    if(edge<=0||edge>32768)return null;
+    opts.inJustDecodeBounds=false;opts.inSampleSize=1;
+    while(edge/opts.inSampleSize>384/sample)opts.inSampleSize*=2;
+   }
+   if(sample>1)opts.inPreferredConfig=Bitmap.Config.RGB_565;
+   return BitmapFactory.decodeByteArray(bytes,0,s.length,opts);
   }catch(Exception ignored){return null;}
  }
- Bitmap thumb(Item x){
-  try{byte[] b=blob(x);return BitmapFactory.decodeByteArray(b,0,b.length);}catch(Exception e){return null;}
+ Bitmap tiny(Item item,boolean micro){
+  if(!micro||item.key().length()!=65)return preview(item,micro?8:4);
+  Scratch s=scratch.get();TileStore disk=tileStore();
+  int wh=disk.read(item.key(),s.pixels);
+  if(wh!=0)try{
+   Bitmap b=Bitmap.createBitmap(wh>>8,wh&255,Bitmap.Config.RGB_565);
+   if(s.transfer(b,false)>0)return b;
+  }catch(RuntimeException ignored){}
+  Bitmap b=preview(item,8);
+  if(b!=null)try{
+   int n=s.transfer(b,true);
+   if(n>0)disk.put(item.key(),s.pixels,b.getWidth(),b.getHeight(),n);
+  }catch(RuntimeException ignored){}
+  return b;
  }
+ Bitmap thumb(Item x){return preview(x,1);}
  static byte[] read(InputStream source,int max)throws IOException{
   try(InputStream in=source;ByteArrayOutputStream bytes=new ByteArrayOutputStream()){
    byte[] buf=new byte[32768];int n;
@@ -261,8 +350,15 @@ final class Vault {
  }
  final ThreadLocal<Boolean> usb=new ThreadLocal<>();
  byte[] get(String path,int max)throws Exception{
-  if(Boolean.TRUE.equals(usb.get()))return read(send("127.0.0.1:18769",path,token(),null,-1,-1).getInputStream(),max);
-  return read(request(address(),path,token(),null,-1,-1).getInputStream(),max);
+  HttpsURLConnection c=Boolean.TRUE.equals(usb.get())?send("127.0.0.1:18769",path,token(),null,-1,-1):request(address(),path,token(),null,-1,-1);
+  try(InputStream in=c.getInputStream()){
+   long n=c.getContentLengthLong();
+   if(n>max)throw new IOException("数据过大");
+   if(n<0||c.getContentEncoding()!=null)return read(in,max);
+   byte[] bytes=new byte[(int)n];
+   new DataInputStream(in).readFully(bytes);
+   return bytes;
+  }
  }
  void connect(String host,String code)throws Exception{
   String key=token();
@@ -316,8 +412,10 @@ final class Vault {
   save(catalog,meta);list=next;
   return need.size();
  }
- Bitmap original(Item x)throws Exception{
+ Bitmap original(Item x,java.util.function.BooleanSupplier current)throws Exception{
+  if(!current.getAsBoolean())throw new InterruptedIOException();
   byte[] data=get("media/"+x.key(),100000000);
+  if(!current.getAsBoolean())throw new InterruptedIOException();
   BitmapFactory.Options opts=new BitmapFactory.Options();
   opts.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,opts);
   if(opts.outWidth<1)throw new IOException("手机无法解码此格式");

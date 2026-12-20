@@ -33,6 +33,7 @@
 !/本地相册/手机端/PhotoMotionTest.java
 !/本地相册/手机端/PhotoFilterTest.java
 !/本地相册/手机端/GridScaleTest.java
+!/本地相册/手机端/TileStoreTest.java
 !/本地相册/手机端/AlbumQueryTest.java
 !/本地相册/手机端/VersionKeyTest.java
 !/本地相册/手机端/src/VersionKey.java
@@ -48,6 +49,7 @@
 !/本地相册/手机端/src/PhotoMotion.java
 !/本地相册/手机端/src/PhotoFilter.java
 !/本地相册/手机端/src/GridScale.java
+!/本地相册/手机端/src/TileStore.java
 !/本地相册/手机端/src/AlbumQuery.java
 !/本地相册/手机端/src/Space.java
 !/本地相册/手机端/src/Tunnel.java

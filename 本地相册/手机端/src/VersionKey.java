@@ -3,11 +3,19 @@ package org.shiguang.album;
 import java.io.IOException;
 
 final class VersionKey {
+ static boolean hex(String value,int length){
+  if(value==null||value.length()!=length)return false;
+  for(int i=0;i<length;i++){
+   char c=value.charAt(i);
+   if((c<'0'||c>'9')&&(c<'a'||c>'f'))return false;
+  }
+  return true;
+ }
  static String preview(String tag,String version)throws IOException{
-  if(!tag.matches("[0-9a-f]{32}"))throw new IOException("预览目录格式错误");
+  if(!hex(tag,32))throw new IOException("预览目录格式错误");
   // Only legacy offline catalogs lack the field entirely.
   if(version==null)return tag;
-  if(!version.matches("[0-9a-f]{32}"))throw new IOException("文件版本缺失，请重新扫描同步");
+  if(!hex(version,32))throw new IOException("文件版本缺失，请重新扫描同步");
   return tag+"-"+version;
  }
  static void check(int selected,int verified,boolean current)throws IOException{

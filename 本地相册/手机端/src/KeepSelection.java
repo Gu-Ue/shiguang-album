@@ -26,6 +26,7 @@ final class KeepSelection {
  boolean has(String tag){return selected.contains(tag);}
  void toggle(String tag){if(active&&!selected.add(tag))selected.remove(tag);}
  int count(){return selected.size();}
+ Iterable<String> tags(){return Collections.unmodifiableSet(selected);}
  void all(Collection<String> visible){
   if(!active)return;
   if(selected.containsAll(visible))selected.clear();

@@ -14,6 +14,12 @@ Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版�
 - 两端都支持「近7天」「近30天」和日期范围。例如输入「2025-07-01..2025-07-15 湖畔」可查找那段时间的湖畔照片，含首尾两天。电脑上可以继续组合「仅照片」「已收藏」「有地点」「大文件」等条件，或输入「格式：jpg」。大文件指至少 10 MB 的文件。
 - 电脑按日期排列时，点「选择 → 选这天」可选中这一天在筛选结果中的项目。按 F5 播放勾选的照片，没有勾选时播放当前结果。跳过视频、疑似证件和没有版本信息的项目。空格暂停或继续，左右方向键换片，Esc 返回并保留选择。支持 3、5、8 秒及循环播放。
 
+### 手机上如何加载缩略图
+
+16 和 20 列会使用约 40 像素的预览，8 至 12 列使用约 80 像素的预览。首张先读，其余分批显示。常规网格、底片条和大图共用预览请求。第一遍浏览需要读取本机 JPEG，无需重新同步。
+
+最小预览按照片标识与文件版本写入应用私有缓存，最多 8,192 张，文件上限约 27 MiB。旧离线包中缺少版本的照片跳过这个磁盘缓存。缓存被系统清理或校验失败时，应用会从已有预览重新生成。
+
 电脑端支持可选的离线演示。将本地 MP4 放在「本地相册/使用教程/时光相册新版演示.mp4」，重新打开程序，教程里会出现「播放演示」。点击后通过系统默认播放器打开。没有视频文件时仍可使用分步教程。仓库不包含本地视频和相册数据。
 
 ## 看照片与找照片
@@ -67,7 +73,7 @@ python test_cross_review.py
 
 ## Android 客户端
 
-源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和八组逻辑测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
+源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和九组逻辑测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
 
 1. 先安装根目录 requirements.txt 中的 Python 依赖。将 ALBUM_JAVA 或 JAVA_HOME 指向 JDK 11 根目录。
 2. 将 ALBUM_ANDROID_TOOLS 指向本机的构建工具目录。该目录下需要 platform.jar（Android API 33 的 android.jar），以及 android-13 子目录，内含 aapt2.exe、zipalign.exe、core-lambda-stubs.jar、lib/d8.jar、lib/apksigner.jar 和配套依赖。未设置时默认使用手机端下的 tools。
@@ -79,7 +85,7 @@ python test_cross_review.py
 
 ```powershell
 New-Item -ItemType Directory -Force build
-$cases = 'KeepSelection','PageMotion','PhotoMotion','AlbumQuery','Appearance','VersionKey','PhotoFilter','GridScale'
+$cases = 'KeepSelection','PageMotion','PhotoMotion','AlbumQuery','Appearance','VersionKey','PhotoFilter','GridScale','TileStore'
 $sources = foreach ($case in $cases) { "src/$case.java"; "$($case)Test.java" }
 javac -encoding UTF-8 -d build $sources
 foreach ($case in $cases) { java -cp build "org.shiguang.album.$($case)Test" }

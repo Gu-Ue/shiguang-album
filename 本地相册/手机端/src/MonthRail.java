@@ -19,15 +19,16 @@ final class MonthRail extends View {
  void reset(){
   offsets.clear();String prev="";
   for(int i=0;i<m.shown.size();i++){
-   String key=m.shown.get(i).date.substring(0,7);
-   if(!key.equals(prev)){offsets.add(i);prev=key;}
+   String date=m.shown.get(i).date;
+   if(i==0||!date.startsWith(prev)){offsets.add(i);prev=date.substring(0,7);}
   }
   sliding=false;index=0;bubble.setVisibility(GONE);
   setVisibility(m.tab==4||offsets.size()<2?GONE:VISIBLE);invalidate();
  }
  void follow(int first){
   if(sliding||getVisibility()!=VISIBLE)return;
-  int at=Collections.binarySearch(offsets,first);index=Math.max(0,at<0?-at-2:at);invalidate();
+  int at=Collections.binarySearch(offsets,first),next=Math.max(0,at<0?-at-2:at);
+  if(index!=next){index=next;invalidate();}
  }
  float height(){return Math.max(1,getHeight()-m.dp(48));}
  float y(int i){return m.dp(24)+height()*i/Math.max(1,offsets.size()-1);}
@@ -50,7 +51,9 @@ final class MonthRail extends View {
   if(type==0&&GridScale.compact(m.cols)&&e.getX()<getWidth()-m.dp(20))return false;
   if(type==0){sliding=true;getParent().requestDisallowInterceptTouchEvent(true);}
   if(type==0||type==2||type==1){
-   index=Math.max(0,Math.min(offsets.size()-1,Math.round((e.getY()-m.dp(24))*(offsets.size()-1)/height())));
+   int next=Math.max(0,Math.min(offsets.size()-1,Math.round((e.getY()-m.dp(24))*(offsets.size()-1)/height())));
+   if(type==MotionEvent.ACTION_MOVE&&index==next)return true;
+   index=next;
    int pos=offsets.get(index);
    String d=m.shown.get(pos).date;
    bubble.setText(d.substring(0,4)+" 年 "+d.substring(5,7)+" 月");
