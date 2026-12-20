@@ -135,10 +135,13 @@ impl App {
             )
             .show(c, |u| {
                 u.style_mut().visuals = c.style_of(Theme::Dark).visuals.clone();
-                u.spacing_mut().interact_size.y = 34.;
-                u.horizontal_wrapped(|u| {
+                u.spacing_mut().interact_size.y = 36.;
+                u.spacing_mut().button_padding = vec2(11., 7.);
+                u.horizontal(|u| {
+                    let center = u.available_rect_before_wrap().center().x;
                     close |= u.button("‹  返回").on_hover_text("Esc").clicked();
-                    u.add_space(6.);
+                    // Leave a stable centre for playback as the index changes digit count.
+                    u.add_space((center - 232. - u.next_widget_position().x).max(12.));
                     let many = s.photos.len() > 1;
                     if u.add_enabled(s.at > 0 || (many && s.repeat), Button::new("上一张"))
                         .clicked()
@@ -168,7 +171,7 @@ impl App {
                     {
                         s.step(true);
                     }
-                    u.add_space(8.);
+                    u.separator();
                     for sec in [3, 5, 8] {
                         if u.selectable_label(s.seconds == sec, format!("{sec} 秒"))
                             .clicked()
@@ -177,16 +180,19 @@ impl App {
                             s.due = None;
                         }
                     }
+                    u.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, dim.gamma_multiply(0.7));
                     if u.checkbox(&mut s.repeat, "循环").changed() && s.next().is_none() {
                         s.playing = false;
                     }
-                    u.add_space(8.);
-                    u.colored_label(dim, format!("{} / {}", s.at + 1, s.photos.len()));
-                    if u.available_width() > 110. {
+                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         let photo = &self.photos[s.photos[s.at]];
-                        u.colored_label(dim, photo.date.get(..10).unwrap_or(""))
+                        u.label(RichText::new(format!("{} / {}", s.at + 1, s.photos.len())).color(dim))
                             .on_hover_text(&photo.name);
-                    }
+                        if u.available_width() > 110. {
+                            u.add_space(6.);
+                            u.label(RichText::new(photo.date.get(..10).unwrap_or("")).color(dim));
+                        }
+                    });
                 });
             });
         if close {

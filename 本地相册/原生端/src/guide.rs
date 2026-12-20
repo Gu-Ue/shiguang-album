@@ -1,4 +1,26 @@
 use super::*;
+// Keep the spotlight visible without moving a card that already fits.
+fn guide_position(screen: Rect, target: Option<Rect>, size: Vec2) -> Pos2 {
+    let center = screen.center();
+    let Some(target) = target else { return center };
+    let safe = screen.shrink2(0.5 * size + Vec2::splat(10.));
+    if !safe.is_positive() {
+        return center;
+    }
+    let blocked = target.expand2(0.5 * size + Vec2::splat(12.));
+    if !blocked.contains(center) {
+        return center;
+    }
+    [
+        pos2(center.x, blocked.bottom()),
+        pos2(center.x, blocked.top()),
+        pos2(blocked.left(), center.y),
+        pos2(blocked.right(), center.y),
+    ].into_iter().filter(|p| safe.contains(*p))
+        .min_by(|a, b| a.distance_sq(center).total_cmp(&b.distance_sq(center)))
+        .unwrap_or(center)
+}
+
 pub struct Saved {
     mode: Mode,
     album: String,
@@ -168,9 +190,11 @@ impl App {
             .map(|r| r.expand(3.).intersect(screen))
             .filter(|r| r.is_positive());
         let painter = c.layer_painter(LayerId::new(Order::Middle, Id::new("guide-shade")));
-        let shade = |r: Rect| {
+        // Shared edges in one mesh avoid hairline seams at fractional scaling.
+        let mut veil = Mesh::default();
+        let mut shade = |r: Rect| {
             if r.is_positive() {
-                painter.rect_filled(r, 0, Color32::from_black_alpha(150));
+                veil.add_colored_rect(r, Color32::from_black_alpha(150));
             }
         };
         if let Some(r) = target {
@@ -190,17 +214,21 @@ impl App {
                 r.right_top(),
                 pos2(screen.right(), r.bottom()),
             ));
+        } else {
+            shade(screen);
+        }
+        painter.add(veil);
+        if let Some(r) = target {
             painter.rect_stroke(
                 r,
                 8,
                 Stroke::new(2_f32, Color32::from_rgb(100, 204, 166)),
                 StrokeKind::Outside,
             );
-        } else {
-            shade(screen)
         }
-        let offset = vec2(0., (310. - screen.height() / 2.).clamp(0., 36.));
         let id = Id::new("guide");
+        let size = c.memory(|m| m.area_rect(id)).map_or(vec2(468., 300.), |r| r.size());
+        let offset = guide_position(screen, target, size) - screen.center();
         let mut go = i;
         let result = Modal::new(id)
             .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
@@ -209,7 +237,7 @@ impl App {
             .show(c, |u| {
                 u.set_width(422.);
                 u.spacing_mut().item_spacing = vec2(7., 12.);
-                u.horizontal(|u| {
+                crate::ui::toolbar(u, |u| {
                     u.weak(format!("使用教程    {i} / {}", STEPS.len()));
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         if u.button("退出教程").clicked() {
@@ -243,7 +271,7 @@ impl App {
                         u.weak("暂无可演示的照片，可继续下一步。");
                     }
                 });
-                u.horizontal(|u| {
+                crate::ui::toolbar(u, |u| {
                     if u.add_enabled(i > 1, Button::new("上一步")).clicked() {
                         go = i - 1
                     }
@@ -279,5 +307,25 @@ impl App {
             self.visit(go);
             c.request_repaint()
         }
+    }
+}
+
+#[cfg(test)]
+mod positioning_tests {
+    use super::*;
+
+    #[test]
+    fn guide_avoids_filters_above_and_actions_below() {
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(890., 550.));
+        let size = vec2(468., 300.);
+        for y in [105., 150., 384., 460.] {
+            let target = Rect::from_min_size(pos2(202., y), vec2(645., 38.));
+            let card = Rect::from_center_size(guide_position(window, Some(target), size), size);
+            assert!(window.contains_rect(card));
+            assert!(!target.intersects(card));
+        }
+        let side = Rect::from_min_size(pos2(12., 92.), vec2(158., 420.));
+        assert_eq!(guide_position(window, Some(side), size), window.center());
+        assert_eq!(guide_position(window, None, size), window.center());
     }
 }

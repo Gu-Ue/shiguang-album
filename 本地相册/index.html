@@ -17,7 +17,7 @@ osScheme.addEventListener('change',systemAppearance)
 systemAppearance()
 </script>
 <style>
-:root{--bg:#f6f5f1;--ink:#292d29;--muted:#838780;--line:#e4e5dd;--green:#41674d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px 'Segoe UI','Microsoft YaHei',sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;color:inherit;padding:9px 14px;border-radius:9px}button:hover{background:#e9eee7}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #90b798;outline-offset:2px}aside{position:fixed;inset:0 auto 0 0;width:238px;padding:33px 19px;background:#eeefe8;border-right:1px solid var(--line);overflow:auto}.brand{font:600 25px Georgia,'Microsoft YaHei',serif;padding:0 12px 8px}.brand span{color:var(--green);margin-right:9px}.tag{color:var(--muted);font-size:11px;letter-spacing:2px;margin:0 12px 34px}.nav{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;text-align:left;margin:4px 0;padding:12px}.nav.active{background:#dde6da;color:#284c34;font-weight:600}.nav i{font-style:normal;width:22px;font-size:18px}.nav small{margin-left:auto;color:var(--muted)}.label{font-size:11px;letter-spacing:2px;color:var(--muted);margin:26px 13px 12px}.local{padding:16px 12px;color:var(--muted);font-size:12px;line-height:1.9;border-top:1px solid var(--line);margin-top:30px}main{margin-left:238px;padding:36px 42px 100px;max-width:2100px}.top{display:flex;align-items:center;justify-content:space-between;gap:20px}.eyebrow{color:var(--green);font-size:11px;letter-spacing:2px}.top h1{font-size:32px;font-weight:500;margin:9px 0}.desc{color:var(--muted);line-height:1.7}.search{position:relative;display:flex;gap:8px;align-items:center}.search input{border:1px solid var(--line);border-radius:10px;padding:12px 16px;width:260px;background:#fff}.toolbar{display:flex;gap:9px;align-items:center;margin:28px 0 20px;flex-wrap:wrap}.toolbar .spacer{flex:1}.pill{color:var(--muted);font-size:12px}.primary{background:var(--green);color:#fff;border-color:var(--green)}.primary:hover{background:#34533e}.danger{color:#a34b40}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}.tile{position:relative;aspect-ratio:1;overflow:hidden;border-radius:10px;background:#e8e7e1;cursor:pointer;border:0;padding:0}.tile img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .25s}.tile:hover img{transform:scale(1.045)}.tile.selected{outline:4px solid var(--green);outline-offset:-4px}.tile .check{position:absolute;top:9px;left:9px;background:#fffC;border:1px solid #fff8;border-radius:50%;width:24px;height:24px;display:none;align-items:center;justify-content:center;color:#fff}body.selecting .tile .check{display:flex}.tile.selected .check{background:var(--green)}.badge{position:absolute;bottom:9px;right:9px;background:#181c18a8;color:white;border-radius:5px;padding:4px 7px;font-size:11px}.fallback{display:flex;height:100%;align-items:center;justify-content:center;flex-direction:column;gap:9px;color:#7f877d;font-size:12px;padding:14px}.fallback b{font-size:32px}.datehead{display:flex;align-items:baseline;gap:14px;margin:29px 0 13px}.datehead h2{font-size:19px;font-weight:500;margin:0}.datehead span{color:var(--muted);font-size:12px}.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:24px}.album{padding:0;background:transparent;border:0;text-align:left;border-radius:13px}.album:hover{background:transparent}.cover{aspect-ratio:1.22;border-radius:13px;overflow:hidden;background:#e3e5dc;position:relative}.cover img{width:100%;height:100%;object-fit:cover}.album h3{font-size:15px;font-weight:600;margin:11px 0 5px}.album p{font-size:12px;color:var(--muted);margin:4px 0;overflow-wrap:anywhere}.empty{padding:90px 20px;text-align:center;color:var(--muted);line-height:2}.loadmore{display:block;margin:30px auto}.selectionbar{position:fixed;bottom:24px;left:calc(50% + 119px);transform:translateX(-50%);background:#fff;box-shadow:0 8px 40px #27332326;border:1px solid var(--line);border-radius:14px;padding:12px 18px;display:flex;align-items:center;gap:12px;z-index:5;white-space:nowrap}.selectionbar[hidden]{display:none}.toast{position:fixed;bottom:25px;right:30px;background:#283e2d;color:#fff;padding:14px 21px;border-radius:10px;z-index:30;max-width:450px}.toast:empty{display:none}dialog{border:0;border-radius:16px;padding:28px;color:var(--ink);max-width:min(520px,95vw);box-shadow:0 20px 80px #0003}dialog::backdrop{background:#10181080}dialog h2{margin:0 0 16px;font-size:21px}dialog p{line-height:1.8;color:#747b72}dialog input,dialog select{width:100%;padding:12px;margin:8px 0;border:1px solid var(--line);border-radius:8px}dialog footer{display:flex;gap:10px;justify-content:flex-end;margin-top:22px}.viewer{max-width:none;width:100vw;height:100vh;max-height:none;border-radius:0;padding:0;background:#151815;color:white}.viewer::backdrop{background:#151815}.viewerbar{height:65px;display:flex;align-items:center;padding:10px 24px;gap:12px;background:#202520}.viewerbar .filename{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.viewer button{background:#303830;border-color:#485048;color:white}.stage{height:calc(100vh - 160px);display:flex;justify-content:center;align-items:center;position:relative}.stage img,.stage video{max-width:calc(100% - 130px);max-height:100%;object-fit:contain}.arrow{position:absolute;top:48%;font-size:25px;padding:12px 16px}.prev{left:20px}.next{right:20px}.details{text-align:center;color:#adb5aa;font-size:12px;padding:17px;line-height:1.8}.trashrow{display:flex;gap:15px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}.trashrow div{flex:1;overflow-wrap:anywhere}.trashrow small{color:var(--muted);line-height:2}.busy{pointer-events:none;opacity:.6}@media(max-width:850px){aside{width:180px;padding:25px 10px}.brand{font-size:21px}main{margin-left:180px;padding:25px 20px 100px}.top{align-items:flex-start;flex-direction:column}.search input{width:230px}.grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}.selectionbar{left:calc(50% + 90px)}.albums{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}}
+:root{--bg:#f6f5f1;--ink:#292d29;--muted:#838780;--line:#e4e5dd;--green:#41674d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px 'Segoe UI','Microsoft YaHei',sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;color:inherit;padding:9px 14px;border-radius:9px}button:hover{background:#e9eee7}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #90b798;outline-offset:2px}aside{position:fixed;inset:0 auto 0 0;width:238px;padding:33px 19px;background:#eeefe8;border-right:1px solid var(--line);overflow:auto}.brand{font:600 25px Georgia,'Microsoft YaHei',serif;padding:0 12px 8px}.brand span{color:var(--green);margin-right:9px}.tag{color:var(--muted);font-size:11px;letter-spacing:2px;margin:0 12px 34px}.nav{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;text-align:left;margin:4px 0;padding:12px}.nav.active{background:#dde6da;color:#284c34;font-weight:600}.nav i{font-style:normal;width:22px;font-size:18px}.nav small{margin-left:auto;color:var(--muted)}.label{font-size:11px;letter-spacing:2px;color:var(--muted);margin:26px 13px 12px}.local{padding:16px 12px;color:var(--muted);font-size:12px;line-height:1.9;border-top:1px solid var(--line);margin-top:30px}main{margin-left:238px;padding:36px 42px 100px;max-width:2100px}.top{display:flex;align-items:center;justify-content:space-between;gap:20px}.eyebrow{color:var(--green);font-size:11px;letter-spacing:2px}.top h1{font-size:32px;font-weight:500;margin:9px 0}.desc{color:var(--muted);line-height:1.7}.search{position:relative;display:flex;gap:8px;align-items:center}.search input{border:1px solid var(--line);border-radius:10px;padding:12px 16px;width:260px;background:#fff}.toolbar{display:flex;gap:9px;align-items:center;margin:28px 0 20px;flex-wrap:wrap}.toolbar .spacer{flex:1}.pill{color:var(--muted);font-size:12px}.primary{background:var(--green);color:#fff;border-color:var(--green)}.primary:hover{background:#34533e}.danger{color:#a34b40}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}.tile{position:relative;aspect-ratio:1;overflow:hidden;border-radius:10px;background:#e8e7e1;cursor:pointer;border:0;padding:0}.tile img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .25s}.tile:hover img{transform:scale(1.045)}.tile.selected{outline:4px solid var(--green);outline-offset:-4px}.tile .check{position:absolute;top:9px;left:9px;background:#fffC;border:1px solid #fff8;border-radius:50%;width:24px;height:24px;display:none;align-items:center;justify-content:center;color:#fff}body.selecting .tile .check{display:flex}.tile.selected .check{background:var(--green)}.badge{position:absolute;bottom:9px;right:9px;background:#181c18a8;color:white;border-radius:5px;padding:4px 7px;font-size:11px}.fallback{display:flex;height:100%;align-items:center;justify-content:center;flex-direction:column;gap:9px;color:#7f877d;font-size:12px;padding:14px}.fallback b{font-size:32px}.datehead{display:flex;align-items:baseline;gap:14px;margin:29px 0 13px}.datehead h2{font-size:19px;font-weight:500;margin:0}.datehead span{color:var(--muted);font-size:12px}.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:24px}.album{padding:0;background:transparent;border:0;text-align:left;border-radius:13px}.album:hover{background:transparent}.cover{aspect-ratio:1.22;border-radius:13px;overflow:hidden;background:#e3e5dc;position:relative}.cover img{width:100%;height:100%;object-fit:cover}.album h3{font-size:15px;font-weight:600;margin:11px 0 5px}.album p{font-size:12px;color:var(--muted);margin:4px 0;overflow-wrap:anywhere}.empty{padding:90px 20px;text-align:center;color:var(--muted);line-height:2}.loadmore{display:block;margin:30px auto}.selectionbar{position:fixed;bottom:24px;left:calc(50% + 119px);transform:translateX(-50%);background:#fff;box-shadow:0 8px 40px #27332326;border:1px solid var(--line);border-radius:14px;padding:12px 18px;display:flex;align-items:center;gap:12px;z-index:5;white-space:nowrap}.selectionbar[hidden]{display:none}.toast{position:fixed;bottom:25px;right:30px;background:#283e2d;color:#fff;padding:14px 21px;border-radius:10px;z-index:30;max-width:450px}.toast:empty{display:none}dialog{border:0;border-radius:16px;padding:28px;color:var(--ink);max-width:min(520px,95vw);box-shadow:0 20px 80px #0003}dialog::backdrop{background:#10181080}dialog h2{margin:0 0 16px;font-size:21px}dialog p{line-height:1.8;color:#747b72}dialog input,dialog select{width:100%;padding:12px;margin:8px 0;border:1px solid var(--line);border-radius:8px}dialog footer{display:flex;gap:10px;justify-content:flex-end;margin-top:22px}.viewer{max-width:none;width:100vw;height:100vh;max-height:none;border-radius:0;padding:0;background:#151815;color:white}.viewer::backdrop{background:#151815}.viewerbar{height:65px;display:flex;align-items:center;padding:10px 24px;gap:12px;background:#202520}.viewerbar .filename{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.viewer button{background:#303830;border-color:#485048;color:white}.stage{height:calc(100vh - 160px);display:flex;justify-content:center;align-items:center;position:relative}.stage img,.stage video{max-width:calc(100% - 130px);max-height:100%;object-fit:contain}.arrow{position:absolute;top:48%;font-size:25px;padding:12px 16px}.prev{left:20px}.next{right:20px}.details{text-align:center;color:#adb5aa;font-size:12px;padding:17px;line-height:1.8}.trashrow{display:flex;gap:15px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}.trashrow div{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.5}.trashrow small{color:var(--muted);line-height:1.7}.busy{pointer-events:none;opacity:.6}@media(max-width:850px){aside{width:180px;padding:25px 10px}.brand{font-size:21px}main{margin-left:180px;padding:25px 20px 100px}.top{align-items:flex-start;flex-direction:column}.search input{width:230px}.grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}.selectionbar{left:calc(50% + 90px)}.albums{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}}
 
 #sources span{overflow-wrap:anywhere}#visualForm{background:#e7ede3;border:1px solid #d9e2d4;margin-top:24px;padding:20px;border-radius:14px}
 #visualForm div{display:flex;flex-wrap:wrap;gap:8px}#visualQuery{flex:1;min-width:160px;border:1px solid #d5dfd1;border-radius:9px;padding:12px 15px}
@@ -139,11 +139,15 @@ main{margin-left:var(--edge);padding:30px 36px 110px;max-width:none}
 body.dated #content{padding-right:60px}
 .mast{margin-bottom:var(--s6)}.top{min-height:50px;flex-wrap:wrap;gap:16px}
 .pageTitle,.headActions,.plain,.sheetTop,.tool{display:flex;align-items:center;gap:12px}
-.pageTitle{min-width:0;flex:1;flex-wrap:wrap;gap:10px 16px}
+.pageTitle{min-width:0;flex:1 1 226px;flex-wrap:nowrap;gap:12px}
+.pageTitle>:not(#title){flex:none}
 .pageTitle h1{font-size:var(--heading);font-weight:650;letter-spacing:.2px;line-height:1.35}
 #count{font-size:var(--caption);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-#count:empty,.desc:empty,.toolbar:not(:has(button:not([hidden]))),.search[hidden],.headActions [hidden],.plain[hidden],#visualStatus:empty,#details:empty{display:none}
-.headActions{gap:var(--s2);flex-wrap:wrap}.headActions button{font-size:16px;padding:10px 16px;min-height:44px;border-radius:14px}
+#count[hidden],#subtitle[hidden],#visualStatus[hidden],.toolbar:not(:has(button:not([hidden]))),.search[hidden],.headActions [hidden],.plain[hidden],#details:empty{display:none}
+.headActions{gap:var(--s2);flex-wrap:wrap}
+.headActions>button,.headActions #display{font-size:16px;padding:10px 16px;height:44px;line-height:1.4;border-radius:22px;white-space:nowrap}
+#toggleSidebar,#backAlbums,.toolbar button{border-radius:12px}
+#backAlbums,.toolbar button{min-height:38px;padding:7px 14px}
 .plain{border:0;gap:8px;background:transparent}.plain[aria-expanded=true],.plain:hover{background:#e5efe7}
 #displayWrap{position:relative}
 #displayOptions{position:absolute;top:calc(100% + 10px);right:0;background:white;z-index:12;border:1px solid var(--line);box-shadow:0 12px 36px #122b231a;border-radius:18px;width:240px;padding:20px}
@@ -157,7 +161,17 @@ body.dated #content{padding-right:60px}
 #showSearch kbd{font:14px/1.25 "Segoe UI",sans-serif;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 6px}
 @media(max-width:1070px){#showSearch kbd{display:none}}
 .desc{margin-top:10px;font-size:16px;overflow-wrap:anywhere}
-.toolbar{margin:-5px 0 22px}.toolbar button{font-size:15px}
+.toolbar{margin:-6px 0 20px;gap:8px}.toolbar button{font-size:15px}
+.album h3,.face strong,.datehead h2,#count,#selectedCount{line-height:1.4}
+#visualForm div{align-items:stretch}
+#visualForm button,#visualQuery{min-height:44px;border-radius:14px}
+#visualForm button{padding:8px 17px}
+#visualForm #visualQuery{padding:11px 16px;background:var(--soft);color:var(--ink)}
+:root[data-theme=dark] #visualForm:not([hidden]){background:transparent}
+#visualForm #visualStatus{color:var(--muted);line-height:1.55;margin:9px 0 0}
+#content>.empty{padding:clamp(28px,9vh,88px) 12px;line-height:1.65}
+#content>.empty button{margin:10px 3px 0;padding:7px 15px;border-radius:18px;background:var(--soft);border-color:transparent;color:var(--ink)}
+#content>.empty button:hover{background:var(--hover)}
 #visualForm{margin:0 0 20px;padding:0;background:none;border:0}
 #visualStatus{font-size:15px}#visualQuery{background:#edf2ef;padding:15px;border:0}
 .grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--thumb)),1fr));gap:6px}
@@ -167,8 +181,75 @@ body.dated #content{padding-right:60px}
 .albums{grid-template-columns:repeat(auto-fill,minmax(min(100%,232px),1fr));gap:26px 22px}
 .album h3{font-size:17px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .album{min-width:0}.album p,.face span{font-size:15px}.cover{border-radius:18px}
-#selectionbar{width:max-content;max-width:calc(100% - var(--edge) - 32px);flex-wrap:wrap;justify-content:center;white-space:normal;left:calc(50% + var(--edge)/2);gap:10px}
+#selectionbar{width:max-content;max-width:calc(100% - var(--edge) - 32px);flex-wrap:wrap;justify-content:center;white-space:normal;left:calc(50% + var(--edge)/2);gap:8px;padding:10px 14px;border-radius:20px;box-shadow:var(--elev)}
+#selectionbar button,.trashrow button{min-height:38px;border-radius:12px;padding:7px 13px;font-size:15px;line-height:1.4}
+#selectedCount{font-size:15px;white-space:nowrap;font-variant-numeric:tabular-nums;padding:0 5px;color:var(--accent)}
+#selectedCount,#count{letter-spacing:.1px}
+body.selecting main{padding-bottom:154px}
+@media(min-width:681px) and (max-width:850px){
+ body:not(.sidebarClosed) .top{gap:10px}
+ body:not(.sidebarClosed) .pageTitle{flex:1 1 222px;gap:10px}
+ body:not(.sidebarClosed) .top:has(#backAlbums:not([hidden])) .pageTitle{flex-basis:258px}
+ body:not(.sidebarClosed) .pageTitle h1{font-size:23px}
+ #selectionbar{gap:6px;padding:9px 12px;bottom:14px}
+ #selectionbar button{font-size:14px;min-height:34px;padding:6px 10px}
+}
+@media(max-width:1240px){
+ #backAlbums{font-size:0;padding:0;width:34px;min-height:34px;border-radius:50%}
+ #backAlbums:before{content:'‹';font:24px/1 "Segoe UI",sans-serif}
+ #count .sortSuffix{display:none}
+}
+@media(min-width:1071px) and (max-width:1240px){
+ .headActions>button,.headActions #display{padding-inline:12px}
+ #showSearch kbd{display:none}
+ .pageTitle h1{font-size:26px}
+}
+@media(max-height:570px) and (min-width:681px){
+ #calendarRail{top:88px}
+}
+@media(max-width:860px){
+ .pageTitle #toggleSidebar{padding:6px}
+ #count{font-size:13px}
+}
 #deskTools{width:min(440px,94vw);border-radius:24px}
+dialog:is(#hub,#deskTools,#deleteDialog,#moveDialog,#nameDialog,#correction,#crossPanel){
+ border:0;border-radius:22px;background:var(--panel);color:var(--ink);box-shadow:var(--elev);
+ scrollbar-width:thin;scrollbar-color:var(--muted) transparent
+}
+dialog:is(#hub,#deskTools,#deleteDialog,#moveDialog,#nameDialog,#correction,#crossPanel)::backdrop{background:#10292366;backdrop-filter:blur(3px)}
+dialog:is(#deleteDialog,#moveDialog,#nameDialog,#correction,#crossPanel) footer{gap:10px;align-items:center}
+dialog:is(#deleteDialog,#moveDialog,#nameDialog,#correction,#crossPanel) button:not(.face){min-height:38px;padding:8px 14px;line-height:1.4;border-radius:12px}
+:is(#deleteDialog,#nameDialog,#correction,#moveDialog) h2{line-height:1.35}
+:is(#deleteDialog,#nameDialog) p{line-height:1.7;font-size:15px;color:var(--muted)}
+:is(#deleteDialog,#nameDialog) footer{margin-top:18px}
+#deleteDialog #confirmDelete{background:#a34239;color:white;border-color:transparent}
+:root[data-theme=dark] #deleteDialog #confirmDelete{background:#f2a89f;color:#391610}
+#deskTools .sheetTop button,#hub .sheetTop button,#crossPanel .sheetTop button{
+ display:grid;place-items:center;border-radius:50%;width:36px;min-height:36px;height:36px;padding:0;
+ border:0;background:var(--soft);color:var(--muted);font-size:15px
+}
+#deskTools .sheetTop button:hover,#hub .sheetTop button:hover,#crossPanel .sheetTop button:hover{background:var(--hover);color:var(--ink)}
+#deskTools .tool{min-height:54px;padding-block:13px}
+#deskTools #totalSide{font-size:15px;margin:10px 0 18px}
+#crossPanel h3{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#crossPanel #crossAsk button{padding-inline:12px}
+@media(max-width:440px){
+ dialog:is(#hub,#deskTools,#deleteDialog,#moveDialog,#nameDialog,#correction,#crossPanel){width:calc(100vw - 32px);padding:16px;border-radius:18px}
+ #deskTools .sheetTop h2,#hub .sheetTop h2,#crossPanel .sheetTop h2{font-size:19px}
+ #hub .linkHero{gap:12px;padding:10px 12px}
+ #hub .linkHero svg{width:27%}
+ #crossPanel #crossAsk button{font-size:13px;padding-inline:9px}
+}
+@media(max-height:540px){
+ #hub .linkHero{padding:8px 14px;margin:10px 0;gap:14px}
+ #hub .linkHero svg{height:54px}
+ #hub p{line-height:1.5;margin:12px 0;font-size:15px}
+ #hub .mainLink,#hub #wireRead{padding:10px;font-size:15px}
+ #hub details{margin-top:12px;padding-top:10px}
+ #hub #lastRun:empty{display:none}
+ #hub .sheetTop{padding-block:6px}
+ #hub .linkTabs button{padding:8px 2px;font-size:15px}
+}
 .sheetTop{justify-content:space-between}.sheetTop h2{margin:0;font-size:24px}.sheetTop button{border:0}
 #totalSide{margin:16px 0 22px;font-size:16px;color:var(--muted)}
 .tool{width:100%;text-align:left;padding:18px 8px;border:0;border-top:1px solid var(--line);border-radius:0;font-size:17px}
@@ -186,7 +267,7 @@ body.dated #content{padding-right:60px}
 #viewer #viewerDelete{color:#ffb4a8}
 #guideCard p{font-size:16px;line-height:1.7}
 @media(max-height:720px){aside{padding-top:16px}.brand{margin-bottom:14px}.nav,#folders summary,#guide{min-height:41px;margin:1px 0;padding-block:8px}.navBreak{margin:10px}}
-@media(max-width:1070px){:root{--edge:190px}main{padding:23px}.headActions .plain span{display:none}.headActions .plain{padding:10px}.brand{font-size:20px;gap:8px}.brand svg{width:30px}.top{flex-direction:row;align-items:center}.pageTitle h1{font-size:25px}}
+@media(max-width:1070px){:root{--edge:190px}main{padding:23px}.headActions .plain span{display:none}.headActions .plain,#displayWrap #display{padding:10px;width:42px;justify-content:center}.brand{font-size:20px;gap:8px}.brand svg{width:30px}.top{flex-direction:row;align-items:center}.pageTitle h1{font-size:25px}}
 @media(max-width:820px){body.dated #content{padding-right:28px}#marks span{font-size:0}#count{font-size:15px}}
 @media(max-width:680px){:root{--edge:64px}aside{padding:14px 6px}.brand,.nav,#guide,#folders summary{font-size:0;gap:0;justify-content:center;padding:10px 4px}.navScroll{overflow-x:hidden}#sources .nav{font-size:13px;padding:4px;text-align:center}.brand{margin-bottom:8px}main{padding:14px}.headActions{gap:3px}.pageTitle h1{font-size:22px}#displayOptions{right:-50px}}
 .datehead{display:flex;align-items:center;gap:10px;scroll-margin-top:14px;margin:32px 0 13px;line-height:1.5}
@@ -274,6 +355,13 @@ body.dated #content{padding-right:60px}
 #displayOptions .sizeRange{display:flex;align-items:center;gap:10px;color:var(--muted)}
 #displayOptions #density{width:100%;min-width:0;flex:1;height:26px;margin:0;accent-color:var(--accent);cursor:pointer}
 #displayOptions #sort,#displayOptions #playerChoice,#displayOptions [hidden]{display:none!important}
+@media(max-height:620px){
+ #displayOptions{padding:14px 16px}
+ #displayOptions fieldset+fieldset{margin-top:12px}
+ #displayOptions legend{margin-bottom:6px}
+ #displayOptions .segments button{padding-block:6px;min-height:31px}
+ #displayOptions .sizeHeading{margin-top:10px;padding-top:9px}
+}
 @media(max-width:340px){#displayOptions{padding:14px}#displayOptions .segments button{font-size:13px}}
 html{scrollbar-gutter:stable}
 @media(min-width:821px) and (max-width:1070px){body.dated #content{padding-right:73px}}
@@ -322,11 +410,19 @@ html::-webkit-scrollbar-thumb{background:var(--muted);border:3px solid var(--bg)
 .galleryState h2{font-size:20px;font-weight:600;color:var(--ink);margin:0}
 .galleryState p{font-size:var(--body);margin:var(--s2) 0 0;max-width:28em;text-wrap:pretty}
 .galleryState button{margin-top:20px;padding:10px 20px;min-height:44px;border-radius:var(--photo-radius)}
+@media(max-height:620px) and (min-width:540px){
+ .galleryState{display:grid;grid-template-columns:60px minmax(0,1fr);max-width:500px;margin:0 auto;text-align:left;gap:12px 18px;padding:22px 12px}
+ .galleryState h2{font-size:18px}
+ .galleryState p{margin-top:4px;font-size:15px}
+ .galleryState svg{width:60px;height:52px;margin:0}
+ .galleryState button{margin:0;grid-column:2;justify-self:start;min-height:38px;padding:7px 15px}
+}
 body.starting :is(.headActions,.navScroll,.navFoot){visibility:hidden}
 @media(max-width:680px){
  .top .pageTitle{flex:1 0 100%;gap:var(--s2)}
  .top .headActions{gap:var(--s1)}
- .headActions button{padding:8px 10px;font-size:15px}
+ .headActions>button,#displayWrap #display{height:39px;padding:7px 10px;font-size:15px}
+ .headActions .plain,#displayWrap #display{width:38px;padding:7px}
  .mast{margin-bottom:var(--s4)}
  .top{gap:var(--s2)}
  .pageTitle h1{min-width:0;max-width:100%}
@@ -336,7 +432,7 @@ body.starting :is(.headActions,.navScroll,.navFoot){visibility:hidden}
  .search i[data-symbol]{display:none}
  #selectionbar{max-width:calc(100% - var(--edge) - 16px);bottom:12px;gap:6px;padding:10px;font-size:14px;z-index:7}
  #selectionbar:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:320px}
- #selectionbar button{min-height:40px;padding:7px 9px}
+ #selectionbar button{min-height:34px;font-size:14px;line-height:1.3;padding:6px 7px}
  #selectedCount{grid-column:1/-1;text-align:center}
  #selectionbar button{padding-inline:4px}
  body.selecting main{padding-bottom:164px}
@@ -440,15 +536,36 @@ body.sidebarClosed:not(.guiding){--edge:0px}
  .navScroll .nav,#folders summary{scroll-snap-align:start}
  #targetFaces:not([hidden]){gap:6px;grid-template-columns:repeat(auto-fill,minmax(88px,1fr))}
 }
-@media(max-width:680px){
- #viewer .viewerbar{gap:6px;padding:8px 12px}
- #viewer .viewerbar button{font-size:14px;padding:9px 10px}
- #viewer .filename{min-width:0;font-size:14px}
- #position{margin:0;font-size:13px}
+/* Keep the filename and navigation together, with file actions on their own row when needed. */
+#viewer .viewerTools{display:contents}
+#viewer .viewerbar button{min-height:40px;border-radius:13px;line-height:1.3;white-space:nowrap}
+#viewer .viewerbar #closeViewer{order:-1;min-width:40px;border-radius:50%}
+#viewer .filename{min-width:0}
+#viewer #position{white-space:nowrap;font-variant-numeric:tabular-nums}
+#viewer #fileMenu{right:16px;width:min(380px,calc(100% - 32px));max-height:min(75vh,calc(100vh - 88px));padding:10px}
+#viewer #fileFacts{padding:8px 12px 12px;border-bottom:1px solid #58736a;margin-bottom:4px}
+#viewer #fileMenu button{background:transparent;padding:9px 12px;border-radius:11px}
+#viewer .viewerbar #moreFile[aria-expanded=true]{background:#3a564f}
+#viewer #fileMenu #viewerDelete{color:#ffb4a8}
+@media(max-width:945px){
+ #viewer .viewerbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;align-items:center;gap:8px;min-height:0;padding:10px 16px}
+ #viewer .viewerbar .viewerTools{display:flex;align-items:center;flex-wrap:wrap;grid-column:1/-1;grid-row:2;gap:7px}
+ #viewer.sampling .viewerTools{display:none}
+ #viewer .viewerbar button{min-height:36px;font-size:14px;padding:7px 12px}
+ #viewer .viewerbar #closeViewer{min-width:36px}
+ #viewer #viewerHeart{min-width:38px;padding:5px 8px}
+ #viewer #position{font-size:14px;margin:0}
+ #viewer #fileMenu{top:56px}
 }
 @media(max-width:540px){
- #viewer .filename{flex-basis:60%}
- #viewer #closeViewer{order:-1}
+ #viewer .viewerbar{padding:8px 13px 9px 9px;gap:6px}
+ #viewer .viewerbar .viewerTools{gap:6px}
+ #viewer .viewerbar .viewerTools button{font-size:13px;padding:7px 8px}
+ #viewer .filename{font-size:14px}
+ #viewer .viewerbar #moreFile{padding-inline:8px}
+ #viewer #position{font-size:12px}
+ #viewer #fileMenu{top:51px;right:14px}
+ #viewer #fileFacts,#viewer #fileMenu button{font-size:14px}
 }
 /* Maintain legibility of dark navigation and secondary controls. */
 :root[data-theme=dark] :is(.nav:not(.active),#guide,#folders summary,#phoneHub:not(.active),#manage,#showSearch,#display){color:#fff;font-weight:550}
@@ -456,8 +573,7 @@ body.sidebarClosed:not(.guiding){--edge:0px}
 /* A single quiet surface for photos, with compact persistent selection cues. */
 .nav.active{position:relative}
 .nav.active:before{content:"";position:absolute;left:2px;top:50%;transform:translateY(-50%);width:3px;height:17px;border-radius:2px;background:var(--accent)}
-#count:not(:empty){background:var(--soft);padding:4px 10px;border-radius:18px;font-size:13px}
-.headActions button{border-radius:22px}
+#count:not([hidden]){background:var(--soft);padding:4px 10px;border-radius:18px;font-size:13px}
 .headActions .plain:not(:hover):not([aria-expanded=true]){background:var(--soft)}
 #showSearch kbd{border-radius:7px}
 #content .badge{border-radius:11px;background:#0d151bbb}
@@ -498,6 +614,28 @@ body:has(#search[placeholder="搜索人物名字"]) #memory{display:none}
  #pairDialog button{padding:6px 10px;font-size:14px}
  #pairDialog .pairPane header{gap:3px;flex-wrap:nowrap}
  .pairbar strong,.pairHelp{display:none}
+ #pairDialog[open]{padding:10px 14px 10px 10px}
+ #pairDialog .pairbar{gap:6px}
+ #pairDialog .pairPane b{min-width:0}
+}
+@media(max-width:480px){
+ #pairDialog .pairbar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+ #pairDialog .pairbar button{padding:7px 3px;font-size:13px}
+ #pairScale{margin:0;text-align:center}
+ #pairPrev,#pairNext{grid-column:span 2}
+ #pairDialog .pairPane header{flex-direction:column;min-height:58px}
+ #pairDialog .pairPane b{width:100%;line-height:1.5;font-size:13px}
+ #pairDialog .pairPane header button{width:100%;font-size:13px}
+ #pairDialog .pairRows{gap:8px}
+ #guideCard header{display:grid;grid-template-columns:1fr auto auto auto;gap:4px;font-size:12px}
+ #guideCard #guideChapter,#guideCard #guideFilm,#guideCard #guideSkip{font-size:12px;padding-inline:5px}
+}
+@media(max-height:560px),(max-width:480px){
+ #guideCard{padding:14px 16px;width:min(410px,calc(100vw - 40px))}
+ #guideCard h2{font-size:20px;margin:11px 0 4px}
+ #guideCard p{font-size:14px;line-height:1.55}
+ #guideCard footer{margin-top:12px}
+ #guideCard footer button{font-size:14px;padding:7px 10px}
 }
 .datehead h2{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .datehead span{min-width:0;flex-shrink:3}
@@ -505,7 +643,7 @@ body:has(#search[placeholder="搜索人物名字"]) #memory{display:none}
 .datehead .pickDay:hover{background:var(--hover)}
 .datehead .pickDay[aria-pressed=true]{color:var(--on-accent);background:var(--accent)}
 @media(max-width:540px){
- .datehead:has(.pickDay:not([hidden])) span{display:none}
+ .selecting .datehead span{display:none}
  .datehead .pickDay{padding-inline:9px;font-size:13px}
 }
 #smartFilters:not([hidden]){display:flex;flex-wrap:wrap;gap:7px;margin:11px 0 6px}
@@ -540,6 +678,33 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  #smartFilters button{padding-inline:11px}
 }
 @media(max-width:460px){
+ .top .pageTitle{gap:5px}
+ .top .pageTitle #title{font-size:clamp(18px,5.5vw,21px)}
+ .pageTitle #toggleSidebar{padding:4px}
+ #count:not([hidden]){padding:3px 6px;font-size:12px}
+ .top .headActions{gap:3px}
+ .top .headActions>button,#displayWrap #display{height:34px;font-size:13px;padding:6px}
+ .top .headActions .plain,#displayWrap #display{width:32px}
+ .top .headActions #all{font-size:0}
+ #all:before{content:"全选";font-size:13px}
+ .headActions i[data-symbol],.headActions svg{width:18px;height:18px}
+ .mast{margin-bottom:14px}
+ .toolbar{margin:0 0 15px;gap:6px}
+ .toolbar button{padding-inline:10px;font-size:14px}
+ #content .galleryState{padding:24px 6px}
+ #content .galleryState svg{width:64px;height:52px;margin-bottom:12px}
+ #content .galleryState h2{font-size:17px;line-height:1.4}
+ #content .galleryState p{font-size:14px}
+ #visualForm button{padding:7px 12px;font-size:14px;min-height:38px}
+ #content>.empty button{padding-inline:10px;font-size:14px}
+ .trashrow{align-items:stretch;gap:10px;flex-direction:column}
+ .trashrow button{align-self:flex-end}
+ .datehead{gap:4px}
+ .photoSheet>.datehead h2{font-size:14px}
+ .selecting .photoSheet>.datehead h2{font-size:13px}
+ .photoSheet .datehead .pickDay{padding-inline:6px}
+ #selectionbar:not([hidden]){padding:8px;gap:5px;border-radius:16px}
+ #selectionbar button{font-size:13px}
  #smartFilters:not([hidden]){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
  #smartFilters button{padding-inline:2px;min-height:30px;font-size:13px}
  #slideBar #slideCount{font-size:14px}
@@ -635,7 +800,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 <main>
  <div class="mast">
   <div class="top">
-   <div class="pageTitle"><button id="toggleSidebar" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button id="backAlbums" hidden>‹ 返回我的相册</button><h1 id="title">全部照片</h1><span id="count" role="status"></span></div>
+   <div class="pageTitle"><button id="toggleSidebar" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button id="backAlbums" title="返回我的相册" aria-label="返回我的相册" hidden>‹ 返回我的相册</button><h1 id="title">全部照片</h1><span id="count" role="status" hidden></span></div>
    <div class="headActions">
     <button class="plain" id="slideStart" hidden aria-keyshortcuts="F5" aria-label="幻灯片" aria-haspopup="dialog" title="播放所选照片或当前结果，跳过视频和疑似证件 (F5)"><i data-symbol="slides"></i><span>幻灯片</span></button>
     <button class="plain" id="showSearch" aria-expanded="false" aria-keyshortcuts="/" aria-controls="search" aria-label="搜索" title="搜索 (/)"><i data-symbol="find"></i><span>搜索</span><kbd aria-hidden="true">/</kbd></button>
@@ -672,7 +837,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
       </div>
      </div>
     </div>
-    <button id="select" class="primary">选择</button><button id="all" hidden>全选结果</button>
+    <button id="select" class="primary">选择</button><button id="all" title="全选结果" aria-label="全选结果" hidden>全选结果</button>
    </div>
   </div>
   <div class="search" hidden><i data-symbol="find"></i><input type="search" id="search" placeholder="文件名、相册、地点、日期或视频" aria-label="搜索相册"><button id="memory" type="button">往年今日</button><button id="clear" aria-label="清空并收起搜索" title="清空并收起搜索 (Esc)">✕</button></div>
@@ -706,7 +871,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  <div class="pairRows"><section class="pairPane"><header><b></b><button>收藏</button></header><div></div></section><section class="pairPane"><header><b></b><button>收藏</button></header><div></div></section></div>
  <div class="pairHelp">左侧固定　← → 换右图　滚轮或双击缩放　拖动同步查看　1 / 2 收藏　Esc 返回</div>
 </dialog>
-<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button><button id="viewerHeart" aria-label="加入个人收藏">♡</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="similarPhoto">查找相似照片</button><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
+<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><div class="viewerTools"><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button></div><button id="viewerHeart" aria-label="加入个人收藏">♡</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="similarPhoto">查找相似照片</button><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
 <dialog id="tutorial" aria-labelledby="guideTitle" aria-describedby="guideText">
 <div id="spotlight"></div><section id="guideCard"><header><span id="guideStep"></span><button id="guideChapter">看基础</button><button id="guideFilm" hidden>播放演示</button><button id="guideSkip">退出 ×</button></header>
 <div id="guideTrack"><div id="guideProgress"></div></div>
@@ -777,14 +942,17 @@ const guideSteps=[
 ]
 function placeGuide(){
  if(!touring||!spot)return
- const r=spot.getBoundingClientRect(),w=innerWidth,h=innerHeight,card=$('#guideCard')
+ const r=spot.getBoundingClientRect(),w=document.documentElement.clientWidth,h=innerHeight,card=$('#guideCard')
  const x=Math.max(6,r.left-5),y=Math.max(6,r.top-5),right=Math.min(w-6,r.right+5),bottom=Math.min(h-6,r.bottom+5)
  Object.assign($('#spotlight').style,{left:x+'px',top:y+'px',width:(right-x)+'px',height:(bottom-y)+'px'})
  const cw=card.offsetWidth,ch=card.offsetHeight
  let left=x+(right-x-cw)/2,top=bottom+16
  if(right+cw+26<w){left=right+18;top=y+(bottom-y-ch)/2}
  else if(x>cw+26){left=x-cw-18;top=y+(bottom-y-ch)/2}
- else if(top+ch>h-10)top=y-ch-16
+ else if(top+ch>h-10){
+  if(y>h-bottom)top=y-ch-16
+  else top=h-ch-10
+ }
  Object.assign(card.style,{left:Math.max(10,Math.min(w-cw-10,left))+'px',top:Math.max(10,Math.min(h-ch-10,top))+'px'})
 }
 function guideAt(n){
@@ -1038,7 +1206,7 @@ async function load(){
   token=d.token;rootPath=d.root
   if(!d.ready){
    if(revision<0){
-    $('#subtitle').textContent=''
+    statusText('#subtitle','')
     galleryState('正在整理相册','正在读取拍摄时间，完成后会自动显示照片。')
    }
    loadTimer=setTimeout(load,1500)
@@ -1072,7 +1240,7 @@ async function load(){
   if(retryFocused&&!document.querySelector('dialog[open]'))$('#showSearch').focus({preventScroll:true})
  }catch(e){
   if(revision>=0){toast('未能刷新相册，已保留当前列表。请检查本机服务。');return}
-  $('#subtitle').textContent=''
+  statusText('#subtitle','')
   galleryState('暂时无法读取相册','请重新双击「打开相册」，等本机服务启动后再试。','重新连接','retryLibrary')
   $('#retryLibrary').onclick=load
   if(retryFocused)$('#retryLibrary').focus({preventScroll:true})
@@ -1235,6 +1403,12 @@ $('#viewerAssign').onclick=()=>correctionDialog(true,true)
 $('#viewerRemove').onclick=()=>correctionDialog(false,true)
 
 
+// Make visibility follow each status update in older Qt WebEngine builds, too.
+function statusText(selector,value){
+ const node=$(selector)
+ node.textContent=value
+ node.hidden=!value
+}
 function pageTitle(text){
  const title=$('#title')
  title.textContent=title.title=text
@@ -1244,11 +1418,11 @@ function showPeople(){
  $('#select').hidden=$('#sort').hidden=true
  $('#search').placeholder='搜索人物名字'
  pageTitle('人物相册')
- if(!peopleData){$('#subtitle').textContent='正在读取本机人物索引…';$('#content').innerHTML='';$('#count').textContent='';return}
+ if(!peopleData){statusText('#subtitle','正在读取本机人物索引…');$('#content').innerHTML='';statusText('#count','');return}
  const {done,total,groups,failed}=peopleData
- $('#subtitle').textContent=(done<total?'已分析 '+done+' / '+total+' 张照片':'')+(failed?' · '+failed+' 张未能分析':'')
+ statusText('#subtitle',[done<total?'已分析 '+done+' / '+total+' 张照片':'',failed?failed+' 张未能分析':''].filter(Boolean).join(' · '))
  const gg=groups.filter(g=>(showSingles||g.edited||g.ids.length>1||g.name)&&g.name.toLowerCase().includes(query.toLowerCase().trim()))
- $('#count').textContent=gg.length+' 组人物'
+ statusText('#count',gg.length+' 组人物')
  $('#singles').textContent=showSingles?'隐藏单张分组':'显示单张分组'
  $('#content').innerHTML='<div class="faces">'+gg.map(g=>`<button class="face" title="${esc(g.name||'未命名')}" data-person="${g.id}"><div class="portrait"><img loading="lazy" alt="" data-box="${g.box.join(',')}" src="/thumb/${resource(g.cover)}"></div><strong>${esc(g.name||'未命名')}</strong><span>${g.ids.length} 张照片</span></button>`).join('')+'</div>'+(!gg.length?'<div class="empty">暂无匹配的人物，可尝试显示单张分组</div>':'')
 }
@@ -1492,7 +1666,7 @@ async function searchVisual(){
 }
 function visualHint(){
  const {done,total,failed,error}=visualStatus
- $('#visualStatus').textContent=error||(!total?'正在准备本机画面搜索…':done+failed<total?'已分析 '+done+' / '+total+' 张，当前可搜已分析的照片':(failed?failed+' 张无法分析':''))
+ statusText('#visualStatus',error||(!total?'正在准备本机画面搜索…':done+failed<total?'已分析 '+done+' / '+total+' 张，当前可搜已分析的照片':(failed?failed+' 张无法分析':'')))
 }
 async function checkUpdates(){
  if(!document.hidden)refreshDays()
@@ -1604,18 +1778,23 @@ function render(){
  if(mode==='albums'&&!album){
   const aa=albums().map(([a,items])=>[a,items.filter(matching)]).filter(([,items])=>items.length)
   filtered=aa.flatMap(([,items])=>items)
-  $('#subtitle').textContent=''
-  $('#count').textContent=aa.length+' 个相册'
+  statusText('#subtitle','')
+  statusText('#count',aa.length+' 个相册')
   if(!aa.length)return emptyResults()
   $('#content').innerHTML='<div class="albums">'+aa.map(([a,items])=>{const cover=items.reduce((a,b)=>Boolean(a.video)!==Boolean(b.video)?(a.video?b:a):b.date>a.date?b:a);const videos=items.filter(x=>x.video).length;return `<button class="album" aria-pressed="${selected.has(items[0].id)}" title="${esc(a)}" data-album="${esc(a)}"><div class="cover">${documentIds.has(cover.id)||/卡证|证件|卡包|钱包/.test(albumTitle(a))?'<span class="doc-cover"><svg width="50" height="50" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4" fill="none"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8" cy="10" r="2"/><path d="M5 16q3-5 6 0M14 10h5m-5 4h4"/></svg></span>':thumb(cover)}</div><h3>${esc(albumTitle(a))}</h3><p>${items.length} 项${videos?' · '+videos+' 个视频':''}</p></button>`}).join('')+'</div>';return}
  if(mode==='visual'&&!ranking){
-  filtered=[];$('#select').hidden=true;$('#sort').hidden=true;$('#count').textContent=''
-  $('#subtitle').textContent=album?albumTitle(album):source||''
+  filtered=[];$('#select').hidden=true;$('#sort').hidden=true;statusText('#count','')
+  statusText('#subtitle',album?albumTitle(album):source||'')
   $('#content').innerHTML='<div class="empty">试试这些画面<br><button data-example="猫">猫</button> <button data-example="海边">海边</button> <button data-example="多人合照">多人合照</button></div>';return
  }
  const sort=currentSort()
  filtered=ranking?library.filter(matching).sort((a,b)=>ranking.get(a.id)-ranking.get(b.id)).slice(0,60):orderedFiles(sort).filter(matching)
- $('#subtitle').textContent=mode==='docs'?'本地初筛 · 手机清理时默认保留':person?'':ranking?'“'+visualText+'” · 相似照片':'';$('#count').textContent=filtered.length.toLocaleString()+' 项'+(!ranking&&sort==='name'?' · 按文件名':'');
+ statusText('#subtitle',mode==='docs'?'本地初筛 · 手机清理时默认保留':person?'':ranking?'“'+visualText+'” · 相似照片':'')
+ statusText('#count',filtered.length.toLocaleString()+' 项')
+ if(!ranking&&sort==='name'){
+  const suffix=document.createElement('span')
+  suffix.className='sortSuffix';suffix.textContent=' · 按文件名';$('#count').append(suffix)
+ }
  $('#content').replaceChildren()
  prepareDays()
  if(!filtered.length)return emptyResults()
@@ -2591,7 +2770,7 @@ async function mutate(path,body,dialog){
   busy=false;document.body.classList.remove('busy')
  }
 }
-async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(labels.trash);$('#subtitle').textContent='移入满 30 天后自动永久删除，请及时恢复。';$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');$('#count').textContent=trash.length+' 个文件';$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
+async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(labels.trash);statusText('#subtitle','移入满 30 天后自动永久删除，请及时恢复。');$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');statusText('#count',trash.length+' 个文件');$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
 document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
  if(card){rememberPage();person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
  const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return selecting||e.ctrlKey||e.metaKey?pickAlbum(a,e):navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id,e)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});

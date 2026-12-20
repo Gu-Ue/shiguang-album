@@ -369,6 +369,8 @@ def run():
             assert state['post'] == ('/api/delete',dict(ids=[key],versions={key:stamp}))
             assert js("!$('#deleteDialog').open&&!selected.size&&fileVersions.get(library[0].id)==='f'.repeat(32)")
             print('PASS: selection survives a late rescan, POST binds original, 409 clears and reloads')
+            js("""window.testRect=s=>$(s).getBoundingClientRect()
+                window.testMiddle=s=>testRect(s).top+testRect(s).height/2""")
             for width in (320, 390, 680, 760, 1280):
                 view.resize(width, 800)
                 wait_until(lambda: js('innerWidth') == width)
@@ -380,13 +382,42 @@ def run():
                 js("$('#slideBack').click()")
                 assert js("!$('#smartFilters').hidden&&document.documentElement.scrollWidth<=innerWidth"), width
                 assert js("$('#clear').getBoundingClientRect().right<=rail.getBoundingClientRect().left"), width
+                js("pageTitle('模拟相册长标题'.repeat(30))")
+                assert js("""testRect('#title').width>20&&testRect('#count').width>0&&
+                          Math.abs(testMiddle('#title')-testMiddle('#toggleSidebar'))<2&&
+                          Math.abs(testMiddle('#title')-testMiddle('#count'))<2"""), width
+                js("$('#cancelSelect').click();openViewer(0);fileMenu(true)")
+                assert js("""Math.abs(testMiddle('#closeViewer')-testMiddle('#moreFile'))<2&&
+                         testRect('#fileMenu').left>=0&&testRect('#fileMenu').right<=innerWidth&&
+                         testRect('#stage').height>0&&$('#viewer').scrollWidth<=$('#viewer').clientWidth"""), width
+                js("closeViewer();navigate('visual')")
+                assert js("!testRect('#count').width&&testRect('#visualQuery').width>0"), width
+                js("navigate('docs')")
+                assert js("testRect('#count').width>0&&testRect('#subtitle').height>0"), width
             print('PASS: 5 viewport widths')
+            for width in (320, 720, 1080):
+                view.resize(width, 570)
+                wait_until(lambda: js('innerWidth') == width)
+                js("""navigate('all','海岸');$('#select').click();$('#sort').value='name';render()""")
+                assert js("""$('#title').clientWidth>0&&$('#title').scrollWidth<=$('#title').clientWidth+1&&
+                         document.documentElement.scrollWidth<=innerWidth"""), width
+                js("$('#sort').value='new';navigate('all')")
             view.resize(720, 480)
             wait_until(lambda: js('innerWidth===720 && innerHeight===480'))
             js("navigate('all');pageTitle('LongName'.repeat(20));themeChoice='dark';systemAppearance()")
             assert js("$('#title').clientHeight<50 && $('#title').title.length===160")
             assert js("!getComputedStyle($('#showSearch')).transitionProperty.split(', ').includes('color')")
             assert js("$('#folders summary').getBoundingClientRect().bottom<=$('.navScroll').getBoundingClientRect().bottom+1")
+            js("layoutOptions(true)")
+            assert js("testRect('#displayOptions').top>=testRect('#display').bottom&&testRect('#displayOptions').bottom<=innerHeight")
+            js("""layoutOptions(false);pane(true)
+                drawHub({paired:false,choices:[],pin:'',host:'',active:false,running:false,usb:false})
+                $('#hub').showModal()""")
+            assert js("testRect('#wireRead').bottom<=testRect('#hub').bottom")
+            js("$('#hub').close();navigate('all');searchBar(true);toggleFilter('无此记录')")
+            assert js("testRect('#resetFilter').bottom<=innerHeight")
+            js("navigate('all')")
+            print('PASS: title baselines, count updates, viewer actions, compact options, USB and empty state')
             js('''adding=true; correctionIds=[library[0].id]
               additionData={groups:Array.from({length:38},(_,i)=>({id:'p'+i,ids:[],
                 name:'长名字'.repeat(14),cover:library[i].id,box:[0,0,1,1],present:0}))}

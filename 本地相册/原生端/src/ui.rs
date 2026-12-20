@@ -23,19 +23,30 @@ pub fn album_label(path: &str) -> &str {
 pub fn heading(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("heading".into()))
 }
+// egui normally takes its initial row height from the first widget. Reserve
+// the full action height before placing shorter titles, counters and icons.
+pub(crate) fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 38.),
+        Layout::left_to_right(Align::Center),
+        add,
+    )
+}
 fn search_field(ui: &mut Ui, value: &mut String, hint: &str, outer_width: f32) -> Response {
+    ui.add(line_field(ui, value, hint, outer_width))
+}
+pub(crate) fn line_field<'a>(ui: &Ui, value: &'a mut String, hint: &str, outer_width: f32) -> TextEdit<'a> {
     // The first control determines the row height. Match the adjacent buttons
     // even when the field contains only placeholder text.
     let margin = Margin::from(ui.spacing().button_padding);
-    let field = TextEdit::singleline(value)
+    TextEdit::singleline(value)
         .font(TextStyle::Button)
         .hint_text(hint)
         .hint_text_font(TextStyle::Button)
         .margin(margin)
         .vertical_align(Align::Center)
         .min_size(ui.spacing().interact_size)
-        .desired_width(outer_width - margin.sum().x);
-    ui.add(field)
+        .desired_width(outer_width - margin.sum().x)
 }
 pub fn glow(u: &Ui, r: Rect, t: f32, round: u8) {
     let p = u.painter();
@@ -92,11 +103,10 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
     }
 }
 fn count_label(u: &mut Ui, label: String) {
-    let ink = muted(u);
-    Frame::new().fill(u.visuals().widgets.inactive.weak_bg_fill).corner_radius(12)
-        .inner_margin(Margin::symmetric(9, 3)).show(u, |u| {
-            u.label(RichText::new(label).size(13.).color(ink));
-        });
+    let text = u.painter().layout_no_wrap(label, FontId::proportional(13.), muted(u));
+    let (r, _) = u.allocate_exact_size(vec2(text.size().x + 18., 26.), Sense::hover());
+    u.painter().rect_filled(r, 13, u.visuals().widgets.inactive.weak_bg_fill);
+    u.painter().galley(r.center() - text.size() * 0.5, text, muted(u));
 }
 fn check(p: &Painter, center: Pos2, color: Color32) {
     let line = Stroke::new(1.9_f32, color);
@@ -153,6 +163,10 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
     click
 }
 fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
+    let (icon, label) = s.split_once("     ").unwrap_or(("", s));
+    nav_row(ui, icon, label, active, None)
+}
+fn nav_row(ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usize>) -> Response {
     let height = ((ui.ctx().screen_rect().height() - 255.) / 11.).clamp(27., 42.);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let p = ui.painter();
@@ -175,19 +189,43 @@ fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
     if active {
         p.rect_filled(Rect::from_center_size(r.left_center()+vec2(3., 0.), vec2(3., 17.)), 2, accent(ui));
     }
-    let (icon, label) = s.split_once("     ").unwrap_or(("", s));
-    p.text(
+    let text = p.with_clip_rect(r.intersect(ui.clip_rect()));
+    if let Some(count) = count {
+        if ui.is_rect_visible(r) {
+            let end = text.text(
+                r.right_center() - vec2(10., 0.),
+                Align2::RIGHT_CENTER,
+                count.to_string(),
+                FontId::proportional(13.),
+                if active { color } else { muted(ui) },
+            );
+            let left = r.left() + 26.;
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                label.to_owned(),
+                if active { heading(15.) } else { FontId::proportional(15.) },
+                color,
+            );
+            job.wrap.max_width = (end.left() - left - 8.).max(1.);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let galley = text.layout_job(job);
+            let pos = pos2(left, r.center().y - galley.size().y / 2.);
+            text.galley(pos, galley, color);
+        }
+        return resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
+    }
+    text.text(
         r.left_center() + vec2(23., 0.),
         Align2::CENTER_CENTER,
         icon,
         FontId::proportional(18.),
         color,
     );
-    p.with_clip_rect(r.intersect(ui.clip_rect())).text(
+    text.text(
         r.left_center() + vec2(46., 0.),
         Align2::LEFT_CENTER,
         label,
-        if active {heading(16.)} else {FontId::proportional(16.)},
+        if active { heading(16.) } else { FontId::proportional(16.) },
         color,
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -222,7 +260,7 @@ impl App {
             .exact_height(38.)
             .frame(Frame::new().fill(panel))
             .show(c, |ui| {
-                ui.horizontal(|u| {
+                toolbar(ui, |u| {
                     if self.view.is_none() && self.slides.is_none() && self.tour == 0 {
                         let toggle = u
                             .add_sized(
@@ -291,6 +329,7 @@ impl App {
         } else if self.view.is_some() {
             self.viewer(c)
         } else {
+            let top_padding = if c.screen_rect().height() > 660. { 23 } else { 15 };
             if !self.collapsed || self.tour > 0 {
                 SidePanel::left("side")
                     .show_separator_line(false)
@@ -300,14 +339,17 @@ impl App {
                         184.
                     })
                     .resizable(false)
-                    .frame(Frame::new().fill(panel).inner_margin(15))
+                    .frame(Frame::new().fill(panel).inner_margin(Margin {
+                        top: top_padding,
+                        ..Margin::same(15)
+                    }))
                     .show(c, |u| {
-                        u.horizontal(|u| {
+                        toolbar(u, |u| {
                             u.add_space(6.);
                             u.image((self.brand.id(), vec2(34., 34.)));
                             title(u, "时光相册")
                         });
-                        u.add_space(15.);
+                        u.add_space(11.);
                         let h = (u.available_height()
                             - ((c.screen_rect().height() - 255.) / 11.).clamp(27., 42.) * 3.
                             - 44.)
@@ -349,9 +391,12 @@ impl App {
                                 let mut expanded =
                                     ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
                                 let fbutton =
-                                    chip(ui, "\u{e838}     文件夹", !self.folder.is_empty());
+                                    chip(ui, "\u{e838}     文件夹", !expanded && !self.folder.is_empty());
                                 if fbutton.clicked() {
                                     expanded = !expanded;
+                                    if expanded {
+                                        fbutton.scroll_to_me(Some(Align::Min));
+                                    }
                                     ui.data_mut(|d| d.insert_temp(key, expanded));
                                 }
                                 ui.painter().text(
@@ -367,7 +412,7 @@ impl App {
                                 }
                                 if expanded {
                                     for (f, k) in &self.folders {
-                                        if chip(ui, &format!("{f}   {k}"), &self.folder == f)
+                                        if nav_row(ui, "", f, &self.folder == f, Some(*k))
                                             .clicked()
                                         {
                                             folder = Some(f.clone())
@@ -409,11 +454,7 @@ impl App {
                     } else {
                         20
                     },
-                    if c.screen_rect().height() > 660. {
-                        23
-                    } else {
-                        15
-                    },
+                    top_padding,
                 )))
                 .show(c, |ui| {
                     self.header(ui);
@@ -503,7 +544,7 @@ impl App {
         } else {
             NAV.iter().find(|x| x.0 == self.mode).unwrap().1.to_owned()
         };
-        u.horizontal(|u| {
+        toolbar(u, |u| {
             if !self.album.is_empty() && u.button("‹ 返回我的相册").clicked() {
                 self.go(Albums);
                 self.layout.jump = None;
@@ -512,21 +553,29 @@ impl App {
             if !self.person.is_empty() && u.button("‹").clicked() {
                 self.go(People)
             }
-            let count = if u.available_width() > 880. { 18 } else { 10 };
-            let mut shown = name.chars().take(count).collect::<String>();
-            if name.chars().count() > count {
-                shown.push('…')
-            }
-            u.label(
-                RichText::new(shown)
-                    .font(heading(if u.available_width() > 880. { 28. } else { 23. }))
-                    .strong(),
-            )
-            .on_hover_text(name);
-            if list {
-                count_label(u, format!("{} 项", self.filtered.len()));
+            let count = if list {
+                Some(format!("{} 项", self.filtered.len()))
             } else if self.mode == Albums && self.search.is_empty() {
-                count_label(u, format!("{} 个相册", self.album_cards.len()));
+                Some(format!("{} 个相册", self.album_cards.len()))
+            } else {
+                None
+            };
+            let gap = u.spacing().item_spacing.x;
+            let badge = count.as_ref().map_or(0., |s| {
+                u.painter().layout_no_wrap(s.clone(), FontId::proportional(13.), muted(u)).size().x
+                    + 18. + gap
+            });
+            // Preserve search, view and selection even for long mixed-script album names.
+            let actions = if list || self.mode == Albums { 244. } else { 172. };
+            let font = heading(if u.available_width() > 880. { 28. } else { 23. });
+            let width = u.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE)
+                .size().x.ceil().min((u.available_width() - actions - badge - gap).max(50.));
+            u.add_sized(
+                [width, 38.],
+                Label::new(RichText::new(&name).font(font).strong()).truncate().halign(Align::Min),
+            ).on_hover_text(name);
+            if let Some(s) = count {
+                count_label(u, s);
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if list || self.mode == Albums {
@@ -637,7 +686,11 @@ impl App {
                 }
             });
         });
-        u.add_space(if self.mode == Albums { 22. } else { 13. });
+        u.add_space(if self.mode == Albums && !self.searching && !self.selecting {
+            18.
+        } else {
+            12.
+        });
         if self.searching {
             u.horizontal(|u| {
                 let hint = if self.mode == People && self.person.is_empty() {
@@ -670,14 +723,19 @@ impl App {
                 }
             });
             if list {
-                u.add_space(4.);
+                u.add_space(2.);
                 let chips = u.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.;
+                    let compact = ui.available_width() < 760.;
+                    ui.spacing_mut().item_spacing.x = if compact { 5. } else { 7. };
+                    ui.spacing_mut().button_padding = vec2(if compact { 8. } else { 11. }, 6.);
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().extreme_bg_color;
+                    ui.visuals_mut().selection.stroke.color = accent(ui);
                     for word in ["仅照片","仅视频","仅截屏","已收藏","未收藏","有地点","大文件","近7天","近30天"] {
                         if (self.mode == Videos && filter_group(word) == 1)
                             || (self.mode == Favorites && filter_group(word) == 2) { continue; }
                         let on = self.search.split_whitespace().any(|s| s == word);
-                        let r = ui.selectable_label(on, word).on_hover_text(match word {
+                        let label = if on { RichText::new(word).color(accent(ui)) } else { RichText::new(word) };
+                        let r = ui.add(Button::new(label).selected(on).corner_radius(15)).on_hover_text(match word {
                             "大文件" => "文件大小至少 10 MB",
                             "近7天" | "近30天" => "含今天。自定日期可以输入 2025-07-01..2025-07-15",
                             "仅截屏" => "按截屏文件名和相册名识别",
@@ -733,12 +791,15 @@ impl App {
         if self.mode == People {
             u.horizontal_wrapped(|ui| {
                 if self.person.is_empty() {
-                    ui.checkbox(&mut self.singles, "包含单张分组");
-                    ui.weak(format!(
+                    ui.scope(|u| {
+                        u.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, muted(u));
+                        u.checkbox(&mut self.singles, "包含单张分组");
+                    });
+                    ui.label(RichText::new(format!(
                         "已分析 {} / {}",
                         n(&self.groups["done"]),
                         n(&self.groups["total"])
-                    ));
+                    )).color(muted(ui)));
                 } else if ui.button("修改名字").clicked() {
                     self.dialog("修改名字");
                     self.dialog.text = self.group().map(|v| st(&v["name"])).unwrap_or_default()
@@ -753,7 +814,11 @@ impl App {
         }
         if self.selecting {
             let row = u.horizontal_wrapped(|ui| {
-                ui.label(format!("已选 {} 项", self.selection.len()));
+                let compact = ui.available_width() < 820.;
+                ui.spacing_mut().item_spacing.x = if compact { 5. } else { 8. };
+                ui.spacing_mut().button_padding = vec2(if compact { 7. } else { 12. }, 6.);
+                ui.label(RichText::new(format!("已选 {} 项", self.selection.len()))
+                    .font(TextStyle::Button.resolve(ui.style())).color(accent(ui)));
                 if ui.button("全选").clicked() {
                     self.selection = self
                         .filtered
@@ -919,29 +984,66 @@ impl App {
         }
         self.layout = lay;
     }
-    fn grid(&mut self, u: &mut Ui) {
-        if self.mode == Visual && self.rank.is_none() {
-            u.add_space(64.);
-            u.vertical_centered(|u| {
-                title(u, "想找什么画面？");
-                u.add_space(12.);
-                u.horizontal_centered(|u| {
-                    u.add_space(((u.available_width() - 274.) / 2.).max(0.));
+    pub(crate) fn empty_state(&mut self, ui: &mut Ui) {
+        let prompt = self.mode == Visual && self.rank.is_none();
+        let query = !self.search.trim().is_empty() && !prompt;
+        let (icon, title, hint) = if query {
+            let message = match self.mode {
+                People if self.person.is_empty() => "没有找到匹配的人物",
+                Albums => "没有找到匹配的相册",
+                _ => "没有匹配的照片或视频",
+            };
+            ("\u{e721}", message, "试试更短的关键词，或减少筛选条件")
+        } else {
+            match self.mode {
+                Visual if prompt => ("\u{e721}", "想找什么画面？", "输入画面里的内容，或试试下面的关键词"),
+                Visual => ("\u{e721}", "没有找到相似画面", "试试其他关键词，或等待画面分析完成"),
+                Favorites => ("\u{eb51}", "还没有收藏", "打开照片，点爱心或按 F 就能收藏"),
+                Videos => ("\u{e714}", "还没有视频", "图库中的视频会在这里显示"),
+                Docs => ("\u{e8d4}", "暂无疑似证件", "识别出的证件照片会在这里显示"),
+                Trash => ("\u{e74d}", "回收站是空的", "移入这里的文件会保留 30 天"),
+                People => ("\u{e716}", "暂无人物照片", "人物分析完成后，照片会按人物分组显示"),
+                Albums => ("\u{e8f1}", "还没有相册", "图库里的照片会按所在目录分组"),
+                _ => ("\u{eb9f}", "这里还没有照片或视频", "可在「相册管理」中扫描新增文件"),
+            }
+        };
+        let space = ui.available_height();
+        let show_icon = space > 204.;
+        let height = 65. + if show_icon { 68. } else { 0. }
+            + if prompt || query { 48. } else { 0. };
+        ui.add_space(((space - height) * 0.38).max(0.));
+        ui.vertical_centered(|u| {
+            if show_icon {
+                let (r, _) = u.allocate_exact_size(Vec2::splat(56.), Sense::hover());
+                u.painter().circle_filled(r.center(), 28., accent(u).gamma_multiply(0.1));
+                u.painter().text(r.center(), Align2::CENTER_CENTER, icon, FontId::proportional(26.), accent(u));
+                u.add_space(4.);
+            }
+            u.label(RichText::new(title).font(heading(20.)).strong());
+            u.label(RichText::new(hint).color(muted(u)));
+            if query {
+                u.add_space(5.);
+                if u.button("清除搜索条件").clicked() {
+                    self.search.clear();
+                    self.rebuild();
+                }
+            } else if prompt {
+                u.add_space(5.);
+                let width = 4. * 64. + 3. * u.spacing().item_spacing.x;
+                u.allocate_ui_with_layout(vec2(width, 36.), Layout::left_to_right(Align::Center), |u| {
                     for term in ["猫", "海边", "合照", "日落"] {
-                        if u.button(term).clicked() {
+                        if u.add_sized([64., 36.], Button::new(term)).clicked() {
                             self.visual = term.into();
                             self.post("visual", json!({"text":term}))
                         }
                     }
                 });
-            });
-            return;
-        }
-        if self.filtered.is_empty() {
-            u.add_space(42.);
-            u.centered_and_justified(|u| u.weak(if self.mode == Favorites && self.search.is_empty() {
-                "还没有收藏。打开照片，点爱心或按 F 即可收藏。"
-            } else { "没有匹配的照片或视频" }));
+            }
+        });
+    }
+    fn grid(&mut self, u: &mut Ui) {
+        if self.mode == Visual && self.rank.is_none() || self.filtered.is_empty() {
+            self.empty_state(u);
             return;
         }
         if self.dialog.kind.is_empty() && !u.ctx().memory(|m| m.any_popup_open()) {
@@ -1284,7 +1386,7 @@ impl App {
                         });
                 } else {
                     let (r, b) = u.allocate_exact_size(vec2(57., h - 8.), Sense::click_and_drag());
-                    let line = r.shrink2(vec2(6., 13.));
+                    let line = r.shrink2(vec2(6., 20.));
                     let count = (marks.len() - 1).max(1) as f32;
                     u.painter().vline(
                         line.right(),

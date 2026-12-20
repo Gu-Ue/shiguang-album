@@ -222,6 +222,8 @@ impl App {
                 )
                 .show(c, |u| {
                     style(u);
+                    // Keep the larger heart glyph within the same 40-point box as its neighbours.
+                    u.spacing_mut().button_padding = vec2(9., 7.);
                     u.horizontal_centered(|u| {
                         let mut actions = vec![];
                         if !self.sample {
@@ -338,7 +340,7 @@ impl App {
                 .exact_width((c.screen_rect().width() * 0.27).clamp(260., 346.))
                 .frame(Frame::new().fill(bar).inner_margin(18))
                 .show(c, |u| {
-                    u.horizontal(|u| {
+                    crate::ui::toolbar(u, |u| {
                         crate::ui::title(u, "文件详情");
                         u.with_layout(Layout::right_to_left(Align::Center), |u| {
                             if u.button("收起").clicked() {
