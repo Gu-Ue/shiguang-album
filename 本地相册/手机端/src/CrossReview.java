@@ -33,13 +33,13 @@ final class CrossReview {
   for(int i=0;i<group.length();i++){
    JSONObject item=group.getJSONObject(i);
    String tag=item.getString("tag");
-   if(m.vault.pref.getBoolean("keep."+tag,false))return false;
+   if(m.protectedFavorite(tag)||m.vault.pref.getBoolean("keep."+tag,false))return false;
    if(!a.video){
     int flag=m.docs.optInt(tag,item.optInt("doc",-1));
     if(flag<0||flag!=0&&!m.vault.pref.getBoolean("ordinary."+tag,false))return false;
    }
   }
-  for(Vault.Item x:m.vault.list)if(x.size==a.size&&m.kept(x))return false;
+  for(Vault.Item x:m.vault.list)if(x.size==a.size&&(m.kept(x)||m.favorite(x)))return false;
   return true;
  }
  boolean current(){return m.allowed()&&generation==MediaStore.getGeneration(m,"external_primary");}

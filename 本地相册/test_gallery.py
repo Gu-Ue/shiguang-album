@@ -113,6 +113,13 @@ def run():
 
         def do_POST(self):
             state['post'] = (self.path,json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            if self.path == '/api/favorites':
+                b = state['post'][1]
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(ids=b['ids'],value=b['value'],previous=1,revision=1)).encode())
+                return
             if self.path == '/api/similar':
                 key = state['post'][1]
                 body = dict(source=key['id'],version=key['version'],
@@ -152,7 +159,7 @@ def run():
                     body = payload
             elif self.path == '/api/people':
                 body = b'{"groups":[],"done":0,"total":0}'
-            elif self.path.startswith(('/media/', '/thumb/', '/fit/')) and not self.path.split('?')[0].endswith('007'):
+            elif self.path.startswith(('/media/', '/thumb/', '/fit/', '/compare/')) and not self.path.split('?')[0].endswith('007'):
                 body = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="10"/></svg>'
                 mime = 'image/svg+xml'
             else:
@@ -208,6 +215,27 @@ def run():
             wait_until(lambda: js("mode==='visual' && !$('#viewer').open && filtered.length===2"))
             assert js("filtered[0]===library[3] && filtered[1]===library[1]")
             print('PASS: similar search filters stale matches and the original')
+            js("""navigate('all');openViewer(0);$('#viewerHeart').click()""")
+            wait_until(lambda: js("favorites.has(filtered[0].id)"))
+            post, body = state['post']
+            assert post == '/api/favorites' and body['versions'][body['ids'][0]] == items[0]['version']
+            js("closeViewer();navigate('favorites')")
+            assert js("filtered.length===1 && $('.tile').classList.contains('loved')")
+            js("""navigate('all');$('#select').click()
+               for(const t of [...document.querySelectorAll('.tile')].slice(0,5))t.click()
+               $('#batchPair').click()""")
+            wait_until(lambda: js("pairModal.open && document.querySelectorAll('.pairPane img').length===2 && [...document.querySelectorAll('.pairPane img')].every(x=>x.naturalWidth>0)"))
+            assert js("pair.items.length===4&&pair.items.every(x=>!x.video)")
+            js("$('#pairNext').click()")
+            assert js("pair.right===2 && pair.left===0")
+            wait_until(lambda: js("[...document.querySelectorAll('.pairPane img')].every(x=>x.naturalWidth>0)"))
+            js("""const im=$('.pairPane img');im.parentElement.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,clientX:235,clientY:300}))""")
+            assert js("pair.zoom>1 && [...document.querySelectorAll('.pairPane img')].every(img=>img.clientWidth>img.parentElement.clientWidth)")
+            js("$('#pairReset').click();$('#pairSwap').click()")
+            assert js("pair.zoom===1&&pair.left===2&&pair.right===0")
+            js("$('#pairBack').click()")
+            wait_until(lambda: js("!pair && selected.size===5"))
+            print('PASS: version-bound favorites and comparison, video filtering, pin, zoom, swap and return')
             js("navigate('all');$('#select').click();$('.tile').click()")
             key = js("[...selected][0]")
             stamp = js("fileVersions.get([...selected][0])")

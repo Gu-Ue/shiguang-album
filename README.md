@@ -4,6 +4,11 @@ Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版�
 
 ## 看照片与找照片
 
+- 在手机大图上向上滑动，或点右上角的信息按钮，可查看文件信息、同日照片和所在相册。向下拖动卡片顶部即可收起。沿底部胶片栏滑动可快速选片。
+- 手机「照片 → 筛选」提供个人收藏、仅照片、视频、截屏。开启「主图库隐藏截屏」只改变首页，截屏仍能从筛选入口查看。识别依据为常见目录和文件名前缀。
+- 在查看器里点爱心或多选后批量收藏。手机爱心由本机保存，手机的释放空间和跨设备删除核对会跳过收藏的项目。取消收藏不会取消手动保留。两个电脑客户端共用电脑本地的个人收藏记录，电脑与手机的爱心分别保存。电脑收藏不影响移动或删除操作。
+- 电脑看照片时按 F 可切换收藏。多选至少两张照片后，点「并排比较」或按 C。滚轮与双击控制两图的缩放，拖动可同步查看细节。选择多张时，左右键只更换右图，可交换左右，按 1 或 2 分别切换收藏。按 0 还原缩放，Esc 退出。比较使用长边最多 3072 像素的临时预览，视频不参与。
+
 - 在手机同一张照片的缩略图上双指张开可看大图。跨缩略图捏合或张开可调整列数。在大图上单击隐藏工具栏，双击放大，双指可随焦点缩放。轻微缩小后松手会回弹，继续捏合或向下拖动可回到当前照片所在的位置。
 - 搜索可输入「今天」「昨天」「往年今日」或「2025年10月18日」，也能加上地点或相册名，用空格分隔。往年今日只保留过去同月同日的记录。
 - 在电脑原生版、Qt 版和手机的照片详情里点「查找相似照片」。它使用电脑已有的画面索引，最多列出 60 张其他照片。手机第一次查某张照片需连接已配对的电脑。断开后，有效缓存仍可用，已变更的预览会被过滤掉。
@@ -48,7 +53,7 @@ python test_cross_review.py
 
 ## Android 客户端
 
-源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和六组逻辑测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
+源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和七组逻辑测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
 
 1. 先安装根目录 requirements.txt 中的 Python 依赖。将 ALBUM_JAVA 或 JAVA_HOME 指向 JDK 11 根目录。
 2. 将 ALBUM_ANDROID_TOOLS 指向本机的构建工具目录。该目录下需要 platform.jar（Android API 33 的 android.jar），以及 android-13 子目录，内含 aapt2.exe、zipalign.exe、core-lambda-stubs.jar、lib/d8.jar、lib/apksigner.jar 和配套依赖。未设置时默认使用手机端下的 tools。
@@ -60,7 +65,7 @@ python test_cross_review.py
 
 ```powershell
 New-Item -ItemType Directory -Force build
-$cases = 'KeepSelection','PageMotion','PhotoMotion','AlbumQuery','Appearance','VersionKey'
+$cases = 'KeepSelection','PageMotion','PhotoMotion','AlbumQuery','Appearance','VersionKey','PhotoFilter'
 $sources = foreach ($case in $cases) { "src/$case.java"; "$($case)Test.java" }
 javac -encoding UTF-8 -d build $sources
 foreach ($case in $cases) { java -cp build "org.shiguang.album.$($case)Test" }

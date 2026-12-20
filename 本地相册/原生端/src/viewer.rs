@@ -171,6 +171,9 @@ impl App {
                 }
             }
             if !self.sample {
+                if !video && c.input(|i| i.key_pressed(Key::F) && i.modifiers.is_none()) {
+                    self.toggle_favorites(vec![id.clone()]);
+                }
                 if c.input(|i| i.key_pressed(Key::ArrowLeft)) {
                     next = j.checked_sub(1)
                 }
@@ -243,7 +246,7 @@ impl App {
                             .x;
                         let reserve = actions.iter().map(|(_, w)| w + 10.).sum::<f32>()
                             + pw
-                            + if self.sample { 80. } else { 144. };
+                            + if self.sample { 80. } else { 195. };
                         let (label, response) = u.allocate_exact_size(
                             vec2((u.available_width() - reserve).max(36.), 40.),
                             Sense::hover(),
@@ -291,6 +294,14 @@ impl App {
                             }
                         }
                         if !self.sample {
+                            let saved = self.favorites.contains(&id);
+                            let heart = if saved { RichText::new("\u{eb52}").color(Color32::from_rgb(224, 82, 102)) }
+                                        else { RichText::new("\u{eb51}") };
+                            let label = if saved { "取消收藏" } else { "加入个人收藏" };
+                            if u.add_sized([40., 40.], Button::new(heart.size(20.)))
+                                .on_hover_text(if video {label.to_owned()} else {format!("{label}  F")}).clicked() {
+                                self.toggle_favorites(vec![id.clone()]);
+                            }
                             let mut toggle = Button::new("详情");
                             if self.details {
                                 toggle = toggle
@@ -313,6 +324,9 @@ impl App {
         }
         if quit {
             self.close_view();
+            if self.mode == Favorites && self.filtered.iter().any(|i| !self.favorites.contains(&self.photos[*i].id)) {
+                self.rebuild();
+            }
             c.request_repaint();
             return;
         }

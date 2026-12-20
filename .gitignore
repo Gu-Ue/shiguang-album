@@ -31,6 +31,7 @@
 !/本地相册/手机端/KeepSelectionTest.java
 !/本地相册/手机端/PageMotionTest.java
 !/本地相册/手机端/PhotoMotionTest.java
+!/本地相册/手机端/PhotoFilterTest.java
 !/本地相册/手机端/AlbumQueryTest.java
 !/本地相册/手机端/VersionKeyTest.java
 !/本地相册/手机端/src/VersionKey.java
@@ -44,6 +45,7 @@
 !/本地相册/手机端/src/NavIcon.java
 !/本地相册/手机端/src/PageMotion.java
 !/本地相册/手机端/src/PhotoMotion.java
+!/本地相册/手机端/src/PhotoFilter.java
 !/本地相册/手机端/src/AlbumQuery.java
 !/本地相册/手机端/src/Space.java
 !/本地相册/手机端/src/Tunnel.java

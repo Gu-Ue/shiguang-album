@@ -13,6 +13,7 @@ use io::*;
 mod bench;
 mod guide;
 mod navigation;
+mod compare;
 mod panels;
 mod ui;
 mod viewer;
@@ -201,15 +202,17 @@ enum Mode {
     All,
     Albums,
     Videos,
+    Favorites,
     Docs,
     People,
     Visual,
     Trash,
 }
 use Mode::*;
-const NAV: [(Mode, &str, &str); 7] = [
+const NAV: [(Mode, &str, &str); 8] = [
     (All, "全部照片", "\u{eb9f}"),
     (Albums, "我的相册", "\u{e8f1}"),
+    (Favorites, "个人收藏", "\u{eb51}"),
     (Videos, "视频", "\u{e714}"),
     (Docs, "疑似证件", "\u{e8d4}"),
     (People, "人物", "\u{e716}"),
@@ -246,6 +249,8 @@ struct App {
     photos: Vec<Photo>,
     index: HashMap<String, usize>,
     docs: HashSet<String>,
+    favorites: HashSet<String>,
+    compare: Option<compare::Pair>,
     orders: [Vec<usize>; 3],
     folders: BTreeMap<String, usize>,
     albums: BTreeMap<String, Vec<usize>>,
@@ -451,6 +456,8 @@ impl App {
             photos: vec![],
             index: Default::default(),
             docs: Default::default(),
+            favorites: Default::default(),
+            compare: None,
             orders: Default::default(),
             folders: Default::default(),
             albums: Default::default(),
@@ -542,6 +549,7 @@ impl App {
         self.revision = v["revision"].clone();
         self.ready = true;
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
+        self.favorites = arr(&v["favorites"]).iter().map(st).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
         self.images.versions = self.photos.iter().map(|p| (p.id.clone(), p.version.clone())).collect();
         self.index.clear();
@@ -598,6 +606,7 @@ impl App {
                 && (self.album.is_empty() || self.album == p.album)
                 && (self.person.is_empty() || ids.contains(p.id.as_str()))
                 && (self.mode != Videos || p.video)
+                && (self.mode != Favorites || self.favorites.contains(&p.id))
                 && (self.mode != Docs || self.docs.contains(&p.id))
                 && terms.iter().all(|term| term.matches(p))
         };
@@ -608,7 +617,7 @@ impl App {
                 .take(60)
                 .collect()
         } else if terms.is_empty() && self.folder.is_empty() && self.album.is_empty()
-            && self.person.is_empty() && !matches!(self.mode, Videos | Docs)
+            && self.person.is_empty() && !matches!(self.mode, Videos | Docs | Favorites)
         {
             self.orders[self.order()].clone()
         } else {
@@ -646,6 +655,11 @@ impl App {
         }
         self.rebuild();
     }
+    fn toggle_favorites(&mut self, ids: Vec<String>) {
+        if ids.is_empty() || self.tour != 0 || !self.busy.is_empty() { return; }
+        let value = ids.iter().any(|key| !self.favorites.contains(key));
+        self.post("favorites", json!({"ids":ids, "value":value}));
+    }
     fn post(&mut self, k: &str, mut b: Value) {
         if self.busy.is_empty() {
             if k == "person-name" || k == "person-correct" && flag(&b["undo"]) {
@@ -654,7 +668,7 @@ impl App {
                 b["versions"] = row_versions(&self.trash, "trashId", "trashVersion");
             } else if k == "cross-review" && b["action"] == "remove" {
                 b["versions"] = row_versions(&self.dialog.cross["items"], "key", "version");
-            } else if matches!(k, "move" | "delete" | "person-sample" | "person-correct") {
+            } else if matches!(k, "favorites" | "move" | "delete" | "person-sample" | "person-correct") {
                 b["versions"] = selected_versions(&self.images.versions, &b);
             }
             if b["versions"].is_object() {
@@ -747,6 +761,21 @@ impl App {
                     if !self.person.is_empty() && !self.selecting && self.view.is_none() {
                         self.rebuild()
                     }
+                }
+                "favorites" => {
+                    let added = flag(&v["value"]);
+                    for id in arr(&v["ids"]).iter().map(st) {
+                        if added { self.favorites.insert(id); } else { self.favorites.remove(&id); }
+                    }
+                    // Keep an open comparison or viewer stable until the user leaves.
+                    if self.mode != Favorites && self.revision == v["previous"] {
+                        self.revision = v["revision"].clone();
+                    }
+                    if self.mode == Favorites && self.view.is_none() && self.compare.is_none() {
+                        self.rebuild();
+                    }
+                    self.say(if added {"已加入个人收藏"} else {"已取消收藏"});
+                    self.until = Instant::now() + Duration::from_millis(1050);
                 }
                 "similar" => self.show_similar(&v),
                 "visual" => {

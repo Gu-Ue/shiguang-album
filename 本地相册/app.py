@@ -26,6 +26,7 @@ LOCK = threading.RLock()
 THUMBS = threading.Semaphore(3)
 TOKEN = secrets.token_urlsafe(32)
 INDEX = {}
+FAVORITE_KEYS = {}
 READY = False
 SCANNING = False
 
@@ -129,7 +130,7 @@ def movie_length(path):
     return 0
 
 def scan(resume_search=False):
-    global INDEX, READY, SCANNING, REVISION, LAST_SCAN
+    global INDEX, READY, SCANNING, REVISION, LAST_SCAN, FAVORITE_KEYS
     with LOCK:
         if SCANNING: return
         SCANNING = True
@@ -137,12 +138,17 @@ def scan(resume_search=False):
         try: old = json.loads((DATA / '索引.json').read_text(encoding='utf-8'))
         except Exception: old = {}
         new = {}
+        favorites = {}
         for p,st in media_files():
             rel = p.relative_to(ROOT).as_posix()
             # Preserve existing phone thumbnail keys without colliding with other sources.
             identity=rel[len(PHONE):] if rel.startswith(PHONE) else '/'+rel
             key = hashlib.sha256(identity.encode()).hexdigest()[:24]
             stamp = fv.version(key, st)
+            # Bind favorites to the file, surviving a rename on the same volume.
+            if stamp:
+                favorites[key] = fv.token('favorite-v1', st.st_dev, st.st_ino,
+                                          st.st_size, st.st_mtime_ns, st.st_ctime_ns)
             cached = old.get(key)
             if cached and cached.get('version', stamp) != stamp: cached = None
             if cached and not cached.get('heifChecked') and p.suffix.lower() in ('.png','.heic','.heif'): cached=None
@@ -183,6 +189,7 @@ def scan(resume_search=False):
         with LOCK:
             previous=INDEX
             INDEX = new
+            FAVORITE_KEYS = favorites
             save_json(DATA / '索引.json', INDEX)
             if ENGINE:
                 ENGINE.update(ROOT,new.values())
@@ -201,6 +208,56 @@ def item(key):
         if key not in INDEX: raise ValueError('文件不存在，请刷新相册')
         return INDEX[key].copy()
 
+def read_favorites():
+    try:
+        stored = json.loads((DATA/'个人收藏.json').read_text('utf8'))
+    except FileNotFoundError:
+        return set()
+    if not isinstance(stored, list) or not all(isinstance(t, str) and fv.VALID.fullmatch(t) for t in stored):
+        raise ValueError('个人收藏记录异常，未覆盖原记录')
+    return set(stored)
+
+
+def favorite_ids():
+    try:
+        stored = read_favorites()
+    except (OSError, ValueError):
+        return []
+    return [k for k in INDEX if FAVORITE_KEYS.get(k) in stored] if stored else []
+
+
+def set_favorites(body):
+    global REVISION
+    ids = album_batch.keys(body)
+    expected = fv.require_versions(body, ids)
+    value = body.get('value')
+    if type(value) is not bool:
+        raise ValueError('请选择收藏或取消收藏')
+    with LOCK:
+        if SCANNING or not READY:
+            raise fv.Conflict(ids, ids, reason='正在扫描，请稍后再收藏')
+        invalid = []
+        for key in ids:
+            row = INDEX.get(key)
+            if not row or key not in FAVORITE_KEYS or row.get('version') != expected[key]:
+                invalid.append(key)
+                continue
+            try:
+                fv.check(safe_path(row['path']), key, expected[key])
+            except (OSError, ValueError):
+                invalid.append(key)
+        if invalid:
+            raise fv.Conflict(invalid, ids)
+        stored = read_favorites()
+        chosen = {FAVORITE_KEYS[k] for k in ids}
+        updated = stored | chosen if value else stored - chosen
+        previous = REVISION
+        if updated != stored:
+            save_json(DATA/'个人收藏.json', sorted(updated))
+            REVISION += 1
+        return dict(ids=ids, value=value, previous=previous, revision=REVISION)
+
+
 def similar(key,stamp):
     with LOCK:
         row=item(key)
@@ -210,7 +267,7 @@ def similar(key,stamp):
     fv.check(safe_path(row['path']),key,stamp)
     return visual_search.similar_photos(items,key,stamp)
 
-def write_thumbnail(p, video, out):
+def write_thumbnail(p, video, out, *, edge=480, quality=82):
     if video:
         import imageio_ffmpeg
         result=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', '-i', str(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
@@ -221,17 +278,17 @@ def write_thumbnail(p, video, out):
         # A square bound commutes with EXIF rotation. Let Pillow draft JPEGs
         # before exif_transpose loads a full-resolution copy into memory.
         if im.format=='JPEG':
-            im.thumbnail((480,480))
+            im.thumbnail((edge,edge))
             im = ImageOps.exif_transpose(im)
         else:
             im = ImageOps.exif_transpose(im)
-            im.thumbnail((480,480))
+            im.thumbnail((edge,edge))
         if im.mode != 'RGB':
             bg = Image.new('RGB', im.size, '#efefef')
             if im.mode == 'RGBA': bg.paste(im, mask=im.getchannel('A'))
             else: bg.paste(im.convert('RGB'))
             im = bg
-        im.save(out, 'JPEG', quality=82)
+        im.save(out, 'JPEG', quality=quality)
 
 def checked_item(key, expected=None):
     it = item(key)
@@ -394,13 +451,29 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError,ValueError,KeyError):d={}
                 return self.send_json(d)
             if path == '/api/library':
-                with LOCK: return self.send_json(dict(revision=REVISION,ready=READY, scanning=SCANNING, token=TOKEN, documents=document_ids(), items=list(INDEX.values()), root=str(ROOT)))
+                with LOCK: return self.send_json(dict(revision=REVISION,ready=READY, scanning=SCANNING, token=TOKEN, documents=document_ids(), favorites=favorite_ids(), items=list(INDEX.values()), root=str(ROOT)))
             if path == '/api/trash':
                 return self.send_json(album_batch.trash_entries(TRASH))
             if path.startswith('/thumb/review-'):
                 import cross_review
                 return self.serve_file(cross_review.image(TRASH,path[14:],expected),'image/jpeg')
             if path.startswith('/thumb/'): return self.serve_file(thumbnail(path.split('/')[-1],expected),'image/jpeg')
+            pair = re.fullmatch(r'/compare/([0-9a-f]{24})', path)
+            if pair:
+                if not expected: raise ValueError(fv.UPGRADE)
+                key = pair[1]
+                row, p = checked_item(key, expected)
+                if row['video']: raise ValueError('请选择照片进行比较')
+                with FIT_SLOTS, io.BytesIO() as buf:
+                    write_thumbnail(p, False, buf, edge=3072, quality=95)
+                    fv.check(p, key, expected)
+                    self.send_response(200)
+                    self.send_header('Content-Type','image/jpeg')
+                    self.send_header('Cache-Control','no-store')
+                    self.send_header('Content-Length',str(buf.tell()))
+                    self.end_headers()
+                    self.wfile.write(buf.getbuffer())
+                return
             fit=re.fullmatch(r'/fit/([0-9]{3,4})x([0-9]{3,4})/([a-f0-9]{24})',path)
             if fit:
                 it,p=checked_item(fit[3],expected)
@@ -477,6 +550,8 @@ class Handler(BaseHTTPRequestHandler):
                     with people.lock:
                         result=person_change(self.path,body)
                 return self.send_json(result)
+            if self.path == '/api/favorites':
+                return self.send_json(set_favorites(body))
             if self.path == '/api/similar':
                 return self.send_json(similar(body.get('id'),body.get('version')))
             if self.path == '/api/visual':

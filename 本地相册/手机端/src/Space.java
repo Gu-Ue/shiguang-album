@@ -118,7 +118,7 @@ final class Space {
  final ArrayList<Uri> eligible=new ArrayList<>();
  boolean blocked(Entry a){
   if(a.favorite||v.pref.getBoolean("folder."+a.folder,false)||v.pref.getBoolean("ext."+a.ext,false))return true;
-  for(Vault.Item x:a.copies)if(m.kept(x)||(!x.video&&!m.docs.has(x.tag)))return true;
+  for(Vault.Item x:a.copies)if(m.kept(x)||m.favorite(x)||(!x.video&&!m.docs.has(x.tag)))return true;
   return false;
  }
  boolean choose(Set<Entry> picked){

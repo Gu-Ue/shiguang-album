@@ -265,7 +265,9 @@ impl App {
                     }
                 });
             });
-        if self.view.is_some() {
+        if self.compare.is_some() {
+            self.compare_view(c)
+        } else if self.view.is_some() {
             self.viewer(c)
         } else {
             if !self.collapsed || self.tour > 0 {
@@ -714,6 +716,21 @@ impl App {
                     self.selection.clear()
                 }
                 if !self.selection.is_empty() {
+                    let free = !ui.ctx().wants_keyboard_input() && self.dialog.kind.is_empty()
+                        && self.tour == 0 && !ui.ctx().memory(|m| m.any_popup_open());
+                    let saved = self.selection.iter().all(|k| self.favorites.contains(k));
+                    let star = ui.add_enabled(self.busy.is_empty(), Button::new(if saved {
+                        "取消收藏"
+                    } else { "收藏" })).on_hover_text("按 F 切换，混合选择会全部收藏");
+                    if star.clicked() || (free && ui.input(|i| i.key_pressed(Key::F) && i.modifiers.is_none())) {
+                        self.toggle_favorites(self.selection.iter().cloned().collect());
+                    }
+                    if self.selection.len() >= 2 {
+                        let compare = ui.button("并排比较").on_hover_text("选两张或更多照片，按 C 比较");
+                        if compare.clicked() || (free && ui.input(|i| i.key_pressed(Key::C) && i.modifiers.is_none())) {
+                            self.start_compare();
+                        }
+                    }
                     self.tools(ui, false)
                 }
             });
@@ -871,7 +888,9 @@ impl App {
         }
         if self.filtered.is_empty() {
             u.add_space(42.);
-            u.centered_and_justified(|u| u.weak("没有匹配的照片或视频"));
+            u.centered_and_justified(|u| u.weak(if self.mode == Favorites && self.search.is_empty() {
+                "还没有收藏。打开照片，点爱心或按 F 即可收藏。"
+            } else { "没有匹配的照片或视频" }));
             return;
         }
         if self.dialog.kind.is_empty() && !u.ctx().memory(|m| m.any_popup_open()) {
@@ -970,6 +989,12 @@ impl App {
                             response.clone().on_hover_text(&p.name);
                         }
                         thumb(u, &mut self.images, &p.id, r, None);
+                        if self.favorites.contains(&p.id) && !self.selecting {
+                            let center = r.left_top() + vec2(19., 19.);
+                            u.painter().circle_filled(center, 12., Color32::from_black_alpha(125));
+                            u.painter().text(center, Align2::CENTER_CENTER, "\u{eb52}",
+                                FontId::proportional(14.), Color32::WHITE);
+                        }
                         let selected = self.selection.contains(&p.id);
                         let t =
                             u.ctx()

@@ -149,6 +149,7 @@ pub struct Images {
     rx: mpsc::Receiver<(String, Option<ColorImage>)>,
     frame: u64,
     pub full: String,
+    other: String,
     pub requested_at: Instant,
 }
 impl Images {
@@ -199,6 +200,7 @@ impl Images {
             fail: Default::default(),
             frame: 0,
             full: String::new(),
+            other: String::new(),
             requested_at: Instant::now(),
         }
     }
@@ -206,7 +208,7 @@ impl Images {
         self.frame += 1;
         for (p, im) in self.rx.try_iter() {
             let recent = self.pending.remove(&p).is_some_and(|last| last + 1 >= self.frame);
-            if !recent || (!p.starts_with("/thumb/") && p != self.full) {
+            if !recent || (!p.starts_with("/thumb/") && p != self.full && p != self.other) {
                 continue;
             }
             if let Some(im) = im {
@@ -245,11 +247,18 @@ impl Images {
             let bytes: usize = self.cache.iter().filter(|(p,_)| p.starts_with("/thumb/"))
                 .map(|(_, (t,_))| t.byte_size()).sum();
             if bytes > 40 * 1024 * 1024 || self.cache.len() > 110 {
-                self.cache.retain(|p, (_, f)| *f == self.frame || p == &self.full);
+                self.cache.retain(|p, (_, f)| *f == self.frame || p == &self.full || p == &self.other);
             }
         }
     }
+    pub fn set_pair(&mut self, left: &str, right: &str) {
+        if self.full == left && self.other == right { return; }
+        self.full = left.into();
+        self.other = right.into();
+        self.cache.retain(|p, _| p.starts_with("/thumb/") || p == left || p == right);
+    }
     pub fn clear_large(&mut self) {
+        self.other.clear();
         self.gif = None;
         self.full.clear();
         self.cache.retain(|p, _| p.starts_with("/thumb/"));

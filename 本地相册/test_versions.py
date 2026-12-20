@@ -228,6 +228,35 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(correct.call_count, 1)
             sample.assert_not_called()
 
+    def test_favorite_identity_and_atomic_change(self):
+        request_all = dict(self.body, value=True)
+        prior = self.snapshot()
+        self.app.set_favorites(request_all)
+        self.assertEqual(self.snapshot(), prior)
+        self.assertCountEqual(self.app.favorite_ids(), self.ids)
+        rev = self.app.REVISION
+        self.app.set_favorites(request_all)
+        self.assertEqual(self.app.REVISION, rev)
+        self.replace(self.b)
+        with self.assertRaises(fv.Conflict):
+            self.app.set_favorites(dict(request_all, value=False))
+        self.assertCountEqual(self.app.favorite_ids(), self.ids)
+        self.a.rename(self.album/'renamed.bmp')
+        self.app.scan()
+        self.assertEqual([self.app.item(k)['name'] for k in self.app.favorite_ids()], ['renamed.bmp'])
+
+    def test_favorite_bad_data_and_missing_version(self):
+        with self.assertRaises(fv.Conflict):
+            self.app.set_favorites(dict(ids=self.ids, value=True))
+        with self.assertRaises(ValueError):
+            self.app.set_favorites(dict(self.body, value='false'))
+        file = self.app.DATA/'个人收藏.json'
+        file.write_bytes(b'bad')
+        self.assertEqual(self.app.favorite_ids(), [])
+        with self.assertRaises(ValueError):
+            self.app.set_favorites(dict(self.body, value=True))
+        self.assertEqual(file.read_bytes(), b'bad')
+
     def test_http_versions_thumbnails_and_legacy(self):
         app = self.app
         server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
@@ -244,7 +273,19 @@ class BatchTests(unittest.TestCase):
             except urllib.error.HTTPError as e:
                 return e.code, e.read(), e.headers
         key = self.ids[1]
+        for value in (True, False):
+            code, result, _ = call('/api/favorites',dict(self.body,value=value))
+            self.assertEqual(code,200)
+            self.assertEqual(json.loads(result)['value'],value)
+            self.assertCountEqual(json.loads(call('/api/library')[1])['favorites'],self.ids if value else [])
+        self.assertEqual(call('/api/favorites',dict(ids=self.ids,value=True))[0],409)
         url = '/thumb/'+key
+        self.assertGreaterEqual(call('/compare/'+key)[0],400)
+        self.assertGreaterEqual(call('/compare/'+key+'?v=old')[0],400)
+        code, photo, headers = call('/compare/'+key+'?v='+self.rows[1]['version'])
+        self.assertEqual(code, 200)
+        self.assertTrue(photo.startswith(b'\xff\xd8'))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
         import sqlite3, struct
         from contextlib import closing
         db_path = self.base/'visual.sqlite'
