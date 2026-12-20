@@ -10,7 +10,8 @@ if os.name=='nt':
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 register_heif_opener()
-DIR=HERE/'数据'/'画面搜索'
+DATA=Path(os.environ.get('ALBUM_DATA', HERE/'数据')).resolve()
+DIR=DATA/'画面搜索'
 DB=DIR/'clip-v1.sqlite'
 def preview(p):
     import rawpy
@@ -45,7 +46,7 @@ def intent(text):
 
 def rerank_people(results,number):
     # Rerank only a short list. Read summary numbers, never load face templates.
-    face_db=HERE/'数据'/'人物'/'faces.sqlite'
+    face_db=DATA/'人物'/'faces.sqlite'
     if not number or not results or not face_db.is_file():return results
     subset=results[:160]
     keys={row[1]:row for row in subset}
@@ -70,6 +71,9 @@ def rerank_people(results,number):
     return [row for _,row in ranked]+results[len(subset):]
 
 class Search:
+    retry_delays=(1, 3, 10)
+    idle_poll=10
+
     def __init__(self):
         self.status={'done':0,'total':0,'failed':0}
         self.lock=threading.Lock()
@@ -79,12 +83,16 @@ class Search:
         self.idle_seconds=60
         self.keys={}
         self.wake=threading.Event()
-        threading.Thread(target=self.worker,daemon=True).start()
+        self.thread=threading.Thread(target=self.worker,daemon=True)
+        self.thread.start()
 
     def update(self,root,items):
         self.root=root
         current={x['path']:(x['id'],x['size'],x['mtime']) for x in items if not x['video']}
-        if current!=self.keys or (self.status.get('failed') and self.status['done']+self.status['failed']==len(current)):
+        status=self.status
+        retry_rows=(status['failed'] and not status.get('error')
+                    and status['done']+status['failed']==len(current))
+        if current!=self.keys or retry_rows:
             self.keys=current
             self.wake.set()
 
@@ -110,21 +118,44 @@ class Search:
             self.session=ort.InferenceSession(str(DIR/'model.onnx'),opts,providers=['CPUExecutionProvider'])
         return self.session
 
+    def _release_idle(self):
+        with self.lock:
+            if time.monotonic()-self.last_use>=self.idle_seconds:
+                self.session=None
+                self._tokenizer=None
+
     def worker(self):
-        try:
-            while True:
-                if not self.wake.wait(10):
-                    with self.lock:
-                        if time.monotonic()-self.last_use>=self.idle_seconds:
-                            self.session=None
-                            self._tokenizer=None
-                    continue
+        # An update during a backoff interrupts the wait and starts a fresh batch.
+        attempt=0
+        delay=None
+        while True:
+            if self.wake.wait(self.idle_poll if delay is None else delay):
                 self.wake.clear()
+                attempt=0
+            elif delay is None:
+                self._release_idle()
+                continue
+            delay=None
+            try:
                 with closing(sqlite3.connect(DB,timeout=20)) as db:
                     self.index_batch(db)
-        except Exception:
-            self.status['error']='画面索引出错，请检查本地搜索组件'
-            (DIR/'错误.log').write_text(traceback.format_exc(),encoding='utf8')
+            except Exception as exc:
+                transient=(isinstance(exc,OSError) and not isinstance(exc,(FileNotFoundError,PermissionError)))
+                if isinstance(exc,sqlite3.OperationalError):
+                    transient=(getattr(exc,'sqlite_errorcode',0) & 255) in (
+                        sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED,sqlite3.SQLITE_IOERR)
+                if transient and attempt<len(self.retry_delays):
+                    delay=self.retry_delays[attempt]
+                    attempt+=1
+                    message=f'画面索引暂时不可用，{delay} 秒后重试（{attempt}/{len(self.retry_delays)}）'
+                else:
+                    message='画面索引已暂停，请检查本地搜索组件后重新扫描'
+                self.status=dict(self.status,error=message,reason=type(exc).__name__,
+                                 paused=delay is None,retries=attempt)
+                try:
+                    (DIR/'错误.log').write_text(traceback.format_exc(),encoding='utf8',errors='replace')
+                except OSError:
+                    pass  # The search directory itself may be inaccessible.
 
     def index_batch(self,db):
         db.execute('create table if not exists photos(path text primary key,size integer,mtime real,vec blob)')
@@ -143,7 +174,10 @@ class Search:
                 try:
                     batch.append(pixels(self.root/path))
                     names.append(path)
+                except (MemoryError,ImportError):
+                    raise
                 except Exception:
+                    # A decoder may raise a format-specific error on a single file.
                     failed+=1
             if names:
                 import numpy as np

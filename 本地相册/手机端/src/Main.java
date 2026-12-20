@@ -141,7 +141,7 @@ public class Main extends Activity {
    boolean active=(tab==1?1:tab==3?2:tab>=5?3:0)==i;
    LinearLayout dest=row(true);dest.setGravity(Gravity.CENTER);
    add(dest,new NavIcon(this,i,active),dp(23),dp(23),0,1);
-   TextView label=text(labels[i],14,active?green:muted,active);label.setGravity(Gravity.CENTER);label.setSingleLine(true);dest.addView(label);dest.setContentDescription(labels[i]);
+   TextView label=text(labels[i],14,active?green:muted,active);label.setGravity(Gravity.CENTER);label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);add(dest,label,-1,-2,0,0);dest.setContentDescription(labels[i]);
    dest.setOnClickListener(z->{switch(slot){
     case 0:go(0);break;
     case 1:chooseAlbum();break;
@@ -296,7 +296,7 @@ public class Main extends Activity {
   FrameLayout stack=new FrameLayout(this);add(root,stack,-1,0,1,0);
   grid=new PinchGrid();grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
   grid.setVerticalScrollBarEnabled(false);pad(grid,4,2);grid.setAdapter(adapter);stack.addView(grid);
-  empty=text("先打开离线包\n\n点「管理 → 导入离线包」，在下载目录选择\nShiguang-5319.sgalbum\n\n也可连接电脑同步预览。\n不会自动删除手机原件。",16,muted,false);
+  empty=text(emptyMessage(),16,muted,false);
   empty.setGravity(Gravity.CENTER);empty.setLineSpacing(dp(3),1);stack.addView(empty);grid.setEmptyView(empty);pinned=new FrameLayout(this);
   pinned.setBackgroundColor(bg);pinned.setClickable(true);pinned.setVisibility(View.GONE);
   pinned.setClipToPadding(false);pinned.setPadding(dp(4),0,dp(4),0);
@@ -499,8 +499,10 @@ public class Main extends Activity {
    public View getView(int pos,View old,ViewGroup parent){
     Person p=matches.get(pos);LinearLayout card=row(true);card.setGravity(Gravity.CENTER);pad(card,1,5);
     ImageView pic=new ImageView(Main.this);pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-    pic.setBackground(fill(pale,80));pic.setClipToOutline(true);add(card,pic,dp(82),dp(82),0,3);
-    TextView title=text(p.name.isEmpty()?"未命名":p.name,14,fg,true);title.setGravity(Gravity.CENTER);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);card.addView(title);
+    pic.setBackground(fill(pale,80));pic.setClipToOutline(true);
+    int avatarSize=Math.max(dp(40),Math.min(dp(82),faces.getColumnWidth()-dp(8)));
+    add(card,pic,avatarSize,avatarSize,0,3);
+    TextView title=text(p.name.isEmpty()?"未命名":p.name,14,fg,true);title.setGravity(Gravity.CENTER);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);add(card,title,-1,-2,0,0);
     TextView amount=text(p.ids.size()+" 张",12,muted,false);amount.setGravity(Gravity.CENTER);card.addView(amount);
     images.execute(()->{
      Vault.Item file=files.get(p.cover);if(file==null)return;
@@ -613,6 +615,9 @@ public class Main extends Activity {
   });
   dlg.setContentView(body);dlg.show();
  }
+ String emptyMessage(){
+  return "还没有离线预览\n\n点「管理 → 连接电脑」同步预览，\n或在「管理」中导入离线包。\n不会自动删除手机原件。";
+ }
  void filter(){
   if(grid==null||selection.active)return;
   List<Vault.Item> next=new ArrayList<>();
@@ -628,7 +633,7 @@ public class Main extends Activity {
   }
   if(tab==4)Collections.sort(next,Comparator.comparingInt(x->results.get(x.id)));
   shown=next;nav();
-  if(!vault.list.isEmpty())empty.setText(tab==6?"还没有保留项目。\n回到照片，点选择或长按缩略图。":"没有匹配的照片或视频");
+  empty.setText(vault.list.isEmpty()?emptyMessage():tab==6&&q.isEmpty()?"还没有保留项目。\n回到照片，点选择或长按缩略图。":"没有匹配的照片或视频");
   group.setText(tab==3||tab==4?resultTitle+"   ·   "+next.size()+" 项":tab==1?albumLabel(album)+"  ·  "+next.size()+" 项":next.size()+" 项");
   adapter.rebuild();months.reset();adapter.notifyDataSetChanged();grid.setSelectionFromTop(0,0);
  }
@@ -719,7 +724,7 @@ public class Main extends Activity {
    if(line.getChildCount()>count)line.removeViews(count,line.getChildCount()-count);
    for(int k=0;k<count;k++){
     int i=r.start+k;
-    FrameLayout c=bindCell(i,(FrameLayout)line.getChildAt(k));
+    FrameLayout c=bindCell(i,(FrameLayout)line.getChildAt(k),size);
     LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);lp.leftMargin=k==0?0:dp(2);
     if(c.getParent()==null)line.addView(c,lp);else c.setLayoutParams(lp);
     String key=shown.get(i).tag;
@@ -736,15 +741,15 @@ public class Main extends Activity {
     for(int k=0;k<line.getChildCount();k++){
      View child=line.getChildAt(k);
      if(!(child instanceof FrameLayout)||!(child.getTag() instanceof Vault.Item))continue;
-     updateMark((FrameLayout)child,(Vault.Item)child.getTag());
+     updateMark((FrameLayout)child,(Vault.Item)child.getTag(),child.getWidth());
     }
    }
   }
-  FrameLayout bindCell(int i,FrameLayout cell){
+  FrameLayout bindCell(int i,FrameLayout cell,int size){
    if(cell==null||cell.getChildCount()<4){
     cell=new FrameLayout(Main.this);cell.setBackgroundColor(placeholder);
     ImageView iv=new ImageView(Main.this);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);cell.addView(iv);
-    TextView play=text("▶ 视频",11,white,true);pad(play,6,4);play.setBackground(fill(0x990c1614,5));
+    TextView play=text("▶ 视频",11,white,true);play.setMaxLines(1);pad(play,5,3);play.setBackground(fill(0x990c1614,5));
     FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.RIGHT);lp.setMargins(0,0,dp(5),dp(5));cell.addView(play,lp);
     TextView keep=text("保留",12,white,true);pad(keep,6,3);keep.setBackground(fill(0xe51d5543,6));
     FrameLayout.LayoutParams kp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);kp.setMargins(dp(4),dp(4),0,0);cell.addView(keep,kp);
@@ -757,17 +762,26 @@ public class Main extends Activity {
    if(x.video){
     int t=x.seconds;
     String duration=t<=0?"视频":(t>=3600?t/3600+":":"")+String.format(Locale.ROOT,"%02d:%02d",t/60%60,t%60);
-    badge.setText((cols>4?"":"▶ ")+duration);
+    int available=size-badge.getPaddingLeft()-badge.getPaddingRight()-dp(6);
+    String label=cols>4?duration:"▶ "+duration;
+    if(badge.getPaint().measureText(label)>available)label=duration;
+    if(badge.getPaint().measureText(label)>available)label="▶";
+    badge.setText(label);badge.setContentDescription("视频 "+duration);
    }
-   cell.setTag(x);updateMark(cell,x);
+   cell.setTag(x);updateMark(cell,x,size);
    Bitmap thumb=cache.get(x.key());iv.setImageBitmap(thumb);
    if(thumb==null)images.execute(()->{if(!x.key().equals(iv.getTag()))return;Bitmap im=vault.thumb(x);if(im!=null){cache.put(x.key(),im);ui(()->{if(x.key().equals(iv.getTag()))iv.setImageBitmap(im);});}});
    return cell;
   }
-  void updateMark(FrameLayout cell,Vault.Item x){
+  void updateMark(FrameLayout cell,Vault.Item x,int width){
    ImageView iv=(ImageView)cell.getChildAt(0);
    TextView mark=(TextView)cell.getChildAt(2);mark.setVisibility(kept(x)?View.VISIBLE:View.GONE);
-   mark.setText(cols>4?"留":suspect(x)?"疑似证件":"保留");
+   if(mark.getVisibility()==View.VISIBLE){
+    String label=suspect(x)?"疑似证件":"保留";
+    int available=width-dp(selection.active?46:18);
+    mark.setContentDescription(label);
+    mark.setText(cols>4||mark.getPaint().measureText(label)>available?(suspect(x)?"证":"留"):label);
+   }
    TextView check=(TextView)cell.getChildAt(3);
    check.setVisibility(selection.active?View.VISIBLE:View.GONE);boolean chosen=selection.has(x.tag);
    check.setTextColor(accentInk);check.setText(chosen?"✓":"");GradientDrawable circle=fill(chosen?green:0x60000000,24);circle.setStroke(dp(2),white);check.setBackground(circle);

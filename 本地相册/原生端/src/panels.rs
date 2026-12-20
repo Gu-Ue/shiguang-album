@@ -443,7 +443,9 @@ impl App {
                         restore = Some(st(&item["trashId"]))
                     }
                     u.vertical(|u| {
-                        u.strong(st(&item["name"]));
+                        let name = st(&item["name"]);
+                        u.add(Label::new(RichText::new(&name).strong()).truncate())
+                            .on_hover_text(name);
                         u.weak(format!(
                             "{}    {}",
                             st(&item["deletedAt"]),
@@ -956,6 +958,9 @@ impl App {
          thumb(ui,&mut self.images,&format!("review-{key}?v={}",st(&row["version"])),r,None);
      }
  } else {ui.weak("无预览");}
+ // A horizontal Ui defaults to no wrapping. A long file name must
+ // never widen the modal and push the confirmation controls offscreen.
+ ui.style_mut().wrap_mode=Some(TextWrapMode::Wrap);
  if ui.add_enabled(!review.confirm,Checkbox::new(&mut checked,st(&row["path"]))).changed(){
  if checked{review.targets.insert(key);}else{review.targets.remove(&key);}
  }

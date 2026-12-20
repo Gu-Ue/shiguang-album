@@ -3,7 +3,7 @@ from contextlib import closing
 import json, sqlite3, threading, subprocess, sys, hashlib, os
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
-D=BASE/'数据'/'人物'
+D=Path(os.environ.get('ALBUM_DATA',BASE/'数据')).resolve()/'人物'
 DB=D/'faces.sqlite'
 LABELS=D/'名字.json'
 lock=threading.RLock()

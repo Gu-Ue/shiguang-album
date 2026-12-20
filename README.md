@@ -20,6 +20,18 @@ cargo run --release --locked --manifest-path .\本地相册\原生端\Cargo.toml
 
 把照片目录放在「本地相册」旁。首次试用请使用测试资料。移动和移入回收站会操作电脑上的文件。网页和原生版共用本地端口 18764，请避免同时运行两个不同目录的服务。
 
+## 隔离回归测试
+
+使用 Windows 和 Python 3.11，在已安装 Pillow、numpy、cryptography 和 psutil 的环境中运行。视频用例使用 imageio-ffmpeg，未安装时明确跳过。测试仅用临时文件。没有 pillow-heif 时测试引导只替代解码器注册，RAW 解码按需导入。未验证这些格式的实际解码。正常运行仍需完整依赖。
+
+```powershell
+Set-Location .\本地相册
+python -m unittest -v test_versions test_thumbnails test_visual_worker test_people_isolation
+python test_cross_review.py
+```
+
+人物验证推荐运行 test_people_isolation.py，自动在临时目录创建合成向量与索引。手动运行 验证人物.py 必须设置 ALBUM_DATA 为相册之外独立的模拟目录，内含 索引.json 与 人物/faces.sqlite。--sample、--serve 还要求显式设置 ALBUM_ROOT 为独立的模拟媒体目录。不要在正式启动环境持久化这些变量。
+
 ## 本地依赖与隐私
 
 - 源码包含两个 PC 客户端、安卓客户端、本地服务及电脑端手机连接模块。未包含手机安装包、第三方运行时、用户媒体、缩略图、数据库、配对信息、签名密钥或备份清单。

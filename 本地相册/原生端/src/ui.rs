@@ -637,17 +637,16 @@ impl App {
                 if ui.button("清除").clicked() {
                     self.go(Visual)
                 }
-                let v = &self.status["visual"];
-                ui.colored_label(
-                    muted(ui),
-                    format!(
-                        "已分析 {} / {}  {}",
-                        n(&v["done"]),
-                        n(&v["total"]),
-                        st(&v["error"])
-                    ),
-                );
             });
+            let v = &self.status["visual"];
+            let message = st(&v["error"]);
+            let progress = format!("已分析 {} / {}", n(&v["done"]), n(&v["total"]));
+            let hint = if message.is_empty() {
+                progress
+            } else {
+                format!("{progress}  ·  {message}")
+            };
+            u.add(Label::new(RichText::new(hint).color(muted(u))).wrap());
         }
         if self.mode != Visual && (!self.folder.is_empty() || !self.album.is_empty()) {
             u.horizontal(|ui| {

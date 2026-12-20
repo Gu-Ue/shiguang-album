@@ -1,7 +1,9 @@
+from pathlib import Path
 import visual_search as vs
 import cv2, numpy as np, json, sqlite3, os, io, traceback
 from PIL import Image,ImageOps
-D=vs.HERE/'数据'/'人物'
+D=vs.DATA/'人物'
+ROOT=Path(os.environ.get('ALBUM_ROOT',vs.HERE.parent)).resolve()
 os.chdir(D)
 cv2.setNumThreads(1)
 import threading, concurrent.futures
@@ -35,7 +37,7 @@ def init():
     local.rec=rec
 
 def process(x):
-    try: data=json.dumps(detect(vs.HERE.parent/x['path'],local.det,local.rec))
+    try: data=json.dumps(detect(ROOT/x['path'],local.det,local.rec))
     except Exception:
         (D/'识别异常.log').write_text(traceback.format_exc(),encoding='utf8')
         data=None

@@ -93,8 +93,11 @@ def media_files():
             except OSError: continue
 
 def safe_path(rel):
-    p = (ROOT / rel).resolve()
-    if not p.is_relative_to(ROOT.resolve()) or p == ROOT or not allowed(p) or p != ROOT / rel or ":" in rel:
+    # ROOT is canonical at startup. Resolve the full candidate on every access
+    # and reject redirections, including a root replaced with a junction.
+    candidate = ROOT / rel
+    p = candidate.resolve()
+    if p != candidate or not p.is_relative_to(ROOT) or p == ROOT or not allowed(p) or ":" in rel:
         raise ValueError('无效的文件路径')
     return p
 
@@ -125,7 +128,7 @@ def movie_length(path):
     except OSError:pass
     return 0
 
-def scan():
+def scan(resume_search=False):
     global INDEX, READY, SCANNING, REVISION, LAST_SCAN
     with LOCK:
         if SCANNING: return
@@ -183,6 +186,8 @@ def scan():
             save_json(DATA / '索引.json', INDEX)
             if ENGINE:
                 ENGINE.update(ROOT,new.values())
+                if resume_search and ENGINE.status.get('paused'):
+                    ENGINE.wake.set()
                 try: people.refresh(new)
                 except Exception as e: (DATA/'人物'/'刷新异常.log').write_text(str(e),encoding='utf8')
             if not READY or old!=new or previous!=new: REVISION+=1
@@ -235,9 +240,12 @@ def thumbnail(key, expected=None):
     out = DATA / '缩略图' / fv.thumb_name(key, stamp)
     p = safe_path(it['path'])
     # Validate warm hits against an opened source, without decoding or hashing it.
-    if out.is_file():
-        with fv.Pin(p, key, stamp, modify=False):
-            fv.check_cache(out)
+    with fv.Pin(p, key, stamp, modify=False):
+        try:
+            fv.check_cache(out)  # A single lstat tests presence and cache integrity.
+        except FileNotFoundError:
+            pass
+        else:
             return out
     with THUMBS, fv.Pin(p, key, stamp, modify=False) as guard:
         if out.is_file():
@@ -464,7 +472,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not ENGINE: raise ValueError('画面搜索未启用')
                 return self.send_json(ENGINE.query(body['text']))
             if self.path == '/api/rescan':
-                threading.Thread(target=scan,daemon=True).start(); return self.send_json({'ok':True})
+                threading.Thread(target=scan,kwargs={'resume_search':True},daemon=True).start()
+                return self.send_json({'ok':True})
             if self.path not in ('/api/delete','/api/move','/api/restore'):
                 raise ValueError('无效操作')
             with LOCK:

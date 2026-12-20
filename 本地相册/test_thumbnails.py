@@ -1,5 +1,6 @@
 """Run with python test_thumbnails.py. All media, indexes and caches are temporary."""
 import importlib.util
+import test_support
 import os
 import subprocess
 import tempfile
@@ -35,6 +36,21 @@ class ThumbnailTests(unittest.TestCase):
         im.save(file, exif=exif)
         self.app.scan()
         return next(k for k, v in self.app.INDEX.items() if v['name'] == name), file
+
+    def test_warm_cache_does_not_trust_an_extra_link_or_empty_file(self):
+        key, source = self.sample()
+        cache = self.app.thumbnail(key)
+        extra = cache.with_suffix('.link')
+        os.link(cache, extra)
+        with self.assertRaises(ValueError):
+            self.app.thumbnail(key)
+        extra.unlink()
+        cache.write_bytes(b'')
+        with self.assertRaises(ValueError):
+            self.app.thumbnail(key)
+        with self.assertRaises((OSError, ValueError)):
+            self.app.safe_path('../outside.jpg')
+        self.assertTrue(source.is_file())
 
     def test_orientation_and_original(self):
         for orientation in range(1, 9):
@@ -106,6 +122,7 @@ class ThumbnailTests(unittest.TestCase):
             self.assertEqual(first.result(timeout=5), second)
         self.assertEqual(list(self.cache.iterdir()), [second])
 
+    @unittest.skipUnless(importlib.util.find_spec('imageio_ffmpeg'), 'video requires imageio-ffmpeg')
     def test_video_failure_and_retry(self):
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()

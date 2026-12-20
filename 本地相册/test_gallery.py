@@ -209,6 +209,33 @@ def run():
                 assert js("document.documentElement.scrollWidth<=innerWidth && $('#title').clientHeight<50"), width
                 assert js("$('#selectionbar').getBoundingClientRect().right<=innerWidth"), width
             print('PASS: 5 viewport widths')
+            view.resize(720, 480)
+            wait_until(lambda: js('innerWidth===720 && innerHeight===480'))
+            js("navigate('all');pageTitle('LongName'.repeat(20));themeChoice='dark';systemAppearance()")
+            assert js("$('#title').clientHeight<50 && $('#title').title.length===160")
+            assert js("!getComputedStyle($('#showSearch')).transitionProperty.split(', ').includes('color')")
+            assert js("$('#folders summary').getBoundingClientRect().bottom<=$('.navScroll').getBoundingClientRect().bottom+1")
+            js('''adding=true; correctionIds=[library[0].id]
+              additionData={groups:Array.from({length:38},(_,i)=>({id:'p'+i,ids:[],
+                name:'长名字'.repeat(14),cover:library[i].id,box:[0,0,1,1],present:0}))}
+              $('#correctionTitle').textContent='添加到人物'
+              $('#correctionHint').textContent='已选择若干照片。'.repeat(6)
+              $('#targetSearch').hidden=$('#targetFaces').hidden=false
+              drawTargets();$('#correction').showModal();$('.face[data-target]').click()''')
+            assert js("$('#targetFaces').children.length===38 && !$('#applyCorrection').disabled")
+            assert js("$('#correction').scrollHeight<=$('#correction').clientHeight+1")
+            assert js("$('#applyCorrection').getBoundingClientRect().bottom<=innerHeight")
+            assert js("$('.face strong').clientHeight<30 && $('.face').title.length===42")
+            wait_until(lambda: js("!!$('#targetFaces .unavailable')"))
+            assert js("$('#targetFaces .unavailable').textContent==='无预览'")
+            js('''$('#correction').close();$('#crossPanel').showModal()
+              $('#crossList').innerHTML='<label><input type="checkbox" checked><span>'+('test'.repeat(400))+'</span></label>'
+              $('#crossActions').hidden=false;updateReview()''')
+            assert js("!$('#crossApply').disabled && $('#crossApply').getBoundingClientRect().bottom<=innerHeight")
+            js("reviewAsk(true)")
+            assert js("!$('#crossAsk').hidden && $('#crossDelete').getBoundingClientRect().bottom<=innerHeight")
+            print('PASS: missing portrait, short review and permanent-deletion warning')
+            print('PASS: short viewport, dark switch, 38 long names and visible confirmation')
         finally:
             stop.set()
             view.close()

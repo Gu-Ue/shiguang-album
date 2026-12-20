@@ -1,6 +1,7 @@
 """Windows only. Run standalone, with generated files, a loopback server and no devices."""
 import hashlib
 import importlib.util
+import test_support
 import json
 import os
 from pathlib import Path
