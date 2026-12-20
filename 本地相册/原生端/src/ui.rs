@@ -171,7 +171,7 @@ fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
 impl App {
     pub fn draw(&mut self, c: &Context) {
         self.focus_rect = None;
-        let dark = c.style().visuals.dark_mode || self.view.is_some();
+        let dark = c.style().visuals.dark_mode;
         let bg = if dark {
             Color32::from_rgb(19, 25, 23)
         } else {
@@ -190,13 +190,6 @@ impl App {
             .exact_height(38.)
             .frame(Frame::new().fill(panel))
             .show(c, |ui| {
-                if self.view.is_some() {
-                    let v = ui.visuals_mut();
-                    v.dark_mode = true;
-                    v.override_text_color = Some(Color32::from_rgb(225, 239, 233));
-                    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(57, 86, 72);
-                    v.widgets.hovered.bg_stroke = Stroke::NONE;
-                }
                 ui.horizontal(|u| {
                     if self.view.is_none() && self.tour == 0 {
                         let toggle = u

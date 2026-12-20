@@ -44,7 +44,7 @@ def follow_system(widget,apply):
     update()
 
 class Player(QWidget):
-    def __init__(self,p,muted=True):
+    def __init__(self,p,muted=True,embedded=False):
         super().__init__()
         from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
         from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -52,9 +52,13 @@ class Player(QWidget):
         self.resize(920,620)
         def colors(theme):
             bg,fg,button,hover,track,accent=('#101916','#ebf5f0','#263d35','#38604e','#40554e','#99dec0') if theme=='dark' else ('#f8faf7','#173b31','#e1eee5','#c9e0d1','#bfcec7','#186653')
-            self.setStyleSheet(('QWidget{background:%s;color:%s;font:15px "Microsoft YaHei UI"} QVideoWidget{background:black} QPushButton{background:%s;border-radius:12px;padding:10px 16px} QPushButton:hover{background:%s} QSlider::groove:horizontal{height:5px;background:%s;border-radius:2px} QSlider::sub-page:horizontal{background:%s} QSlider::handle:horizontal{width:14px;margin:-5px 0;border-radius:7px;background:%s}')%(bg,fg,button,hover,track,accent,accent))
-        preference=QSettings('Shiguang','AlbumDesktop').value('appearance','system')
-        follow_system(self,lambda theme:colors(preference if preference in ('light','dark') else theme))
+            self.setStyleSheet(('QWidget{background:%s;color:%s;font:15px "Microsoft YaHei UI"} QVideoWidget{background:black} QPushButton{background:%s;border-radius:12px;padding:10px %dpx} QPushButton:hover{background:%s} QSlider::groove:horizontal{height:5px;background:%s;border-radius:2px} QSlider::sub-page:horizontal{background:%s} QSlider::handle:horizontal{width:14px;margin:-5px 0;border-radius:7px;background:%s}')%(bg,fg,button,10 if embedded else 16,hover,track,accent,accent))
+        if embedded:
+            # A hosted player follows its Rust viewer, including live theme changes.
+            self.apply_theme=colors
+        else:
+            preference=QSettings('Shiguang','AlbumDesktop').value('appearance','system')
+            follow_system(self,lambda theme:colors(preference if preference in ('light','dark') else theme))
         self.player=QMediaPlayer(self)
         self.sound=QAudioOutput(self);self.sound.setMuted(muted)
         self.player.setAudioOutput(self.sound)
@@ -76,7 +80,7 @@ class Player(QWidget):
         mute=QPushButton('开启声音' if muted else '静音');bar.addWidget(mute)
         mute.clicked.connect(lambda:self.sound.setMuted(not self.sound.isMuted()))
         self.sound.mutedChanged.connect(lambda m:mute.setText('开启声音' if m else '静音'))
-        volume=QSlider(Qt.Horizontal);volume.setRange(0,100);volume.setFixedWidth(96)
+        volume=QSlider(Qt.Horizontal);volume.setRange(0,100);volume.setFixedWidth(76 if embedded else 96)
         prefs=QSettings('Shiguang','AlbumPlayer');volume.setValue(int(prefs.value('volume',70)))
         volume.valueChanged.connect(lambda v:prefs.setValue('volume',v))
         self.sound.setVolume(volume.value()/100);volume.valueChanged.connect(lambda v:self.sound.setVolume(v/100));bar.addWidget(volume)

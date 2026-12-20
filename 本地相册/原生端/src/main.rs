@@ -16,6 +16,7 @@ mod navigation;
 mod panels;
 mod ui;
 mod viewer;
+mod video_host;
 fn st(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
@@ -253,7 +254,9 @@ struct App {
     sample: bool,
     hwnd: isize,
     player: Option<std::process::Child>,
-    clip: String,
+    video_host: Option<video_host::VideoHost>,
+    clip: Option<([i32; 4], bool)>,
+    details: bool,
     nav: navigation::Navigation,
     tour: usize,
     saved: Option<guide::Saved>,
@@ -453,7 +456,9 @@ impl App {
             sample: false,
             hwnd,
             player: None,
-            clip: empty(),
+            video_host: None,
+            clip: None,
+            details: false,
             nav: Default::default(),
             tour: 0,
             saved: None,

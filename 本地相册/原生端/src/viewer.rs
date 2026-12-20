@@ -1,17 +1,35 @@
 use super::*;
-use crate::ui::accent;
+use crate::ui::{accent, muted};
+use crate::video_host::VideoHost;
 use std::{
     io::Write,
     os::windows::process::CommandExt,
     process::{Command, Stdio},
 };
+fn video_bounds(area: Rect, pixels: f32) -> [i32; 4] {
+    let inset = if area.width() < 680. { 48. } else { 68. };
+    let r = area.shrink2(vec2(inset, 0.)) * pixels;
+    let x = r.left().ceil() as i32;
+    let y = r.top().ceil() as i32;
+    [
+        x,
+        y,
+        (r.right().floor() as i32 - x).max(1),
+        (r.bottom().floor() as i32 - y).max(1),
+    ]
+}
+
 impl App {
     pub fn stop_player(&mut self) {
-        self.command("quit");
+        let host = self.video_host.take();
+        if let Some(slot) = &host {
+            slot.hide();
+        }
         if let Some(mut proc) = self.player.take() {
-            drop(proc.stdin.take());
             let id = proc.id();
             let cleanup = move || {
+                // EOF is the same shutdown request as quit, even if the pipe is full.
+                drop(proc.stdin.take());
                 for _ in 0..40 {
                     if proc.try_wait().ok().flatten().is_some() {
                         break;
@@ -22,6 +40,7 @@ impl App {
                     let _ = proc.kill();
                 }
                 let _ = proc.wait();
+                drop(host);
                 let temp = std::env::temp_dir().join(format!("shiguang-clip-{id}.mp4"));
                 if temp.is_file() {
                     let _ = fs::remove_file(temp);
@@ -29,12 +48,13 @@ impl App {
             };
             std::thread::spawn(cleanup);
         }
-        self.clip.clear()
+        self.clip = None;
     }
     pub fn close_view(&mut self) {
         self.stop_player();
         self.images.clear_large();
         self.view = None;
+        self.details = false;
         self.sample = false;
         self.face = None;
         self.start = None
@@ -58,20 +78,31 @@ impl App {
     }
     pub fn play(&mut self, compatible: bool) {
         self.stop_player();
+        let host = match VideoHost::new(self.hwnd) {
+            Ok(h) => h,
+            Err(e) => {
+                self.say(format!("无法打开播放窗口（{e}）"));
+                return;
+            }
+        };
         let id = &self.photos[self.filtered[self.view.unwrap()]].id;
         let mut cmd =
             Command::new(std::env::var_os("ALBUM_PYTHON").unwrap_or_else(|| "pythonw.exe".into()));
         cmd.arg(base().join("原生端/play.py"))
             .arg(id)
-            .arg(self.hwnd.to_string())
+            .arg(host.handle().to_string())
             .arg(if compatible { "1" } else { "0" })
+            .arg("--hosted")
             .stdin(Stdio::piped())
             .creation_flags(0x08000000);
         if std::env::args().any(|s| s == "--mute") {
             cmd.args(["--mute", "--test"]);
         }
         match cmd.spawn() {
-            Ok(child) => self.player = Some(child),
+            Ok(child) => {
+                self.player = Some(child);
+                self.video_host = Some(host);
+            }
             Err(e) => self.say(e.to_string()),
         }
     }
@@ -87,15 +118,9 @@ impl App {
         let id = p.id.clone();
         let video = p.video;
         let name = p.name.clone();
-        let info = format!(
-            "{}  {}  ·  {}\n{}",
-            p.date,
-            p.place,
-            fmt_size(p.size),
-            PathBuf::from(&self.root)
-                .join(p.path.replace('/', r"\"))
-                .display()
-        );
+        let date = p.date.clone();
+        let place = p.place.clone();
+        let size = fmt_size(p.size);
         let path = PathBuf::from(&self.root)
             .join(p.path.replace('/', r"\"))
             .display()
@@ -109,7 +134,9 @@ impl App {
             && !c.wants_keyboard_input()
         {
             if c.input(|i| i.key_pressed(Key::Escape)) {
-                if self.sample {
+                if self.details {
+                    self.details = false;
+                } else if self.sample {
                     self.sample = false;
                     self.face = None
                 } else {
@@ -129,26 +156,20 @@ impl App {
             }
         }
 
-        let canvas = Color32::from_rgb(16, 21, 18);
-        let bar = Color32::from_rgb(18, 28, 25);
+        let visuals = &c.style().visuals;
+        let dark = visuals.dark_mode;
+        let canvas = if dark {
+            Color32::from_rgb(16, 21, 18)
+        } else {
+            visuals.extreme_bg_color
+        };
+        let bar = if dark {
+            Color32::from_rgb(18, 28, 25)
+        } else {
+            visuals.window_fill
+        };
+        let ink = visuals.text_color();
         let style = |u: &mut Ui| {
-            let v = u.visuals_mut();
-            v.dark_mode = true;
-            v.override_text_color = Some(Color32::WHITE);
-            v.window_fill = bar;
-            v.window_stroke = Stroke::new(1_f32, Color32::from_rgb(53, 75, 66));
-            for (w, fill) in [
-                (&mut v.widgets.inactive, Color32::from_rgb(38, 55, 50)),
-                (&mut v.widgets.hovered, Color32::from_rgb(57, 86, 72)),
-                (&mut v.widgets.active, Color32::from_rgb(60, 100, 82)),
-                (&mut v.widgets.open, Color32::from_rgb(57, 86, 72)),
-            ] {
-                w.weak_bg_fill = fill;
-                w.bg_fill = fill;
-                w.corner_radius = 9.into();
-                w.bg_stroke = Stroke::NONE;
-                w.fg_stroke.color = Color32::WHITE;
-            }
             u.spacing_mut().button_padding = vec2(14., 10.);
             u.spacing_mut().item_spacing = vec2(10., 0.);
             u.style_mut().override_font_id = Some(FontId::proportional(15.));
@@ -182,7 +203,7 @@ impl App {
                     let position = format!("{} / {}", j + 1, self.filtered.len());
                     let pw = u
                         .painter()
-                        .layout_no_wrap(position.clone(), FontId::proportional(16.), Color32::WHITE)
+                        .layout_no_wrap(position.clone(), FontId::proportional(16.), ink)
                         .size()
                         .x;
                     let reserve = actions.iter().map(|(_, w)| w + 10.).sum::<f32>()
@@ -196,7 +217,7 @@ impl App {
                     let mut job = egui::text::LayoutJob::simple_singleline(
                         name.clone(),
                         FontId::proportional(17.),
-                        Color32::WHITE,
+                        ink,
                     );
                     job.wrap.max_width = label.width();
                     job.wrap.max_rows = 1;
@@ -205,18 +226,15 @@ impl App {
                     u.painter_at(label).galley(
                         pos2(label.left(), label.center().y - galley.size().y / 2.),
                         galley,
-                        Color32::WHITE,
+                        ink,
                     );
-                    u.label(
-                        RichText::new(position)
-                            .size(16.)
-                            .color(Color32::from_rgb(194, 210, 202)),
-                    );
+                    u.label(RichText::new(position).size(16.).color(muted(u)));
                     u.add_space(10.);
                     for (action, w) in actions {
                         let btn = u.add_sized([w, 40.], Button::new(action));
                         self.mark(action, btn.rect);
                         if btn.clicked() {
+                            self.details = false;
                             match action {
                                 "打开并选中文件" => self.post("reveal", json!({"id":id})),
                                 "本机播放" => {
@@ -236,41 +254,16 @@ impl App {
                         }
                     }
                     if !self.sample {
-                        u.menu_button("详情", |u| {
-                            u.set_width(345.);
-                            u.spacing_mut().item_spacing.y = 9.;
-                            u.with_layout(Layout::top_down(Align::Min), |u| {
-                                let mut text = egui::text::LayoutJob::simple(
-                                    info.clone(),
-                                    FontId::proportional(15.),
-                                    Color32::from_rgb(229, 239, 233),
-                                    345.,
-                                );
-                                text.wrap.break_anywhere = true;
-                                text.justify = false;
-                                u.label(text).on_hover_text(&path);
-                            });
-                            if u.button("复制路径").clicked() {
-                                c.copy_text(path);
-                                u.close_menu();
-                            }
-                            if video && u.button("原始播放").clicked() {
-                                self.play(false);
-                                u.close_menu();
-                            }
-                            if u.button("移动").clicked() {
-                                self.dialog("移动到相册");
-                                u.close_menu();
-                            }
-                            if u.button(
-                                RichText::new("删除").color(Color32::from_rgb(255, 180, 168)),
-                            )
-                            .clicked()
-                            {
-                                self.dialog("移入回收站");
-                                u.close_menu();
-                            }
-                        });
+                        let mut toggle = Button::new("详情");
+                        if self.details {
+                            toggle = toggle
+                                .fill(u.visuals().widgets.hovered.weak_bg_fill)
+                                .stroke(Stroke::new(1_f32, accent(u)))
+                                .corner_radius(10);
+                        }
+                        if u.add_sized([58., 40.], toggle).clicked() {
+                            self.details = !self.details;
+                        }
                     }
                     if u.add_sized([40., 40.], Button::new("\u{e8bb}"))
                         .on_hover_text("关闭预览")
@@ -280,6 +273,83 @@ impl App {
                     }
                 });
             });
+        if quit {
+            self.close_view();
+            c.request_repaint();
+            return;
+        }
+        if self.details {
+            // Reserve space in the layout before placing the native video window.
+            SidePanel::right("viewer_details")
+                .resizable(false)
+                .exact_width((c.screen_rect().width() * 0.27).clamp(260., 346.))
+                .frame(Frame::new().fill(bar).inner_margin(18))
+                .show(c, |u| {
+                    u.horizontal(|u| {
+                        crate::ui::title(u, "文件详情");
+                        u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                            if u.button("收起").clicked() {
+                                self.details = false;
+                                c.request_repaint();
+                            }
+                        });
+                    });
+                    u.separator();
+                    let reserved = if video { 102. } else { 56. };
+                    ScrollArea::vertical()
+                        .id_salt(&id)
+                        .max_height((u.available_height() - reserved).max(40.))
+                        .auto_shrink([false, true])
+                        .show(u, |u| {
+                            u.add_space(6.);
+                            for (label, value) in [
+                                ("日期", &date),
+                                ("地点", &place),
+                                ("大小", &size),
+                                ("路径", &path),
+                            ] {
+                                if value.trim().is_empty() {
+                                    continue;
+                                }
+                                u.label(RichText::new(label).size(13.).color(muted(u)));
+                                let mut text = egui::text::LayoutJob::simple(
+                                    value.clone(),
+                                    FontId::proportional(15.),
+                                    ink,
+                                    u.available_width(),
+                                );
+                                text.wrap.break_anywhere = true;
+                                u.label(text);
+                                u.add_space(6.);
+                            }
+                        });
+                    u.separator();
+                    if video && u.button("原始播放").clicked() {
+                        self.details = false;
+                        self.play(false);
+                    }
+                    u.spacing_mut().button_padding.x = 10.;
+                    u.horizontal_wrapped(|u| {
+                        if u.button("复制路径").clicked() {
+                            c.copy_text(path);
+                            self.say("已复制路径");
+                        }
+                        if u.button("移动").clicked() {
+                            self.details = false;
+                            self.dialog("移动到相册");
+                        }
+                        let danger = if dark {
+                            Color32::from_rgb(255, 180, 168)
+                        } else {
+                            Color32::from_rgb(160, 49, 42)
+                        };
+                        if u.button(RichText::new("删除").color(danger)).clicked() {
+                            self.details = false;
+                            self.dialog("移入回收站");
+                        }
+                    });
+                });
+        }
         if self.sample {
             TopBottomPanel::bottom("sample_controls")
                 .show_separator_line(false)
@@ -308,9 +378,10 @@ impl App {
                 let (r, res) = u.allocate_exact_size(u.available_size(), Sense::click_and_drag());
                 let total = self.filtered.len();
                 let controls = |u: &mut Ui, next: &mut Option<usize>| {
+                    let edge = if video && r.width() < 680. { 24. } else { 41. };
                     for (x, label, target) in [
-                        (r.left() + 41., "‹", j.checked_sub(1)),
-                        (r.right() - 41., "›", Some(j + 1).filter(|i| *i < total)),
+                        (r.left() + edge, "‹", j.checked_sub(1)),
+                        (r.right() - edge, "›", Some(j + 1).filter(|i| *i < total)),
                     ] {
                         let rect =
                             Rect::from_center_size(pos2(x, r.center().y + 14.), vec2(42., 59.));
@@ -331,22 +402,20 @@ impl App {
                         self.say("播放已结束，可切换兼容播放")
                     }
                     if self.player.is_some() {
-                        let clip =
-                            if self.dialog.kind.is_empty() && !c.memory(|m| m.any_popup_open()) {
-                                let r = r.shrink2(vec2(68., 0.));
-                                format!(
-                                    "{} {} {} {}",
-                                    r.min.x as i32,
-                                    r.min.y as i32,
-                                    r.width() as i32,
-                                    r.height() as i32
-                                )
-                            } else {
-                                "hide".into()
-                            };
+                        let clip = (self.dialog.kind.is_empty()
+                            && !c.memory(|m| m.any_popup_open()))
+                        .then(|| (video_bounds(r, c.pixels_per_point()), dark));
                         if self.clip != clip {
-                            self.command(&clip);
-                            self.clip = clip
+                            if let Some((bounds, dark)) = clip {
+                                if let Some(slot) = &self.video_host {
+                                    slot.show(bounds);
+                                }
+                                let theme = if dark { "dark" } else { "light" };
+                                self.command(&format!("0 0 {} {} {theme}", bounds[2], bounds[3]));
+                            } else if let Some(slot) = &self.video_host {
+                                slot.hide();
+                            }
+                            self.clip = clip;
                         }
                     } else {
                         u.painter().text(
@@ -479,11 +548,7 @@ impl App {
                     let z =
                         Rect::from_center_size(r.center_bottom() - vec2(0., 30.), vec2(181., 44.));
                     self.mark("预览", z);
-                    u.painter().rect_filled(
-                        z,
-                        12,
-                        Color32::from_rgba_unmultiplied(16, 23, 16, 202),
-                    );
+                    u.painter().rect_filled(z, 12, bar);
                     u.spacing_mut().button_padding = vec2(5., 4.);
                     for (dx, w, label, factor) in [
                         (-71., 39., "−".to_string(), 0.8),
@@ -508,10 +573,26 @@ impl App {
                     }
                 }
             });
-        if quit {
-            self.close_view()
-        } else if let Some(i) = next {
+        if let Some(i) = next {
             self.open(i, true)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_video_stays_inside_the_viewport_with_details_open() {
+        for (width, rail) in [(890., 260.), (1150., 311.), (1536., 346.)] {
+            let area = Rect::from_min_max(pos2(0., 106.), pos2(width - rail, 550.));
+            for scale in [1., 1.25, 1.5, 2.] {
+                let [x, y, w, h] = video_bounds(area, scale);
+                assert!(w > 0 && h > 0);
+                assert!(x as f32 >= 48. * scale && y as f32 >= area.top() * scale);
+                assert!((x + w) as f32 <= (area.right() - 48.) * scale);
+                assert!((y + h) as f32 <= area.bottom() * scale);
+            }
         }
     }
 }

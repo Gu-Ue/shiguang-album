@@ -12,7 +12,9 @@ from PySide6.QtGui import QWindow
 key,parent,compatible=sys.argv[1:4]
 app=QApplication([])
 app.setWindowIcon(QIcon(str(Path(__file__).parent.parent/'桌面端/album.ico')))
-view=Player(source(key),muted=True)
+embedded='--hosted' in sys.argv
+view=Player(source(key),muted=True,embedded=embedded)
+theme=None
 if '--test' in sys.argv:
     def stats(v):
         log.write_text(str(v)+" ms "+str(view.isVisible())+" "+str(view.screen.size()),encoding="utf8")
@@ -50,13 +52,15 @@ def monitor():
     finally:lines.put(None)
 threading.Thread(target=monitor,daemon=True).start()
 def tick():
+    global theme
     if not ctypes.windll.user32.IsWindow(int(parent)):
+        view.hide()
         app.quit()
         return
     while not lines.empty():
         line=lines.get()
         if not line or line.strip()==b'quit':
-            view.player.stop()
+            view.hide()
             app.quit()
             return
         if line==b'ready':
@@ -71,16 +75,31 @@ def tick():
             continue
         if line.strip()==b'toggle':view.toggle();continue
         if line.strip()==b'hide':view.hide();continue
-        x,y,w,h=map(int,line.split())
+        parts=line.split()
+        if embedded:
+            mode=parts.pop().decode('ascii')
+            if mode!=theme:
+                theme=mode
+                view.apply_theme(theme)
+        x,y,w,h=map(int,parts)
+        if embedded:
+            # The Win32 clipping parent is sized in physical pixels.
+            ratio=view.devicePixelRatioF()
+            w,h=round(w/ratio),round(h/ratio)
+        if view.isFullScreen():
+            view.normal_bounds.setRect(x,y,w,h)
+            continue
         view.setGeometry(x,y,w,h)
         view.show()
 view.showFullScreenOriginal=view.showFullScreen
 def expand():
+    view.normal_bounds=view.geometry()
     view.windowHandle().setParent(None)
     view.showFullScreenOriginal()
 def restore():
     view.windowHandle().setParent(host)
     view.setWindowState(Qt.WindowNoState)
+    view.setGeometry(view.normal_bounds)
     view.show()
 view.showFullScreen=expand
 view.showNormal=restore
