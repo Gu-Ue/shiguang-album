@@ -23,6 +23,20 @@ pub fn album_label(path: &str) -> &str {
 pub fn heading(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("heading".into()))
 }
+fn search_field(ui: &mut Ui, value: &mut String, hint: &str, outer_width: f32) -> Response {
+    // The first control determines the row height. Match the adjacent buttons
+    // even when the field contains only placeholder text.
+    let margin = Margin::from(ui.spacing().button_padding);
+    let field = TextEdit::singleline(value)
+        .font(TextStyle::Button)
+        .hint_text(hint)
+        .hint_text_font(TextStyle::Button)
+        .margin(margin)
+        .vertical_align(Align::Center)
+        .min_size(ui.spacing().interact_size)
+        .desired_width(outer_width - margin.sum().x);
+    ui.add(field)
+}
 pub fn glow(u: &Ui, r: Rect, t: f32, round: u8) {
     let p = u.painter();
     p.rect_filled(r, round, Color32::from_white_alpha((t * 7.) as u8));
@@ -626,16 +640,13 @@ impl App {
         u.add_space(if self.mode == Albums { 22. } else { 13. });
         if self.searching {
             u.horizontal(|u| {
-                let resp = u.add(
-                    TextEdit::singleline(&mut self.search)
-                        .hint_text(if self.mode == People && self.person.is_empty() {
-                            "搜索人物名字"
-                        } else {
-                            "文件名、地点、日期，试试“往年今日”"
-                        })
-                        .desired_width(360.),
-                );
-                self.mark("筛选", resp.rect);
+                let hint = if self.mode == People && self.person.is_empty() {
+                    "搜索人物名字"
+                } else {
+                    "文件名、地点、日期，试试“往年今日”"
+                };
+                let resp = search_field(u, &mut self.search, hint, 368.);
+                self.mark("筛选", resp.rect + Margin::from(u.spacing().button_padding));
                 if resp.changed() {
                     self.rebuild()
                 }
@@ -684,12 +695,8 @@ impl App {
         }
         if self.mode == Visual {
             u.horizontal_wrapped(|ui| {
-                let r = ui.add(
-                    TextEdit::singleline(&mut self.visual)
-                        .hint_text("例如 猫、海边、合照")
-                        .desired_width(220.),
-                );
-                self.mark("描述", r.rect);
+                let r = search_field(ui, &mut self.visual, "例如 猫、海边、合照", 228.);
+                self.mark("描述", r.rect + Margin::from(ui.spacing().button_padding));
                 if (ui.button("画面搜索").clicked()
                     || r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                     && !self.visual.trim().is_empty()
