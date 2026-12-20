@@ -75,8 +75,24 @@ CHECKS = r"""(()=>{
   touring=true;openViewer(filtered.findIndex(x=>x.video))
   check($('#stage video').muted,'muted video element')
   closeViewer();touring=false
-  navigate('all');startGuide();guideAt(guideSteps.length-1);endGuide()
+  navigate('all');startGuide()
+  check(mode==='all'&&spot.dataset.nav==='favorites'&&!$('#guideFilm').hidden,'empty favorites guide and local movie')
+  $('#guideChapter').click()
+  check(tourIndex===newGuideSteps.length,'basic guide')
+  $('#guideChapter').click()
+  check(tourIndex===0,'new features guide')
+  guideAt(1)
+  check(selected.size===3&&spot===$('#batchPair')&&!selected.has(library[2].id),'pair guide')
+  guideAt(3)
+  check($('#viewer').open&&spot===$('#similarPhoto')&&!$('#fileMenu').hidden,'similar guide')
+  guideAt(4)
+  check(!$('.search').hidden&&spot===$('#memory'),'memory guide')
+  guideAt(guideSteps.length-1);endGuide()
   check(!touring&&!$('#tutorial').open&&mode==='all'&&!selected.size,'guide restore')
+  selecting=true;pickAnchor=filtered[8].id;selected.add(pickAnchor);render()
+  startGuide();guideAt(1);guideAt(3);endGuide()
+  check(selecting&&selected.size===1&&pickAnchor===filtered[8].id&&selected.has(pickAnchor),'restore shift range')
+  $('#cancelSelect').click()
   return {passed}
  }catch(e){return {passed,error:String(e),line:e.stack}}
 })()"""
@@ -103,7 +119,7 @@ def run():
         items.append(dict(version=f'{i+1:032x}', id=f'{i+1:024x}', name=name, path=album+'/'+name, album=album,
                           place="星港" if i==0 else "", date=str(date), video=video, size=2400000, dateSource='test', seconds=61))
     payload = json.dumps(dict(ready=True, items=items, documents=[items[10]['id']],
-                              revision=1, root='mock', token='mock')).encode()
+                              revision=1, guideVideo=True, root='mock', token='mock')).encode()
     state = {'mode': 'offline', 'requests': 0}
     stop = threading.Event()
 
@@ -113,6 +129,12 @@ def run():
 
         def do_POST(self):
             state['post'] = (self.path,json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            if self.path == '/api/guide-video':
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+                return
             if self.path == '/api/favorites':
                 b = state['post'][1]
                 self.send_response(200)
@@ -211,6 +233,9 @@ def run():
             result = json.loads(js('JSON.stringify(' + CHECKS + ')'))
             assert 'error' not in result, result
             print('PASS: load, retry, pending, preview error and', len(result['passed']), 'gallery checks')
+            js("startGuide();guideAt(2);$('#guideFilm').click()")
+            wait_until(lambda: state.get('post') == ('/api/guide-video', {}))
+            assert js("!touring&&mode==='all'&&!selected.size")
             js("navigate('all');openViewer(0);$('#moreFile').click();$('#similarPhoto').click()")
             wait_until(lambda: js("mode==='visual' && !$('#viewer').open && filtered.length===2"))
             assert js("filtered[0]===library[3] && filtered[1]===library[1]")

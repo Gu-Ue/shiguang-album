@@ -341,7 +341,7 @@ impl App {
                                     muted(ui),
                                 );
                                 self.mark("文件夹", fbutton.rect);
-                                if self.tour == 3 {
+                                if self.tour == guide::NEWS + 3 {
                                     fbutton.scroll_to_me(Some(Align::Center));
                                 }
                                 if expanded {
@@ -628,9 +628,13 @@ impl App {
                     self.search.clear();
                     self.rebuild()
                 }
-                if self.mode != People && u.available_width() > 195. && u.button("往年今日").clicked() {
-                    self.search = "往年今日".into();
-                    self.rebuild();
+                if self.mode != People && u.available_width() > 195. {
+                    let memory = u.button("往年今日");
+                    self.mark("往年今日", memory.rect);
+                    if memory.clicked() {
+                        self.search = "往年今日".into();
+                        self.rebuild();
+                    }
                 }
                 if u.button("清除").clicked() {
                     self.search.clear();
@@ -727,6 +731,7 @@ impl App {
                     }
                     if self.selection.len() >= 2 {
                         let compare = ui.button("并排比较").on_hover_text("选两张或更多照片，按 C 比较");
+                        self.mark("并排比较", compare.rect);
                         if compare.clicked() || (free && ui.input(|i| i.key_pressed(Key::C) && i.modifiers.is_none())) {
                             self.start_compare();
                         }

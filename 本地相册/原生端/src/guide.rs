@@ -11,10 +11,18 @@ pub struct Saved {
     sort: usize,
     selecting: bool,
     selection: HashSet<String>,
+    anchor: Option<String>,
     top: f32,
 }
 type Step = (&'static str, &'static str, &'static str);
+pub(super) const NEWS: usize = 6;
 const STEPS:&[Step]=&[
+("个人收藏","给喜欢的照片点颗心","看大图时按 F 或点爱心，再点侧栏「个人收藏」就能找到。再按一次 F 可取消收藏。电脑和手机的收藏各自保存，原件不变。"),
+("并排比较","从连拍里挑一张","点「选择」，勾选至少两张有预览的照片，按 C 或点「并排比较」。视频不参与。这里的勾选只作演示，退出教程会恢复原来的选择。"),
+("并排比较","固定左图，换右图","滚轮缩放，拖动同步看细节，按 0 还原。选了三张或更多时，按左右键换右图。按 1 收藏左图，按 2 收藏右图。按 Esc 返回，仍保留勾选。"),
+("查找相似照片","用一张照片找另一张","打开照片，在「详情」里点「查找相似照片」。结果按画面相似度排列。若没有结果，请等电脑完成画面分析。"),
+("往年今日","重温往年的今天","点「搜索」再点「往年今日」，或在搜索框输入这四个字，找出往年同月同日拍摄的照片。还可以加空格和文件夹名缩小范围。"),
+("使用教程","在手机上接着学","在手机「管理 → 使用教程」里看手势。大图上双指往里捏，先还原，再捏小松手回网格。上滑看详情，按住底片条左右拖动可以快速翻片。"),
 ("全部照片","从这里开始","这里汇总各个文件夹的照片和视频。教程会切换页面做演示，退出后回到刚才的位置。左上角可折叠侧栏。鼠标侧键可后退和前进，教程中用于切换步骤。"),
 ("我的相册","从封面进入相册","每个相册对应一个原目录。悬停在封面上看路径，点封面进入。按 Ctrl 滚轮调整每行封面数，或在「视图」调整。"),
 ("文件夹","只看一个来源","展开「文件夹」，选择手机、杭州或长隆等目录。这里会包含子目录。想换回整个图库，点「全部照片」。"),
@@ -39,12 +47,13 @@ const STEPS:&[Step]=&[
 ("相册管理","扫描和恢复文件","「跨设备删除同步」单独核对手机和 U 盘，手机端长按可预览，U 盘确认后永久删除。误移入回收站时打开「相册回收站」，请在 30 天内恢复，过期会永久删除。"),
 ("相册管理","核对 U 盘备份","查看备份进度和待备份数量。接入已登记的 U 盘后运行同步，再核对校验结果。完成教程后会回到原来的页面。")
 ];
-const CHAPTERS: [(&str, usize); 5] = [
-    ("浏览", 1),
-    ("搜索", 8),
-    ("看图", 11),
-    ("整理", 15),
-    ("手机与备份", 20),
+const CHAPTERS: [(&str, usize); 6] = [
+    ("新版", 1),
+    ("浏览", NEWS + 1),
+    ("搜索", NEWS + 8),
+    ("看图", NEWS + 11),
+    ("整理", NEWS + 15),
+    ("设备", NEWS + 20),
 ];
 impl App {
     pub fn mark(&mut self, key: &str, rect: Rect) {
@@ -69,12 +78,15 @@ impl App {
             sort: self.sort,
             selecting: self.selecting,
             selection: std::mem::take(&mut self.selection),
+            anchor: self.anchor_pick.take(),
             top: self.layout.top,
         });
         self.visit(1);
     }
     pub fn visit(&mut self, step: usize) {
-        if self.view.is_some() && (11..=14).contains(&step) {
+        let page = step.saturating_sub(NEWS);
+        if self.view.is_some() && (11..=14).contains(&page) {
+            self.details = false;
             self.tour = step;
             self.focus_rect = None;
             return;
@@ -98,6 +110,7 @@ impl App {
                 self.rebuild();
                 self.selecting = v.selecting;
                 self.selection = v.selection;
+                self.anchor_pick = v.anchor;
                 self.selection.retain(|id| self.index.contains_key(id));
                 self.layout.jump =
                     if self.mode == Albums || self.mode == People && self.person.is_empty() {
@@ -109,8 +122,9 @@ impl App {
             return;
         }
         self.tour = step;
-        self.sort = if step == 7 { 2 } else { 0 };
-        self.go(match step {
+        self.sort = if page == 7 { 2 } else { 0 };
+        self.go(match page {
+            0 if step == 1 && !self.favorites.is_empty() => Favorites,
             2 => Albums,
 
             9 | 10 => Visual,
@@ -118,16 +132,23 @@ impl App {
             18 => Videos,
             _ => All,
         });
-        match step {
-            8 => self.searching = true,
-            11..=14 => {
+        match (page, step) {
+            (0, 2 | 3) => {
+                self.selecting = true;
+                self.selection = self.filtered.iter().map(|i| &self.photos[*i])
+                    .filter(|p| !p.video && !p.version.is_empty() && !self.docs.contains(&p.id))
+                    .take(3).map(|p| p.id.clone()).collect();
+            }
+            (0, 5) | (8, _) => self.searching = true,
+            (0, 4) | (11..=14, _) => {
                 if let Some(j) = self.filtered.iter().position(|i| {
                     !self.photos[*i].video && !self.docs.contains(&self.photos[*i].id)
                 }) {
-                    self.open(j, true)
+                    self.open(j, true);
+                    self.details = step == 4;
                 }
             }
-            17 => {
+            (17, _) => {
                 self.selecting = true;
                 if let Some(i) = self.filtered.iter().find(|i| !self.photos[**i].video) {
                     self.selection.insert(self.photos[*i].id.clone());
@@ -192,6 +213,10 @@ impl App {
                         if u.button("退出教程").clicked() {
                             go = 0
                         }
+                        if self.guide_video && u.button("播放演示").clicked() {
+                            self.post("guide-video", json!({}));
+                            go = 0
+                        }
                     });
                 });
                 u.add(ProgressBar::new(i as f32 / STEPS.len() as f32).desired_height(4.));
@@ -210,7 +235,7 @@ impl App {
                     if target.is_none()
                         && matches!(
                             key,
-                            "索引" | "预览" | "打开并选中文件" | "添加到人物" | "框选人脸"
+                            "并排比较" | "查找相似照片" | "索引" | "预览" | "打开并选中文件" | "添加到人物" | "框选人脸"
                         )
                     {
                         u.weak("暂无可演示的照片，可继续下一步。");

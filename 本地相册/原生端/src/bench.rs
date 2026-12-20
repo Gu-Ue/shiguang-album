@@ -232,7 +232,7 @@ impl Run {
                     json!(a
                         .focus_rect
                         .map(|r| [r.left(), r.top(), r.width(), r.height()]));
-                if [3, 5, 10, 11, 14, 17, 21].contains(&step) {
+                if step <= guide::NEWS || [3, 5, 10, 11, 14, 17, 21].contains(&(step - guide::NEWS)) {
                     if self.i == 0 {
                         c.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
                         self.i = 1;
@@ -294,7 +294,7 @@ impl Run {
                         a.filtered.clone(),
                     );
                     a.begin_guide();
-                    a.visit(11);
+                    a.visit(guide::NEWS + 11);
                     a.visit(0);
                     self.log[label] = json!(
                         a.mode == m

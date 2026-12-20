@@ -228,6 +228,22 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(correct.call_count, 1)
             sample.assert_not_called()
 
+    def test_play_only_the_local_guide(self):
+        movie = self.base / '使用教程' / '时光相册新版演示.mp4'
+        movie.parent.mkdir()
+        with patch.object(self.app, 'GUIDE_MOVIE', movie), patch.object(os, 'startfile') as player:
+            self.assertFalse(self.app.guide_available())
+            with self.assertRaises(ValueError):
+                self.app.play_guide()
+            player.assert_not_called()
+            movie.write_bytes(b'test')
+            self.assertTrue(self.app.guide_available())
+            self.assertEqual(self.app.play_guide(), {'ok': True})
+            player.assert_called_once_with(str(movie))
+            player.side_effect = OSError('no handler')
+            with self.assertRaisesRegex(ValueError, '默认播放器'):
+                self.app.play_guide()
+
     def test_favorite_identity_and_atomic_change(self):
         request_all = dict(self.body, value=True)
         prior = self.snapshot()

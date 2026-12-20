@@ -376,10 +376,12 @@ impl App {
                             }
                         });
                     u.separator();
-                    if !video && !self.sample
-                        && u.add_enabled(self.busy.is_empty(), Button::new("查找相似照片")).clicked()
-                    {
-                        self.post("similar", json!({"id":id,"version":self.photos[idx].version}));
+                    if !video && !self.sample {
+                        let similar = u.add_enabled(self.busy.is_empty(), Button::new("查找相似照片"));
+                        self.mark("查找相似照片", similar.rect);
+                        if similar.clicked() && self.tour == 0 {
+                            self.post("similar", json!({"id":id,"version":self.photos[idx].version}));
+                        }
                     }
                     if video
                         && u.button(if self.movie.is_some() {

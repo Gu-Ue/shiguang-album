@@ -30,6 +30,24 @@ FAVORITE_KEYS = {}
 READY = False
 SCANNING = False
 
+GUIDE_MOVIE = APP / '使用教程' / '时光相册新版演示.mp4'
+
+def guide_available():
+    try:
+        return GUIDE_MOVIE.is_file() and GUIDE_MOVIE.resolve(strict=True) == GUIDE_MOVIE
+    except (OSError, RuntimeError):
+        return False
+
+def play_guide():
+    # The only playable target is the bundled tutorial. Never accept a client path.
+    if not guide_available():
+        raise ValueError('未找到演示视频，请检查相册程序下的「使用教程」文件夹')
+    try:
+        os.startfile(str(GUIDE_MOVIE))
+    except (AttributeError, OSError):
+        raise ValueError('无法打开默认播放器，请手动播放「使用教程」里的 MP4 文件')
+    return {'ok': True}
+
 def save_json(path, obj):
     temp = path.with_suffix('.tmp')
     temp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
@@ -451,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError,ValueError,KeyError):d={}
                 return self.send_json(d)
             if path == '/api/library':
-                with LOCK: return self.send_json(dict(revision=REVISION,ready=READY, scanning=SCANNING, token=TOKEN, documents=document_ids(), favorites=favorite_ids(), items=list(INDEX.values()), root=str(ROOT)))
+                with LOCK: return self.send_json(dict(revision=REVISION,ready=READY, scanning=SCANNING, token=TOKEN, documents=document_ids(), favorites=favorite_ids(), guideVideo=guide_available(), items=list(INDEX.values()), root=str(ROOT)))
             if path == '/api/trash':
                 return self.send_json(album_batch.trash_entries(TRASH))
             if path.startswith('/thumb/review-'):
@@ -521,6 +539,8 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
+            if self.path=='/api/guide-video':
+                return self.send_json(play_guide())
             if self.path=='/api/cross-review':
                 if ROOT!=APP.parent or DATA!=APP/'数据' or not READY:raise ValueError('请先打开正式相册并等待扫描完成')
                 import cross_review

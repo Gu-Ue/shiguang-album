@@ -41,6 +41,9 @@ systemAppearance()
 #spotlight{position:absolute;border-radius:13px;box-shadow:0 0 0 3px #cfe9b6,0 0 0 300vmax #0e201ad4;pointer-events:none}
 #guideCard{position:absolute;width:min(360px,calc(100vw - 20px));max-height:calc(100vh - 24px);overflow:auto;background:#fffef9;border-radius:18px;box-shadow:0 12px 55px #0003;padding:22px 24px;color:#25392c}
 #guideCard header{display:flex;justify-content:space-between;align-items:center;color:#47684e;font-size:13px;font-weight:600}
+#guideCard header{gap:6px;flex-wrap:wrap}
+#guideChapter,#guideFilm{font-size:14px;min-height:32px;padding:4px 8px}
+#guideFilm[hidden]{display:none}
 #guideSkip{background:none;border:0;padding:4px;color:#627568}
 #guideCard h2{margin:18px 0 6px;font-weight:600}
 #guideCard p{color:#526059;margin:0;font-size:14px;line-height:1.8}
@@ -644,7 +647,7 @@ body:has(#search[placeholder="搜索人物名字"]) #memory{display:none}
 </dialog>
 <dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button><button id="viewerHeart" aria-label="加入个人收藏">♡</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="similarPhoto">查找相似照片</button><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
 <dialog id="tutorial" aria-labelledby="guideTitle" aria-describedby="guideText">
-<div id="spotlight"></div><section id="guideCard"><header><span id="guideStep"></span><button id="guideSkip">跳过 ×</button></header>
+<div id="spotlight"></div><section id="guideCard"><header><span id="guideStep"></span><button id="guideChapter">看基础</button><button id="guideFilm" hidden>播放演示</button><button id="guideSkip">退出 ×</button></header>
 <div id="guideTrack"><div id="guideProgress"></div></div>
 <div aria-live="polite"><h2 id="guideTitle"></h2><p id="guideText"></p></div>
 <footer><button id="guidePrev">← 上一步</button><button id="guideNext" class="primary">下一步 →</button></footer>
@@ -672,7 +675,16 @@ window.addEventListener('pagehide',()=>{sessionAbort?.abort();releasePage?.();se
 window.addEventListener('pageshow',connectPage)
 
 let touring=false,previousView,tourIndex=0,spot,firstOpen=true
+const newGuideSteps=[
+ ['[data-nav="favorites"]','给喜欢的照片点颗心','打开照片，按 F 或点爱心收藏，再按一次就能取消。点左侧「个人收藏」集中查看。电脑和手机的收藏各自保存，不改动原件。','favorites'],
+ ['#batchPair','从连拍里挑一张','点「选择」，勾选至少两张有预览的照片，按 C 或点「并排比较」。视频不参与。退出教程会恢复先前的选择。','pairHelp'],
+ ['#batchPair','固定左图，换右图','滚轮缩放，拖动同步看细节，按 0 还原。选了三张或更多时，按左右键换右图。按 1 收藏左图，按 2 收藏右图，按 Esc 返回。','pairHelp'],
+ ['#similarPhoto','用一张照片找另一张','打开照片，在「详情」里点「查找相似照片」。结果按画面相似度排列。新导入的照片要等电脑完成分析。','similarHelp'],
+ ['#memory','重温往年的今天','点「搜索」再点「往年今日」，或输入这四个字，找往年同月同日的照片。还可以加空格和文件夹名缩小范围。','memoryHelp'],
+ ['#guide','在手机上接着学','打开手机「管理 → 使用教程」。大图上双指往里捏，先还原，再捏小松手回网格。上滑看详情，按住底片条左右拖动可快速翻片。']
+]
 const guideSteps=[
+ ...newGuideSteps,
  ['[data-nav="all"]','你的本地相册','照片和视频都在原来的文件夹里。接下来会直接演示怎么找照片、看视频和定位文件。左上角菜单可折叠侧栏。鼠标侧键可后退和前进，教程中用于切换步骤。演示不会修改原件。'],
  ['[data-nav="albums"]','按原目录浏览','「我的相册」按文件所在的目录分组。把鼠标停在封面上可看完整目录，点封面进入。Ctrl 加滚轮或在「视图」中调整每行封面数量。','albums'],
  ['#display','调整视图','外观可选跟随系统、亮色或暗色。按文件名时，右侧只列出当前结果里有的开头，点击跳转。窗口较矮时可在字母上滚动。选时间顺序恢复日期和地点。在照片列表按住 Ctrl 滚动，或直接在缩略图大小区域滚动或拖动滑杆。'],
@@ -719,7 +731,19 @@ function guideAt(n){
  if($('#deskTools').open)$('#deskTools').close()
  tourIndex=n
  const [selector,title,copy,view]=guideSteps[n]
- navigate(['albums','dates','visual','people'].includes(view)?view:'all')
+ const destination=['albums','dates','visual','people'].includes(view)||view==='favorites'&&favorites.size
+ navigate(destination?view:'all')
+ const canPreview=x=>!x.video&&x.version&&!documentIds.has(x.id)
+ if(view==='pairHelp'){
+  selecting=true
+  for(const x of filtered)if(canPreview(x)){selected.add(x.id);if(selected.size===3)break}
+  render()
+ }
+ if(view==='similarHelp'){
+  const i=filtered.findIndex(canPreview)
+  if(i>=0){openViewer(i);fileMenu(true)}
+ }
+ if(view==='memoryHelp')searchBar(true)
  if(view==='filter'){searchBar(true);$('#search').value=query='长隆 视频';render()}
  if((view==='person'||view==='fixPerson')&&peopleData?.groups.length){
   mode='people';person=peopleData.groups[0]
@@ -734,9 +758,13 @@ function guideAt(n){
  if(selector==='#sources')$('#folders').open=true
  if(selector==='#refresh'||selector==='#trashnav')$('#deskTools').showModal()
  spot=$(selector)
+ if(view==='pairHelp'&&selected.size<2)spot=$('#select')
+ if(view==='memoryHelp'&&!spot.getClientRects().length)spot=$('#search')
  if(!spot||!spot.getClientRects().length)spot=$((view==='person'||view==='fixPerson')?'#people':view==='video'?'[data-nav="videos"]':'#nav')
  spot.scrollIntoView({block:'nearest',inline:'nearest'})
- $('#guideStep').textContent='使用教程  ·  '+(n+1)+' / '+guideSteps.length
+ const first=n<newGuideSteps.length
+ $('#guideStep').textContent=first?'新版  '+(n+1)+' / '+newGuideSteps.length:'基础  '+(n+1-newGuideSteps.length)+' / '+(guideSteps.length-newGuideSteps.length)
+ $('#guideChapter').textContent=first?'看基础':'看新版'
  $('#guideProgress').style.width=100*(n+1)/guideSteps.length+'%'
  $('#guideTitle').textContent=title
  $('#guideText').textContent=copy
@@ -747,7 +775,7 @@ function guideAt(n){
 function startGuide(){
  if($("#deskTools").open)$("#deskTools").close()
  if(touring||busy||!revision||revision<0)return
- previousView={mode,album,source,query,person,ranking,visualText,visualInput:$('#visualQuery').value,selected:new Set(selected),selecting,limit,sort:$('#sort').value,y:scrollY,side:$('.navScroll').scrollTop,folders:$("#folders").open,searching:!$(".search").hidden}
+ previousView={mode,album,source,query,person,ranking,visualText,visualInput:$('#visualQuery').value,selected:new Set(selected),selecting,pickAnchor,limit,sort:$('#sort').value,y:scrollY,side:$('.navScroll').scrollTop,folders:$("#folders").open,searching:!$(".search").hidden}
  touring=true
  document.body.classList.add('guiding')
  if(!peopleData)fetchPeople()
@@ -759,7 +787,7 @@ function endGuide(){
  if($('#viewer').open)closeViewer()
  touring=false;document.body.classList.remove('guiding')
  const v=previousView
- ;({mode,album,source,query,person,ranking,visualText,selected,selecting,limit}=v)
+ ;({mode,album,source,query,person,ranking,visualText,selected,selecting,pickAnchor,limit}=v)
  $('#search').value=query;$('#visualQuery').value=v.visualInput;$('#sort').value=v.sort
  if(mode==='trash')loadTrash();else render()
  scrollTo(0,v.y);$('#folders').open=v.folders;$('.navScroll').scrollTop=v.side;searchBar(v.searching)
@@ -775,6 +803,14 @@ $('#guide').onclick=startGuide
 $('#guideNext').onclick=()=>tourIndex===guideSteps.length-1?endGuide():guideAt(tourIndex+1)
 $('#guidePrev').onclick=()=>guideAt(Math.max(0,tourIndex-1))
 $('#guideSkip').onclick=endGuide
+$('#guideChapter').onclick=()=>guideAt(tourIndex<newGuideSteps.length?newGuideSteps.length:0)
+$('#guideFilm').onclick=async()=>{
+ const play=$('#guideFilm')
+ play.disabled=true
+ endGuide()
+ try{await api('/api/guide-video',{})}catch(e){toast(e.message)}
+ finally{play.disabled=false}
+}
 $('#tutorial').oncancel=e=>{e.preventDefault();endGuide()}
 $('#tutorial').onkeydown=e=>{
  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
@@ -953,6 +989,7 @@ async function load(){
   fileVersions=new Map(library.map(x=>[x.id,x.version]))
   ordered.clear();albumCache=sourceCache=null
   videoCount=library.reduce((n,x)=>n+Number(!!x.video),0)
+  $('#guideFilm').hidden=!d.guideVideo
   favorites=new Set(d.favorites||[])
   documentIds=new Set(d.documents||JSON.parse($('#priorDocHints').textContent))
   $('#totalSide').textContent=library.length.toLocaleString()+' 个文件 · '+size(library.reduce((a,x)=>a+x.size,0))

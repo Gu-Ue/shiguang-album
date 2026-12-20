@@ -259,6 +259,7 @@ struct App {
     root: String,
     revision: Value,
     ready: bool,
+    guide_video: bool,
     brand: TextureHandle,
     searching: bool,
     mode: Mode,
@@ -466,6 +467,7 @@ impl App {
             root: empty(),
             revision: Value::Null,
             ready: false,
+            guide_video: false,
             mode: All,
             album: empty(),
             folder: empty(),
@@ -548,6 +550,7 @@ impl App {
         self.root = st(&v["root"]);
         self.revision = v["revision"].clone();
         self.ready = true;
+        self.guide_video = flag(&v["guideVideo"]);
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
         self.favorites = arr(&v["favorites"]).iter().map(st).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
@@ -777,6 +780,7 @@ impl App {
                     self.say(if added {"已加入个人收藏"} else {"已取消收藏"});
                     self.until = Instant::now() + Duration::from_millis(1050);
                 }
+                "guide-video" => self.say("已打开演示视频"),
                 "similar" => self.show_similar(&v),
                 "visual" => {
                     if self.mode == Visual {

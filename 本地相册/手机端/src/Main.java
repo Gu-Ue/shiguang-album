@@ -2025,25 +2025,36 @@ public class Main extends Activity {
     this.title=title;this.description=description;this.target=target;
    }
   }
+  final int newsCount=7;
+  View photoTarget(){return grid.getChildCount()>0?grid.getChildAt(0):empty;}
   final Tip[] tips={
+   new Tip("捏小照片，回到网格","在同一张缩略图上双指张开，进入大图。双指往里捏，先恢复全图。轻捏松手会回弹，继续捏小再松手就回到网格。也可以直接下拉。",this::photoTarget),
+   new Tip("拖着底片挑一张","看大图时，在底部一排小照片上按住左右滑动，大图会跟着切换。滑到喜欢的那张再松手。看不到底片时，轻点照片显示按钮。",this::photoTarget),
+   new Tip("回到拍摄的那一天","在未放大的照片上往上滑，或点右上角的信息按钮。点「查看当天」回看同一天的照片，点「所在相册」看同一目录。下拉卡片即可收起。",this::photoTarget),
+   new Tip("用照片找相似画面","上滑打开照片详情，点「查找相似照片」。第一次需要连接电脑并完成画面分析。有了结果后，离线也能查看这张照片上次的结果。",this::photoTarget),
+   new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
+   new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
+   new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
    new Tip("相册管理","电脑点「连接手机」开启只读连接。首次在这里填地址和配对码，以后自动重连。导入原件用电脑「数据线同步」，不会删除手机原件。",()->filters.getChildAt(4)),
    new Tip("调整网格","在同一张缩略图上双指张开，直接看大图。跨照片捏合或张开可调整列数，也可点这里选 1 到 6 列。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","在「相册」里按原文件夹浏览。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),
-   new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑网页上操作。",()->filters.getChildAt(2)),
+   new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑上操作。",()->filters.getChildAt(2)),
    new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
    new Tip("批量保留","长按照片后滑动连选，滑回可缩短范围，靠近上下边缘自动滚动。从已选照片起滑可取消一段。也可先点「选择」再横滑。",()->chooseButton),
    new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->filters.getChildAt(3)),
    new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->filters.getChildAt(4)),
    new Tip("核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。",()->filters.getChildAt(4)),
-   new Tip("看大图和视频","轻点隐藏按钮，左右翻页或滑动底片选图。双指缩放，下拉返回，上滑看详情和当天照片。爱心收藏在本机，释放空间会跳过收藏项。",()->grid.getChildCount()>0?grid.getChildAt(0):empty)
+   new Tip("看原图和视频","轻点照片隐藏或显示按钮，左右滑动翻页。查看电脑上的原图或播放视频，需要先连上电脑。离线时仍然可以浏览已同步的预览。",this::photoTarget)
   };
   LinearLayout card=row(true);
-  TextView counter=text("",13,green,true),heading=text("",20,fg,true),body=text("",15,fg,false),prev,next;
+  TextView counter=text("",13,green,true),heading=text("",20,fg,true),body=text("",15,fg,false),prev,next,chapter;
   Guide(){
    super(Main.this);setClickable(true);setWillNotDraw(false);
    card.setBackground(fill(bg,20));pad(card,16,12);
    LinearLayout top=row(false);add(top,counter,0,-2,1,0);
+   chapter=button("看基础",false,()->page(step<newsCount?newsCount:0));
+   chapter.setTextSize(14);pad(chapter,8,7);top.addView(chapter);
    TextView skip=button("退出",false,()->endTour());pad(skip,12,7);top.addView(skip);card.addView(top);
    pad(heading,0,6);card.addView(heading);body.setLineSpacing(dp(3),1);
    ScrollView scroll=new ScrollView(Main.this);scroll.addView(body);add(card,scroll,-1,-2,1,0);
@@ -2055,7 +2066,10 @@ public class Main extends Activity {
   }
   void page(int i){
    if(i<0||i>=tips.length)return;
-   step=i;counter.setText("使用教程    "+(i+1)+" / "+tips.length);
+   step=i;
+   boolean recent=i<newsCount;
+   counter.setText((recent?"新版  ":"基础  ")+(recent?i+1:i+1-newsCount)+" / "+(recent?newsCount:tips.length-newsCount));
+   chapter.setText(recent?"看基础":"看新版");
    heading.setText(tips[i].title);body.setText(tips[i].description);((ScrollView)body.getParent()).scrollTo(0,0);
    prev.setVisibility(i==0?INVISIBLE:VISIBLE);next.setText(i+1==tips.length?"完成":"下一步");
    requestLayout();invalidate();announceForAccessibility(tips[i].title+"。"+tips[i].description);
