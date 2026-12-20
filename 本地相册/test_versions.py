@@ -245,6 +245,21 @@ class BatchTests(unittest.TestCase):
                 return e.code, e.read(), e.headers
         key = self.ids[1]
         url = '/thumb/'+key
+        import sqlite3, struct
+        from contextlib import closing
+        db_path = self.base/'visual.sqlite'
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute('create table photos(path text primary key,size integer,mtime real,vec blob)')
+            for r in self.rows:
+                db.execute('insert into photos values(?,?,?,?)',
+                           (r['path'],r['size'],r['mtime'],struct.pack('ff', .8, .1)))
+        with patch.object(app.visual_search,'DB',db_path):
+            stamp = app.item(key)['version']
+            code, result, _ = call('/api/similar', dict(id=key,version=stamp))
+            self.assertEqual(code,200)
+            self.assertEqual(json.loads(result)['matches'],
+                             [dict(id=self.ids[0],version=self.rows[0]['version'])])
+            self.assertEqual(call('/api/similar',dict(id=key,version='old'))[0],400)
         old = url+'?v='+app.item(key)['version']
         code, red, headers = call(old)
         self.assertEqual(code, 200)
@@ -338,6 +353,18 @@ class BatchTests(unittest.TestCase):
                 handler.path = path
                 return handler.do_GET()
             self.assertEqual(get('/catalog'),(200,[row]))
+            state.search_lock = threading.Lock()
+            sample = dict(source=row['id'],version=row['version'],matches=[])
+            with patch.object(self.app,'similar',return_value=sample) as search:
+                self.assertIn('error',get('/similar/'+row['tag'])[1])
+                self.assertIn('error',get('/similar/'+rowkey+'0')[1])
+                self.assertEqual(get('/similar/'+rowkey),(200,sample))
+                search.assert_called_once_with(row['id'],row['version'])
+                state.sync_job='test'
+                self.assertEqual(get('/similar/'+rowkey)[0],404)
+                state.sync_job=None
+                with patch.dict(handler.headers,Authorization=''):
+                    self.assertEqual(get('/similar/'+rowkey)[0],401)
             self.assertEqual(get('/verify/start')[0],426)
             self.assertEqual(get('/verify/confirm/old')[0],426)
             self.assertEqual(get('/batch/'+row['tag'])[0],200)

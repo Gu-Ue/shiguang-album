@@ -1,9 +1,9 @@
 use super::*;
 pub fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(137, 211, 182)
+        Color32::from_rgb(137, 219, 208)
     } else {
-        Color32::from_rgb(18, 101, 77)
+        Color32::from_rgb(32, 106, 99)
     }
 }
 pub fn album_label(path: &str) -> &str {
@@ -35,9 +35,9 @@ pub fn glow(u: &Ui, r: Rect, t: f32, round: u8) {
 }
 pub fn muted(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(171, 194, 183)
+        Color32::from_rgb(179, 196, 202)
     } else {
-        Color32::from_rgb(85, 110, 99)
+        Color32::from_rgb(88, 106, 111)
     }
 }
 pub fn title(ui: &mut Ui, title: &str) {
@@ -50,7 +50,7 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
     } else if r.width() > r.height() + 1. {
         18
     } else {
-        13
+        16
     };
     p.rect_filled(r, round, ui.visuals().faint_bg_color);
     let key = images.versioned(key);
@@ -76,6 +76,13 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
             ui.visuals().weak_text_color(),
         );
     }
+}
+fn count_label(u: &mut Ui, label: String) {
+    let ink = muted(u);
+    Frame::new().fill(u.visuals().widgets.inactive.weak_bg_fill).corner_radius(12)
+        .inner_margin(Margin::symmetric(9, 3)).show(u, |u| {
+            u.label(RichText::new(label).size(13.).color(ink));
+        });
 }
 fn check(p: &Painter, center: Pos2, color: Color32) {
     let line = Stroke::new(1.9_f32, color);
@@ -143,13 +150,16 @@ fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
     if active || resp.hovered() {
         p.rect_filled(
             r,
-            10,
+            15,
             if active {
-                accent(ui).gamma_multiply(0.16)
+                if ui.visuals().dark_mode { Color32::from_rgb(38, 65, 66) } else { Color32::from_rgb(215, 233, 229) }
             } else {
                 ui.visuals().widgets.hovered.weak_bg_fill
             },
         );
+    }
+    if active {
+        p.rect_filled(Rect::from_center_size(r.left_center()+vec2(3., 0.), vec2(3., 17.)), 2, accent(ui));
     }
     let (icon, label) = s.split_once("     ").unwrap_or(("", s));
     p.text(
@@ -163,7 +173,7 @@ fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
         r.left_center() + vec2(46., 0.),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(16.),
+        if active {heading(16.)} else {FontId::proportional(16.)},
         color,
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -173,14 +183,14 @@ impl App {
         self.focus_rect = None;
         let dark = c.style().visuals.dark_mode;
         let bg = if dark {
-            Color32::from_rgb(19, 25, 23)
+            Color32::from_rgb(18, 23, 27)
         } else {
-            Color32::from_rgb(252, 252, 249)
+            Color32::from_rgb(250, 251, 250)
         };
         let panel = if dark {
-            Color32::from_rgb(25, 34, 31)
+            Color32::from_rgb(27, 34, 39)
         } else {
-            Color32::from_rgb(239, 244, 240)
+            Color32::from_rgb(239, 244, 244)
         };
         c.layer_painter(LayerId::background())
             .rect_filled(c.screen_rect(), 0, panel);
@@ -230,7 +240,7 @@ impl App {
                     u.painter().text(
                         r.left_center() + vec2(44., 0.),
                         Align2::LEFT_CENTER,
-                        "时光相册    /    原生版",
+                        "本机图库",
                         FontId::proportional(14.),
                         accent(u),
                     );
@@ -370,7 +380,7 @@ impl App {
                     });
             }
             CentralPanel::default()
-                .frame(Frame::new().fill(bg).inner_margin(Margin::symmetric(
+                .frame(Frame::new().fill(bg).corner_radius(CornerRadius {nw: 23, ..Default::default()}).inner_margin(Margin::symmetric(
                     if c.screen_rect().width() > 1100. {
                         32
                     } else {
@@ -464,6 +474,8 @@ impl App {
             } else {
                 t
             }
+        } else if self.mode == Visual && self.rank.is_some() && self.visual.is_empty() {
+            "相似照片".into()
         } else if !self.album.is_empty() {
             album_label(&self.album).to_owned()
         } else if !self.folder.is_empty() {
@@ -492,9 +504,9 @@ impl App {
             )
             .on_hover_text(name);
             if list {
-                u.colored_label(muted(u), format!("{} 项", self.filtered.len()));
+                count_label(u, format!("{} 项", self.filtered.len()));
             } else if self.mode == Albums && self.search.is_empty() {
-                u.colored_label(muted(u), format!("{} 个相册", self.albums.len()));
+                count_label(u, format!("{} 个相册", self.album_cards.len()));
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if list || self.mode == Albums {
@@ -601,7 +613,7 @@ impl App {
                         .hint_text(if self.mode == People && self.person.is_empty() {
                             "搜索人物名字"
                         } else {
-                            "搜索文件名、文件夹、日期或文件类型"
+                            "文件名、地点、日期，试试“往年今日”"
                         })
                         .desired_width(360.),
                 );
@@ -613,6 +625,10 @@ impl App {
                     self.searching = false;
                     self.search.clear();
                     self.rebuild()
+                }
+                if self.mode != People && u.available_width() > 195. && u.button("往年今日").clicked() {
+                    self.search = "往年今日".into();
+                    self.rebuild();
                 }
                 if u.button("清除").clicked() {
                     self.search.clear();
@@ -895,28 +911,22 @@ impl App {
                         u.clip_rect()
                             .intersect(Rect::from_min_size(pos, vec2(width, 49.))),
                     );
-                    let txt = if !names && label.len() >= 10 && label.is_char_boundary(10) {
-                        format!("{}{}", date_label(&label[..10]), &label[10..])
+                    let (date, place) = label.split_once("    ·    ").unwrap_or((label, ""));
+                    let text = if !names && date.len() == 10 {
+                        date_label(date)
                     } else {
-                        label.clone()
+                        date.to_owned()
                     };
                     let r = painter.text(
                         pos + vec2(1., 20.),
                         Align2::LEFT_CENTER,
-                        txt,
-                        FontId::proportional(16.),
-                        if names {
-                            accent(u)
-                        } else {
-                            u.visuals().strong_text_color()
-                        },
+                        text,
+                        heading(16.),
+                        if names {accent(u)} else {u.visuals().text_color()},
                     );
-                    if r.right() + 15. < pos.x + width {
-                        painter.hline(
-                            r.right() + 15.0..=pos.x + width,
-                            pos.y + 20.,
-                            u.visuals().widgets.noninteractive.bg_stroke,
-                        );
+                    if !place.is_empty() {
+                        painter.text(r.right_center() + vec2(15., 0.), Align2::LEFT_CENTER,
+                            format!("\u{e707}  {place}"), FontId::proportional(14.), muted(u));
                     }
                 };
                 let k = lay.days.partition_point(|&idx| lay.rows[idx].2 <= v.min.y);
@@ -952,6 +962,7 @@ impl App {
                             pos + vec2((j - a) as f32 * (lay.cell + 10.), 0.),
                             Vec2::splat(lay.cell),
                         );
+                        if !r.intersects(clip) { continue; }
                         let response = u
                             .interact(r.intersect(clip), u.id().with(&p.id), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
@@ -964,12 +975,12 @@ impl App {
                             u.ctx()
                                 .animate_bool_with_time(response.id, response.hovered(), 0.12);
                         if t > 0. {
-                            glow(u, r, t, 13)
+                            glow(u, r, t, 16)
                         }
                         if selected {
                             u.painter().rect_stroke(
                                 r,
-                                13,
+                                16,
                                 Stroke::new(3.0_f32, accent(u)),
                                 StrokeKind::Inside,
                             );
@@ -980,7 +991,7 @@ impl App {
                                 center,
                                 11.,
                                 if selected {
-                                    Color32::from_rgb(12, 112, 83)
+                                    Color32::from_rgb(30, 110, 103)
                                 } else {
                                     Color32::from_black_alpha(100)
                                 },
@@ -991,14 +1002,26 @@ impl App {
                             }
                         }
                         if p.video || names && self.rank.is_none() {
-                            let r2 = Rect::from_min_max(r.left_bottom() - vec2(0., 27.), r.max);
-                            u.painter()
-                                .rect_filled(r2, 5, Color32::from_black_alpha(153));
                             let mut caption = if p.video {
-                                format!("\u{e768} {:02}:{:02} ", p.secs / 60, p.secs % 60)
+                                let t = p.secs;
+                                let time = match t {
+                                    0 => "视频".to_owned(),
+                                    1..=3599 => format!("{:02}:{:02}", t / 60, t % 60),
+                                    _ => format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
+                                };
+                                format!("\u{e768} {time}")
                             } else {
                                 String::new()
                             };
+                            let r2 = if names && self.rank.is_none() {
+                                if p.video {caption.push_str("  ");}
+                                Rect::from_min_max(r.left_bottom() + vec2(6., -32.), r.max - vec2(6., 6.))
+                            } else {
+                                let width = u.painter().layout_no_wrap(caption.clone(),
+                                    FontId::proportional(12.),Color32::WHITE).size().x + 18.;
+                                Rect::from_min_max(r.max - vec2(width+8., 32.), r.max - vec2(8., 8.))
+                            };
+                            u.painter().rect_filled(r2, 10, Color32::from_black_alpha(169));
                             if names && self.rank.is_none() {
                                 let mut count = p.name.chars().count();
                                 let measure = |txt: &str| {
@@ -1175,7 +1198,7 @@ impl App {
                         }
                         last = y;
                         u.painter().text(
-                            pos2(line.right() - 10., y),
+                            pos2(line.right() - 12., y),
                             Align2::RIGHT_CENTER,
                             k.chars()
                                 .take(if marks.len() > 12 { 4 } else { 7 })
@@ -1186,7 +1209,7 @@ impl App {
                     }
                     let y = line.top() + active as f32 / count * line.height();
                     u.painter().rect_filled(
-                        Rect::from_center_size(pos2(line.right(), y), vec2(10., 25.)),
+                        Rect::from_center_size(pos2(line.right(), y), vec2(7., 23.)),
                         5,
                         accent(u),
                     );

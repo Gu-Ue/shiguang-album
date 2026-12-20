@@ -30,6 +30,8 @@
 !/本地相册/手机端/AndroidManifest.xml
 !/本地相册/手机端/KeepSelectionTest.java
 !/本地相册/手机端/PageMotionTest.java
+!/本地相册/手机端/PhotoMotionTest.java
+!/本地相册/手机端/AlbumQueryTest.java
 !/本地相册/手机端/VersionKeyTest.java
 !/本地相册/手机端/src/VersionKey.java
 !/本地相册/手机端/build.py
@@ -41,6 +43,8 @@
 !/本地相册/手机端/src/MonthRail.java
 !/本地相册/手机端/src/NavIcon.java
 !/本地相册/手机端/src/PageMotion.java
+!/本地相册/手机端/src/PhotoMotion.java
+!/本地相册/手机端/src/AlbumQuery.java
 !/本地相册/手机端/src/Space.java
 !/本地相册/手机端/src/Tunnel.java
 !/本地相册/手机端/src/Vault.java

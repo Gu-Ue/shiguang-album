@@ -1,10 +1,11 @@
 import os,sys
 """Paired OPPO one-click sync. Phone access is read-only except Android private previews."""
 from pathlib import Path
-import sys,subprocess,tempfile,shlex,json,re,time,secrets,msvcrt,urllib.request,datetime,collections
+import sys,subprocess,tempfile,shlex,json,re,time,secrets,msvcrt,urllib.request,datetime
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'手机端'))
 import app,bridge,documents,相册备份 as backup
+from import_checks import CopyIndex
 STATE=app.DATA/'手机导入'
 LIB=app.ROOT/app.PHONE
 ADB=Path(os.environ.get('ALBUM_ADB','adb.exe'))
@@ -18,15 +19,21 @@ def adb(*args,timeout=60,cwd=None):
 
 def media():
     for path in ['images/media','video/media']:
-        rows=adb('shell','content query --uri content://media/external_primary/'+path+' --projection _id:_size:date_modified:is_pending:is_trashed:_data')
+        cmd='content query --uri content://media/external_primary/'+path+' --projection _id:_size:date_modified:is_pending:is_trashed:'
+        try:
+            rows=adb('shell',cmd+'generation_modified:_data')
+        except OSError:
+            rows=''
+        if not rows.startswith(('Row:','No result found.')):
+            rows=adb('shell',cmd+'_data')
         if rows=='No result found.':continue
         if not rows:raise IOError('未能读取安卓相册')
         for row in rows.splitlines():
             if not row.strip():continue
-            m=re.fullmatch(r'Row: \d+ _id=(\d+), _size=(\d+), date_modified=(\d+), is_pending=(\d+), is_trashed=(\d+), _data=/storage/emulated/0/(.+)',row)
+            m=re.fullmatch(r'Row: \d+ _id=(\d+), _size=(\d+), date_modified=(\d+), is_pending=(\d+), is_trashed=(\d+), (?:generation_modified=(\d+|NULL), )?_data=/storage/emulated/0/(.+)',row)
             if not m:raise ValueError('安卓媒体记录异常，请解锁手机重试')
             if m[4]!='0' or m[5]!='0':continue
-            yield m[6],int(m[2]),int(m[3]),m[1]
+            yield m[7],int(m[2]),int(m[3]),m[1],int(m[6]) if m[6] and m[6].isdigit() else None
 
 def transfer():
     import trash_cleanup as trash
@@ -35,13 +42,12 @@ def transfer():
     marks={p.name.split('.')[0] for p in trash.marker_dir(app.TRASH).glob('*.skip')}
     db=STATE/'已校验.json'
     known=json.loads(db.read_text('utf8')) if db.exists() else {}
-    sizes=collections.defaultdict(list)
-    for f,st in app.media_files():sizes[st.st_size].append(f)
+    copies=CopyIndex(app.ROOT,app.media_files())
     rows=list(media())
     print('手机相册中有',len(rows),'项，正在核对…',flush=True)
     count=skipped=failed=total=other=0
     errors=[]
-    for rel,size,mtime,mid in rows:
+    for rel,size,mtime,mid,generation in rows:
         try:
             parts=rel.split('/')
             if Path(rel).suffix.lower() not in app.EXTS:
@@ -53,18 +59,17 @@ def transfer():
             remote='/storage/emulated/0/'+rel
             key=f'{mid}|{rel}|{size}|{mtime}'
             prior=known.get(key)
-            if prior:
-                dst=app.ROOT/prior['target']
-                if dst.is_file() and dst.resolve().is_relative_to(app.ROOT) and backup.stamp(dst)==prior['stat']:
-                    skipped+=1
-                    continue
+            if copies.unchanged(prior,generation,size) and prior['sha256'] not in marks:
+                skipped+=1
+                continue
             h=adb('shell','sha256sum '+shlex.quote(remote),timeout=600).split()[0]
             if not re.fullmatch('[a-f0-9]{64}',h):raise IOError('手机原件校验失败')
             if h in marks and trash.blocked(app.TRASH,h):
                 excluded.append(rel)
                 continue
-            dst=next((x for x in sizes[size] if backup.digest(x)==h),None)
-            if dst is None:
+            dst,version=copies.find(size,h)
+            added=dst is None
+            if added:
                 dst=f;i=1
                 while dst.exists():
                     i+=1;dst=f.with_name(f.stem+f' (导入 {i})'+f.suffix)
@@ -72,15 +77,15 @@ def transfer():
                 with tempfile.TemporaryDirectory(dir=STATE) as folder:
                     tmp=Path(folder)/'copy.bin'
                     adb('pull','-a',remote,tmp.name,cwd=folder,timeout=3600)
-                    if tmp.stat().st_size!=size or backup.digest(tmp)!=h:raise IOError('传输校验不通过')
+                    version=copies.check_download(tmp,dst,size,h)
                     with trash.exclusive(app.TRASH):
                         if trash.blocked(app.TRASH,h):
                             excluded.append(rel)
                             continue
                         tmp.rename(dst)
-                count+=1;total+=size;sizes[size].append(dst)
+            known[key]=copies.record(dst,h,generation,version,added)
+            if added:count+=1;total+=size
             else:skipped+=1
-            known[key]=dict(target=dst.relative_to(app.ROOT).as_posix(),stat=backup.stamp(dst),sha256=h)
             if (count+skipped)%50==0:backup.save(db,known)
         except Exception as e:
             failed+=1;errors.append([rel,str(e)])

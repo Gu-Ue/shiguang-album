@@ -1,6 +1,12 @@
 # 时光相册
 
-Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版用 Qt WebEngine 加载网页，原生版用 Rust 和 egui 绘制界面，视频播放仍调用 Qt。两版使用同一份原件、人物分组和索引。
+Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版用 Qt WebEngine 加载网页，原生版用 Rust 和 egui 绘制界面，常用视频优先通过 Windows 播放，兼容播放使用 Qt。两版使用同一份原件、人物分组和索引。
+
+## 看照片与找照片
+
+- 在手机同一张照片的缩略图上双指张开可看大图。跨缩略图捏合或张开可调整列数。在大图上单击隐藏工具栏，双击放大，双指可随焦点缩放。轻微缩小后松手会回弹，继续捏合或向下拖动可回到当前照片所在的位置。
+- 搜索可输入「今天」「昨天」「往年今日」或「2025年10月18日」，也能加上地点或相册名，用空格分隔。往年今日只保留过去同月同日的记录。
+- 电脑原生版与手机在照片详情中提供「查找相似照片」，Qt 版从查看器的更多菜单进入。它使用电脑已有的画面索引，最多列出 60 张其他照片。手机第一次查某张照片需连接已配对的电脑。断开后，有效缓存仍可用，已变更的预览会被过滤掉。
 
 ## 运行
 
@@ -26,7 +32,7 @@ cargo run --release --locked --manifest-path .\本地相册\原生端\Cargo.toml
 
 ```powershell
 Set-Location .\本地相册
-python -m unittest -v test_versions test_thumbnails test_visual_worker test_people_isolation
+python -m unittest -v test_search_precision test_import_checks test_versions test_thumbnails test_visual_worker test_people_isolation
 python test_cross_review.py
 ```
 
@@ -42,7 +48,7 @@ python test_cross_review.py
 
 ## Android 客户端
 
-源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和两组测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
+源码位于「本地相册/手机端」，包括 Manifest、Java 源文件、图标、亮暗主题和六组逻辑测试。支持 Android 8.0 及以上版本。构建脚本针对 Windows，无需 Gradle。
 
 1. 先安装根目录 requirements.txt 中的 Python 依赖。将 ALBUM_JAVA 或 JAVA_HOME 指向 JDK 11 根目录。
 2. 将 ALBUM_ANDROID_TOOLS 指向本机的构建工具目录。该目录下需要 platform.jar（Android API 33 的 android.jar），以及 android-13 子目录，内含 aapt2.exe、zipalign.exe、core-lambda-stubs.jar、lib/d8.jar、lib/apksigner.jar 和配套依赖。未设置时默认使用手机端下的 tools。
@@ -50,13 +56,14 @@ python test_cross_review.py
 
 首次构建会在当前用户的 LOCALAPPDATA 下的 ShiguangAlbum 目录中生成本机身份和安卓签名材料。请在提供相册服务的电脑上构建。保管好原签名和密码，更新已安装的应用需要沿用原签名。不要将这些文件、生成的 Pin.java、预览包、安装包或设备记录提交到仓库。
 
-在「本地相册/手机端」中执行以下命令可以独立测试批量选择和翻页逻辑。
+在「本地相册/手机端」中执行以下命令可以独立测试批量选择、翻页、缩放、搜索、外观与预览版本。
 
 ```powershell
 New-Item -ItemType Directory -Force build
-javac -encoding UTF-8 -d build src/KeepSelection.java src/PageMotion.java KeepSelectionTest.java PageMotionTest.java
-java -cp build org.shiguang.album.KeepSelectionTest
-java -cp build org.shiguang.album.PageMotionTest
+$cases = 'KeepSelection','PageMotion','PhotoMotion','AlbumQuery','Appearance','VersionKey'
+$sources = foreach ($case in $cases) { "src/$case.java"; "$($case)Test.java" }
+javac -encoding UTF-8 -d build $sources
+foreach ($case in $cases) { java -cp build "org.shiguang.album.$($case)Test" }
 ```
 
 ## 桌面操作

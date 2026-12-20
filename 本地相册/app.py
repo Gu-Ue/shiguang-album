@@ -201,6 +201,15 @@ def item(key):
         if key not in INDEX: raise ValueError('文件不存在，请刷新相册')
         return INDEX[key].copy()
 
+def similar(key,stamp):
+    with LOCK:
+        row=item(key)
+        items=INDEX.copy()
+    if not stamp or row.get('version')!=stamp or row['video']:
+        raise ValueError('请选择当前版本的照片，必要时请重新扫描并同步')
+    fv.check(safe_path(row['path']),key,stamp)
+    return visual_search.similar_photos(items,key,stamp)
+
 def write_thumbnail(p, video, out):
     if video:
         import imageio_ffmpeg
@@ -468,6 +477,8 @@ class Handler(BaseHTTPRequestHandler):
                     with people.lock:
                         result=person_change(self.path,body)
                 return self.send_json(result)
+            if self.path == '/api/similar':
+                return self.send_json(similar(body.get('id'),body.get('version')))
             if self.path == '/api/visual':
                 if not ENGINE: raise ValueError('画面搜索未启用')
                 return self.send_json(ENGINE.query(body['text']))

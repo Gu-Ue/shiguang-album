@@ -193,12 +193,12 @@ impl App {
         let visuals = &c.style().visuals;
         let dark = visuals.dark_mode;
         let canvas = if dark {
-            Color32::from_rgb(16, 21, 18)
+            Color32::from_rgb(16, 20, 23)
         } else {
             visuals.extreme_bg_color
         };
         let bar = if dark {
-            Color32::from_rgb(18, 28, 25)
+            Color32::from_rgb(27, 34, 39)
         } else {
             visuals.window_fill
         };
@@ -333,7 +333,7 @@ impl App {
                         });
                     });
                     u.separator();
-                    let reserved = if video { 102. } else { 56. };
+                    let reserved = 102.;
                     ScrollArea::vertical()
                         .id_salt(&id)
                         .max_height((u.available_height() - reserved).max(40.))
@@ -362,6 +362,11 @@ impl App {
                             }
                         });
                     u.separator();
+                    if !video && !self.sample
+                        && u.add_enabled(self.busy.is_empty(), Button::new("查找相似照片")).clicked()
+                    {
+                        self.post("similar", json!({"id":id,"version":self.photos[idx].version}));
+                    }
                     if video
                         && u.button(if self.movie.is_some() {
                             "备用播放"
@@ -550,6 +555,7 @@ impl App {
                 if self.images.full != path {
                     self.images.clear_large();
                     self.images.full = path.clone();
+                    self.images.requested_at = Instant::now();
                 }
                 let ready = if name.to_lowercase().ends_with(".gif") {
                     self.images.animate(c, &id)
@@ -614,13 +620,26 @@ impl App {
                             self.images.retry()
                         }
                     } else {
-                        u.painter().text(
-                            r.center_top() + vec2(0., 16.),
-                            Align2::CENTER_CENTER,
-                            "正在加载高清照片…",
-                            FontId::proportional(14.),
-                            accent(u),
-                        );
+                        // Avoid flashing a message over the preview on every quick page turn.
+                        let wait = Duration::from_millis(180)
+                            .saturating_sub(self.images.requested_at.elapsed());
+                        if preview.is_some() && !wait.is_zero() {
+                            c.request_repaint_after(wait);
+                        } else {
+                            let badge = Rect::from_center_size(
+                                r.center_top() + vec2(0., 27.),
+                                vec2(148., 32.),
+                            );
+                            let painter = u.painter_at(r);
+                            painter.rect_filled(badge, 16, Color32::from_black_alpha(174));
+                            painter.text(
+                                badge.center(),
+                                Align2::CENTER_CENTER,
+                                "正在加载高清照片…",
+                                FontId::proportional(14.),
+                                Color32::WHITE,
+                            );
+                        }
                     }
                 }
                 if !self.sample {

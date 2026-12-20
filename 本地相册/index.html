@@ -103,16 +103,16 @@ body.dated #content{padding-right:60px}.tile{scroll-margin-top:15px}.grid{gap:8p
 /* Library shell */
 /* Shared desktop scale. Leave the viewer canvas and image colors untouched. */
 :root{
- color-scheme:light;--bg:#fcfbf7;--panel:#fff;--sidebar:#f2f2eb;--soft:#efefe8;--hover:#e7efe8;
- --line:#dce2d9;--ink:#18392f;--muted:#53695f;--green:#185f4b;--accent:#18664f;--on-accent:#fff;
+ color-scheme:light;--bg:#fafbfa;--panel:#fff;--sidebar:#eff4f4;--soft:#ebf1f0;--hover:#d8e8e5;
+ --line:#dce6e5;--ink:#232e33;--muted:#586a6f;--green:#206a63;--accent:#206a63;--on-accent:#fff;
  --sun:#e0a252;--mist:color-mix(in srgb,var(--accent) 11%,var(--bg));
  --elev:0 10px 32px #15392d1a,0 2px 5px #132f2609;
- --edge:222px;--thumb:185px;--grid-gap:10px;--photo-radius:13px;--cover-radius:18px;
+ --edge:222px;--thumb:185px;--grid-gap:10px;--photo-radius:16px;--cover-radius:19px;
  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s6:24px;--caption:14px;--body:16px;--day:18px;--heading:28px
 }
 :root[data-theme=dark]{
- color-scheme:dark;--bg:#131917;--panel:#1b2521;--sidebar:#18211d;--soft:#242e2a;--hover:#2b3b34;
- --line:#35433d;--ink:#ecf3ef;--muted:#b2c3ba;--green:#89d3b6;--accent:#89d3b6;--on-accent:#092e24;
+ color-scheme:dark;--bg:#12171b;--panel:#1e252a;--sidebar:#1b2227;--soft:#2b363c;--hover:#35474c;
+ --line:#354349;--ink:#eff3f6;--muted:#b3c4ca;--green:#89dbd0;--accent:#89dbd0;--on-accent:#092e24;
  --sun:#f0bb79;--elev:0 16px 52px #0006,0 2px 5px #0002
 }
 body{font-size:var(--body);font-family:"Microsoft YaHei UI","Segoe UI",sans-serif}
@@ -122,11 +122,11 @@ body{font-size:var(--body);font-family:"Microsoft YaHei UI","Segoe UI",sans-seri
 aside{width:var(--edge);display:flex;flex-direction:column;overflow:hidden;background:var(--sidebar);border:none;padding:28px 14px 15px}
 .brand{display:flex;align-items:center;gap:12px;padding:0 10px;margin:0 0 28px;font-size:22px;white-space:nowrap}
 .navScroll{overflow:auto;scrollbar-width:thin;flex:1;min-height:0}
-.nav,#guide,#folders summary{display:flex;align-items:center;gap:15px;font-weight:500;min-height:48px;padding:10px 15px;font-size:16px;color:#324b41;background:none;margin:3px 0;border-radius:13px}
+.nav,#guide,#folders summary{display:flex;align-items:center;gap:15px;font-weight:500;min-height:48px;padding:10px 15px;font-size:16px;color:var(--ink);background:none;margin:3px 0;border-radius:13px}
 #folders summary{cursor:pointer;list-style:none}
 #folders summary span{margin-left:auto}#folders[open] summary span{transform:rotate(180deg)}
 .nav:hover,#guide:hover,#folders summary:hover{background:#e1ebe2}
-.nav.active{color:#114e40;background:#d5e6d9;font-weight:650}
+.nav.active{color:var(--accent);background:#d7e9e5;font-weight:650}
 i[data-symbol]{display:inline-grid;place-items:center;flex:none;width:21px;height:21px}
 .navBreak,.navFoot{border-top:1px solid var(--line)}
 .navBreak{margin:15px 13px}.navFoot{padding-top:10px;margin-top:10px}
@@ -190,7 +190,7 @@ body.dated #content{padding-right:60px}
 .datehead h2{font-size:var(--day);white-space:nowrap}
 .datehead span{color:var(--muted);font-size:var(--caption);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:60%}
 .datehead svg{vertical-align:-2px;margin-right:var(--s1)}
-.datehead:after{content:'';flex:1;height:1px;background:var(--line);min-width:12px;margin-left:6px}
+.datehead:after{content:none}
 @media(max-width:700px){.datehead h2{font-size:16px}.datehead span{max-width:40%}}
 #hub{width:min(496px,94vw);padding:26px;border:0;border-radius:26px;color:#16382f;max-height:92vh;overflow:auto;background:#fff}
 #hub::backdrop{background:#0d231d66;backdrop-filter:blur(4px)}
@@ -225,7 +225,7 @@ body.dated #content{padding-right:60px}
 :root[data-theme=dark] button:focus-visible,:root[data-theme=dark] input:focus-visible,:root[data-theme=dark] select:focus-visible,:root[data-theme=dark] summary:focus-visible{outline-color:var(--green)}
 :root[data-theme=dark] .nav,:root[data-theme=dark] #guide,:root[data-theme=dark] #folders summary,:root[data-theme=dark] .plain,:root[data-theme=dark] .tool,:root[data-theme=dark] .album,:root[data-theme=dark] .face,:root[data-theme=dark] #guideSkip{background:transparent;color:var(--ink)}
 :root[data-theme=dark] .nav:hover,:root[data-theme=dark] #guide:hover,:root[data-theme=dark] #folders summary:hover,:root[data-theme=dark] .tool:hover,:root[data-theme=dark] .album:hover,:root[data-theme=dark] .face:hover,:root[data-theme=dark] .plain:hover,:root[data-theme=dark] #guideSkip:hover{background:var(--hover)}
-:root[data-theme=dark] .nav.active,:root[data-theme=dark] #phoneHub.active,:root[data-theme=dark] #targetFaces [aria-pressed=true],:root[data-theme=dark] #hub .linkHero,:root[data-theme=dark] #hub #shareBtn.on,:root[data-theme=dark] #hub #wireRead{background:#203e34;color:#a6efd1}
+:root[data-theme=dark] .nav.active,:root[data-theme=dark] #phoneHub.active,:root[data-theme=dark] #targetFaces [aria-pressed=true],:root[data-theme=dark] #hub .linkHero,:root[data-theme=dark] #hub #shareBtn.on,:root[data-theme=dark] #hub #wireRead{background:#264142;color:#a0e7db}
 :root[data-theme=dark] .navFoot,:root[data-theme=dark] .navBreak,:root[data-theme=dark] #hub details,:root[data-theme=dark] #hub select,:root[data-theme=dark] #visualForm,:root[data-theme=dark] #visualQuery,:root[data-theme=dark] .tool{border-color:var(--line)}
 :root[data-theme=dark] .primary,:root[data-theme=dark] #hub .mainLink,:root[data-theme=dark] .tile.selected .check,:root[data-theme=dark] #targetFaces [aria-pressed=true]::after{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 :root[data-theme=dark] .primary:hover,:root[data-theme=dark] #hub .mainLink:hover{background:#a4ebd0}
@@ -450,6 +450,21 @@ body.sidebarClosed:not(.guiding){--edge:0px}
 /* Maintain legibility of dark navigation and secondary controls. */
 :root[data-theme=dark] :is(.nav:not(.active),#guide,#folders summary,#phoneHub:not(.active),#manage,#showSearch,#display){color:#fff;font-weight:550}
 :root[data-theme=dark] :is(#count,#showSearch kbd,.nav:not(.active) small){color:#d4e2da}
+/* A single quiet surface for photos, with compact persistent selection cues. */
+.nav.active{position:relative}
+.nav.active:before{content:"";position:absolute;left:2px;top:50%;transform:translateY(-50%);width:3px;height:17px;border-radius:2px;background:var(--accent)}
+#count:not(:empty){background:var(--soft);padding:4px 10px;border-radius:18px;font-size:13px}
+.headActions button{border-radius:22px}
+.headActions .plain:not(:hover):not([aria-expanded=true]){background:var(--soft)}
+#showSearch kbd{border-radius:7px}
+#content .badge{border-radius:11px;background:#0d151bbb}
+#content .tile:hover img{transform:scale(1.012)}
+#content .tile:not(.selected):hover:after{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent)}
+#memory{font-size:14px;white-space:nowrap;border:0;border-radius:18px;padding:8px 13px;color:var(--green);background:var(--panel)}
+#memory:hover{background:var(--hover)}
+body:has(#search[placeholder="搜索人物名字"]) #memory{display:none}
+@media(max-width:680px){#memory{display:none}}
+@media(prefers-reduced-motion:reduce){#content .tile:hover img{transform:none}}
 </style>
 
 <body class="starting">
@@ -580,7 +595,7 @@ body.sidebarClosed:not(.guiding){--edge:0px}
     <button id="select" class="primary">选择</button><button id="all" hidden>全选结果</button>
    </div>
   </div>
-  <div class="search" hidden><i data-symbol="find"></i><input type="search" id="search" placeholder="文件名、相册、日期或视频" aria-label="搜索相册"><button id="clear" aria-label="清空并收起搜索" title="清空并收起搜索 (Esc)">✕</button></div>
+  <div class="search" hidden><i data-symbol="find"></i><input type="search" id="search" placeholder="文件名、相册、地点、日期或视频" aria-label="搜索相册"><button id="memory" type="button">往年今日</button><button id="clear" aria-label="清空并收起搜索" title="清空并收起搜索 (Esc)">✕</button></div>
   <div class="desc" id="subtitle" role="status">正在读取相册…</div>
  </div>
  <form id="visualForm" hidden><div><input type="search" id="visualQuery" maxlength="150" autocomplete="off" aria-label="描述要找的照片" placeholder="例如，海边日落、多人合照"><button class="primary" id="runSearch">搜索画面</button><button type="button" id="resetVisual">重置</button></div><span id="visualStatus" role="status"></span></form>
@@ -590,7 +605,7 @@ body.sidebarClosed:not(.guiding){--edge:0px}
 <div class="selectionbar" id="selectionbar" hidden><b id="selectedCount" role="status"></b><button hidden id="batchAdd">添加到人物</button><button hidden id="assignPerson">归到其他人物</button><button hidden id="removePerson">移出此人物</button><button id="move">移动到相册</button><button id="delete" class="danger">移入回收站</button><button id="cancelSelect">取消</button></div><div class="toast" id="toast" role="status"></div>
 <dialog id="moveDialog"><h2>移动到相册</h2><p>文件会移动到选定目录。原始文件名不变，遇到同名文件时不会覆盖。</p><input id="findAlbum" type="search" placeholder="搜索已有相册" aria-label="搜索已有相册" autocomplete="off" autofocus><div id="albumSelect" role="group" aria-label="已有相册"></div><label>或输入新相册目录<input id="newAlbum" placeholder="例如：杭州/旅行"></label><footer><button onclick="document.querySelector('#moveDialog').close()">取消</button><button class="primary" id="confirmMove" disabled>移动</button></footer></dialog>
 <dialog id="deleteDialog"><h2>移入相册回收站？</h2><p id="deleteText"></p><footer><button onclick="document.querySelector('#deleteDialog').close()">取消</button><button class="primary" id="confirmDelete">移入回收站</button></footer></dialog>
-<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
+<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="similarPhoto">查找相似照片</button><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
 <dialog id="tutorial" aria-labelledby="guideTitle" aria-describedby="guideText">
 <div id="spotlight"></div><section id="guideCard"><header><span id="guideStep"></span><button id="guideSkip">跳过 ×</button></header>
 <div id="guideTrack"><div id="guideProgress"></div></div>
@@ -1237,6 +1252,27 @@ function orderedFiles(sort){
 }
 // A refreshed library supplies new objects. Old search text can be collected with them.
 const searchText=new WeakMap()
+$('#memory').onclick=()=>{
+ const input=$('#search')
+ input.value='往年今日'
+ input.dispatchEvent(new Event('input'))
+ input.focus()
+}
+function parseSearch(value,now=new Date()){
+ const pad=n=>String(n).padStart(2,'0')
+ const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())
+ const today=iso(now),yesterday=iso(new Date(now.getFullYear(),now.getMonth(),now.getDate()-1))
+ return value.trim().toLowerCase().split(/\s+/).filter(Boolean).map(word=>{
+  if(word==='往年今日'||word==='那年今日')return x=>x.date.slice(0,10)<today&&x.date.slice(4,10)===today.slice(4)
+  if(word==='今天'||word==='昨天')return x=>x.date.startsWith(word==='今天'?today:yesterday)
+  const date=/^(\d{4})年(?:(\d{1,2})月(?:(\d{1,2})[日号]?)?)?$/.exec(word)
+  if(date){
+   const prefix=date[1]+(date[2]?'-'+pad(date[2]):'')+(date[3]?'-'+pad(date[3]):'')
+   return x=>x.date.startsWith(prefix)
+  }
+  return (_,text)=>text.includes(word)
+ })
+}
 function matching(x){
  if(mode==='docs'&&!documentIds.has(x.id))return false
  if(matchIds&&!matchIds.has(x.id))return false
@@ -1245,10 +1281,10 @@ function matching(x){
  if(!terms.length)return true
  let words=searchText.get(x)
  if(words===undefined){
-  words=(x.path.replace(/^手机\/导入\//,'手机/')+' '+x.date+' '+(x.video?'视频':'照片 图片')+' '+(x.album.endsWith('/Camera')?'相机':'')+' '+albumTitle(x.album)).toLowerCase()
+  words=(x.path.replace(/^手机\/导入\//,'手机/')+' '+x.date+' '+(x.place||'')+' '+(x.video?'视频':'照片 图片')+' '+(x.album.endsWith('/Camera')?'相机':'')+' '+albumTitle(x.album)).toLowerCase()
   searchText.set(x,words)
  }
- return terms.every(k=>words.includes(k))
+ return terms.every(matches=>matches(x,words))
 }
 async function searchVisual(){
  const text=$('#visualQuery').value.trim()
@@ -1301,7 +1337,7 @@ function renderNav(){
  $('#people').classList.toggle('active',mode==='people')
  $('#peopleBack').hidden=$('#namePerson').hidden=!person
  $('#singles').hidden=mode!=='people'||!!person
- $('#search').placeholder='文件名、相册、日期或视频'
+ $('#search').placeholder='文件名、相册、地点、日期或视频'
  sources()
  $('#visual').classList.toggle('active',mode==='visual')
  $('#visualForm').hidden=mode!=='visual'
@@ -1367,7 +1403,7 @@ function tile(x){
 }
 function render(){
  matchIds=person?new Set(person.ids):null
- terms=query.trim()?query.trim().toLowerCase().split(/\s+/):[]
+ terms=parseSearch(query)
  nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(mode==='visual'&& (album||source)?albumTitle(album||source)+' · 画面搜索':album?albumTitle(album):source||labels[mode]);$('#sort option[value="name"]').disabled=mode==='dates'
 
  $('#sort').hidden=!!ranking||mode==='albums'||mode==='trash';$('#select').hidden=mode==='trash';selectionUI();$('#search').disabled=mode==='trash';if(mode==='trash')return;
@@ -1657,6 +1693,26 @@ addEventListener('resize',()=>{
  followScroll()
 })
 function fileMenu(open){$('#fileMenu').hidden=!open;$('#moreFile').setAttribute('aria-expanded',String(open))}
+let similarRequest=0
+$('#similarPhoto').onclick=async()=>{
+ const source=filtered[viewIndex], ticket=++similarRequest
+ if(!source||source.video||touring)return
+ const here=()=>ticket===similarRequest&&$('#viewer').open&&filtered[viewIndex]===source
+ $('#similarPhoto').disabled=true
+ try{
+  const data=await api('/api/similar',{id:source.id,version:source.version})
+  if(!here()||source.id!==data.source||source.version!==data.version)return
+  const ids=data.matches.filter(r=>r.version&&r.id!==source.id&&fileVersions.get(r.id)===r.version)
+  if(!ids.length){$('#details').textContent='没有可用的相似照片，请检查画面索引';return}
+  const prev=currentPage()
+  closeViewer();navigate('visual')
+  albumTrail.back.push(prev);if(albumTrail.back.length>64)albumTrail.back.shift()
+  albumTrail.forward.length=0
+  ranking=new Map(ids.map((r,i)=>[r.id,i]));visualText=source.name
+  render()
+ }catch(e){if(here())$('#details').textContent=e.message}
+ finally{if(ticket===similarRequest)$('#similarPhoto').disabled=false}
+}
 $('#moreFile').onclick=()=>fileMenu($('#fileMenu').hidden)
 $('#viewer').addEventListener('click',e=>{if(e.target.id!=='moreFile')fileMenu(false)})
 $('#viewer').addEventListener('close',()=>fileMenu(false))
@@ -1951,7 +2007,8 @@ function presentPhoto(x){
   im.src='/fit/'+pixels(stage.clientWidth-130)+'x'+pixels(stage.clientHeight)+'/'+resource(x.id)
  }else im.src=original
 }
-function openViewer(index,compatible=false){if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复适应窗口" aria-label="恢复适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open)$('#viewer').showModal()
+function openViewer(index,compatible=false){similarRequest++;$('#similarPhoto').disabled=false;if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复适应窗口" aria-label="恢复适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open)$('#viewer').showModal()
+ $('#similarPhoto').hidden=x.video
  $('#reveal').textContent='打开并选中文件'
  if(!x.video){bindZoom();presentPhoto(x)}
  if(x.video&&!touring)playMode($('#stage video'),x,compatible)

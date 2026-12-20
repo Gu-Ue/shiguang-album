@@ -158,6 +158,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/people':
             groups=app.people.list_groups(app.INDEX.copy())['groups']
             return self.reply([dict(name=g['name'],cover=g['cover'],box=g['box'],ids=g['ids']) for g in groups if g['name'] or g['edited'] or len(g['ids'])>1])
+        if self.path.startswith('/similar/'):
+            key=self.path[len('/similar/'):]
+            row=catalog_row(tags,key)
+            if not row or '-' not in key or row['video']:
+                return self.reply(dict(error='照片已变化，请先同步相册'))
+            try:
+                with st.search_lock:
+                    result=app.similar(row['id'],row['version'])
+                return self.reply(result)
+            except ValueError as exc:
+                return self.reply(dict(error=str(exc)))
+            except OSError:
+                return self.reply(dict(error='请检查电脑原件，重新扫描并同步'))
         if self.path.startswith('/find?'):
             import urllib.parse
             text=urllib.parse.parse_qs(self.path.split('?',1)[1]).get('q',[''])[0].strip()

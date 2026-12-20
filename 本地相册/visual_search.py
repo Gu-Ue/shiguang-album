@@ -1,6 +1,8 @@
 import io, os, sys, sqlite3, threading, traceback, time
 from pathlib import Path
 from contextlib import closing
+from collections import OrderedDict
+import math
 
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'数据'/'搜索依赖'))
@@ -31,8 +33,9 @@ import re
 def intent(text):
     """One inference per query. Only use counts explicitly requested by the user."""
     text=re.sub(r'^(?:请)?(?:帮我)?(?:搜一下|查找|找一下|找出|搜索)(?:一下)?','',text.strip()).strip() or text
-    compact=re.sub(r'\s+','',text)
-    match=re.fullmatch(r'([二两三四五六七八九2-9])个?人(?:的)?(?:合影|合照|合拍|集体照|合影照)',compact)
+    compact=re.sub(r'\s+','',text).translate(str.maketrans('２３４５６７８９','23456789'))
+    compact=re.sub(r'^双人','两人',compact)
+    match=re.fullmatch(r'([二两三四五六七八九2-9])(?:个?人|位)(?:的)?(?:合影|合照|合拍|集体照|合影照|照|合影照片)',compact)
     if match:
         number='零一二三四五六七八九'
         s=match[1].replace('两','二')
@@ -70,6 +73,65 @@ def rerank_people(results,number):
     ranked=sorted(enumerate(subset),key=lambda pair:pair[0]-bonus.get(pair[1][1],0))
     return [row for _,row in ranked]+results[len(subset):]
 
+def index_stamp(path):
+    try:
+        info=path.stat()
+        return info.st_ino,info.st_size,info.st_mtime_ns
+    except OSError:
+        return None
+
+
+def ranked_rows(db,keys,q,cosine=False):
+    """Stream bounded blocks. Do not keep a second copy of the photo index."""
+    import numpy as np
+    q=np.asarray(q,dtype='f').reshape(-1)
+    if not q.size or not np.isfinite(q).all():
+        raise ValueError('画面搜索暂时不可用，请重新输入关键词')
+    cursor=db.execute('select path,size,mtime,vec from photos')
+    scores=[]
+    while rows:=cursor.fetchmany(256):
+        valid=[(p,s,t,v) for p,s,t,v in rows if p in keys and keys[p][1:]==(s,t)
+               and isinstance(v,bytes) and len(v)==q.nbytes]
+        if not valid:continue
+        matrix=np.frombuffer(b''.join(row[3] for row in valid),dtype='f').reshape(len(valid),-1)
+        # Batch independent 1 x D products, preserving the original dot
+        # product order even for near ties in the ranking.
+        values=(matrix[:,None,:]@q).ravel()
+        if cosine:
+            norms=np.linalg.norm(matrix,axis=1)
+            with np.errstate(divide='ignore',invalid='ignore'):
+                values=values/norms
+        values=values.tolist()
+        scores.extend((value,keys[p][0],s,t,p) for (p,s,t,_),value in zip(valid,values) if math.isfinite(value))
+    scores.sort(reverse=True)
+    return scores
+
+
+def similar_photos(items,key,stamp):
+    """Image-to-image search using only the existing index, even with the model unloaded."""
+    import numpy as np
+    source=items.get(key)
+    if not source or source['video'] or not stamp or source.get('version')!=stamp:
+        raise ValueError('照片版本已变化，请刷新相册或同步后再试')
+    keys={x['path']:(k,x['size'],x['mtime']) for k,x in items.items()
+          if k!=key and not x['video'] and x.get('version')}
+    try:
+        with closing(sqlite3.connect(DB.as_uri()+'?mode=ro',uri=True,timeout=.5)) as db,db:
+            db.execute('begin')
+            row=db.execute('select vec from photos where path=? and size=? and mtime=?',
+                           (source['path'],source['size'],source['mtime'])).fetchone()
+            if not row or not isinstance(row[0],bytes) or not row[0] or len(row[0])%4:
+                raise ValueError('这张照片还没有画面索引，请完成扫描后再试')
+            vector=np.frombuffer(row[0],dtype='f')
+            norm=np.linalg.norm(vector)
+            if not np.isfinite(norm) or norm<=0:raise ValueError('这张照片的画面索引不可用')
+            scores=ranked_rows(db,keys,vector/norm,cosine=True)
+    except sqlite3.Error as exc:
+        raise ValueError('画面索引暂不可用，请检查电脑端的扫描进度') from exc
+    return dict(source=key,version=stamp,
+                matches=[dict(id=k,version=items[k]['version']) for _,k,*_ in scores[:60]])
+
+
 class Search:
     retry_delays=(1, 3, 10)
     idle_poll=10
@@ -77,6 +139,8 @@ class Search:
     def __init__(self):
         self.status={'done':0,'total':0,'failed':0}
         self.lock=threading.Lock()
+        self._result_lock=threading.Lock()
+        self._answers=OrderedDict()
         self.session=None
         self._tokenizer=None
         self.last_use=0.0
@@ -93,7 +157,9 @@ class Search:
         retry_rows=(status['failed'] and not status.get('error')
                     and status['done']+status['failed']==len(current))
         if current!=self.keys or retry_rows:
-            self.keys=current
+            with self._result_lock:
+                self.keys=current
+                self._answers.clear()
             self.wake.set()
 
     # Cache lookups and idle browsing must not instantiate the inference runtime.
@@ -123,6 +189,8 @@ class Search:
             if time.monotonic()-self.last_use>=self.idle_seconds:
                 self.session=None
                 self._tokenizer=None
+                with self._result_lock:
+                    self._answers.clear()
 
     def worker(self):
         # An update during a backoff interrupts the wait and starts a fresh batch.
@@ -197,15 +265,30 @@ class Search:
         import numpy as np
         if not self.status['done']: raise ValueError(self.status.get('error','正在准备画面索引，请稍后再搜'))
         text,number=intent(text[:150])
-        ids=self.tokenizer.encode(text).ids
-        q=self.infer(np.zeros((1,3,224,224),dtype='f'),ids,'text_embeds')[0]
         keys=self.keys
-        with closing(sqlite3.connect(DB)) as db:
-            if not number:
-                scores=[(float(np.frombuffer(v,dtype='f')@q),keys[p][0]) for p,s,t,v in db.execute('select * from photos') if p in keys and keys[p][1:]==(s,t)]
-                scores.sort(reverse=True)
-                return [k for score,k in scores]
-            scores=[(float(np.frombuffer(v,dtype='f')@q),keys[p][0],s,t,p) for p,s,t,v in db.execute('select * from photos') if p in keys and keys[p][1:]==(s,t)]
-        scores.sort(reverse=True)
-        return [r[1] for r in rerank_people(scores,number)]
+        def snapshot():
+            status=self.status
+            if not keys or status['done']+status['failed']!=len(keys):return None
+            stamp=index_stamp(DB)
+            if not stamp:return None
+            face=index_stamp(DATA/'人物'/'faces.sqlite') if number else None
+            return text,number,stamp,face,status['done']
+        cache_key=snapshot()
+        with self._result_lock:
+            if keys is self.keys and cache_key in self._answers:
+                self._answers.move_to_end(cache_key)
+                return list(self._answers[cache_key])
+        with self.lock:
+            ids=self.tokenizer.encode(text).ids
+        q=self.infer(np.zeros((1,3,224,224),dtype='f'),ids,'text_embeds')[0]
+        with closing(sqlite3.connect(DB.as_uri()+'?mode=ro',uri=True)) as db:
+            scores=ranked_rows(db,keys,q)
+        answer=[r[1] for r in rerank_people(scores,number)]
+        # Never retain partial rankings during a scan or after a concurrent update.
+        if cache_key and cache_key==snapshot() and len(answer)<=50000:
+            with self._result_lock:
+                if keys is self.keys:
+                    self._answers[cache_key]=tuple(answer)
+                    if len(self._answers)>8:self._answers.popitem(last=False)
+        return answer
 

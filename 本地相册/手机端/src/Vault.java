@@ -139,15 +139,52 @@ final class Vault {
   save(new File(ctx.getFilesDir(),"people.json"),result);return result;
  }
  byte[] savedPeople()throws Exception{return read(new FileInputStream(new File(ctx.getFilesDir(),"people.json")),5000000);}
+ void saveScene(File file,byte[] data)throws IOException{
+  save(file,data);
+  File[] entries=ctx.getCacheDir().listFiles(f->f.getName().startsWith("scene-"));
+  if(entries!=null&&entries.length>40){
+   Arrays.sort(entries,Comparator.comparingLong(File::lastModified));
+   for(int i=0;i<entries.length-40;i++)entries[i].delete();
+  }
+ }
+ List<String> similar(Item item)throws Exception{
+  if(item.video||item.key().length()!=65)throw new IOException("请先同步新版照片预览");
+  File file=new File(ctx.getCacheDir(),"scene-similar-"+item.key());
+  boolean offline=false;
+  byte[] data;
+  try{data=get("similar/"+item.key(),100000);}
+  catch(Exception e){
+   if(!file.isFile())throw new IOException("连接电脑后才能首次查找相似照片");
+   data=read(new FileInputStream(file),100000);offline=true;
+  }
+  JSONObject response=new JSONObject(new String(data,"UTF-8"));
+  if(response.has("error"))throw new IOException(response.optString("error"));
+  if(!item.id.equals(response.optString("source"))||!item.key().equals(item.tag+"-"+response.optString("version")))
+   throw new IOException("照片版本不一致，请重新同步相册");
+  JSONArray rows=response.getJSONArray("matches");
+  Map<String,String> expected=new LinkedHashMap<>();
+  for(int i=0;i<Math.min(60,rows.length());i++){
+   JSONObject row=rows.getJSONObject(i);
+   if(!item.id.equals(row.getString("id")))expected.put(row.getString("id"),row.getString("version"));
+  }
+  Set<String> available=new HashSet<>();
+  for(Item x:list){
+   String version=expected.get(x.id);
+   if(version!=null&&!x.video&&x.key().equals(x.tag+"-"+version))available.add(x.id);
+  }
+  List<String> result=new ArrayList<>();
+  result.add(offline?"相似照片 · 上次结果":"相似照片");
+  for(String id:expected.keySet())if(available.contains(id))result.add(id);
+  if(!offline)try{saveScene(file,data);}catch(IOException ignored){}
+  return result;
+ }
  List<String> find(String query)throws Exception{
   String key=hex(MessageDigest.getInstance("SHA-256").digest(query.getBytes("UTF-8")));
   File file=new File(ctx.getCacheDir(),"scene-"+key);
   byte[] data;
   try{
    data=get("find?q="+URLEncoder.encode(query,"UTF-8"),100000);
-   new JSONArray(new String(data,"UTF-8"));save(file,data);
-   File[] entries=ctx.getCacheDir().listFiles(f->f.getName().startsWith("scene-"));
-   if(entries!=null&&entries.length>40){Arrays.sort(entries,Comparator.comparingLong(File::lastModified));for(int i=0;i<entries.length-40;i++)entries[i].delete();}
+   new JSONArray(new String(data,"UTF-8"));saveScene(file,data);
   }catch(Exception e){if(!file.isFile())throw e;data=read(new FileInputStream(file),100000);key="offline";}
   JSONArray a=new JSONArray(new String(data,"UTF-8"));
   List<String> result=new ArrayList<>();

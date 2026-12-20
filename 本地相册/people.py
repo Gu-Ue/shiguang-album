@@ -112,10 +112,12 @@ def add_templates(groups,edits,photos,names,faces,items):
             for dst,sample,v in templates:
                 if src['name'] and src['name']!=dst['name']:continue
                 if k==sample['id']:
+                    if photos.get(k)!=(sample['size'],sample['mtime']):continue
+                    if sample.get('version') and items[k].get('version')!=sample['version']:continue
                     # A selected face may already have a detection in an unnamed group.
                     x,y,w,h=sample['box']
                     a,b,c,d=box
-                    if x<a+c/2<x+w and y<b+d/2<y+h and min(w/c,h/d)<2.2:
+                    if c>0 and d>0 and x<a+c/2<x+w and y<b+d/2<y+h and max(w/c,h/d)<2.2:
                         options.append((2.,dst))
                     continue
                 similarity=float(v@vec)
@@ -124,10 +126,11 @@ def add_templates(groups,edits,photos,names,faces,items):
                 kept.append(member)
                 continue
             options.sort(key=lambda t:-t[0])
-            if len(options)>1 and options[0][1]['name']!=options[1][1]['name'] and options[0][0]-options[1][0]<.04:
+            # Multiple examples of one person must not hide a close competitor.
+            best,dst=options[0]
+            if any(other['name']!=dst['name'] and best-score2<.04 for score2,other in options[1:]):
                 kept.append(member)
                 continue
-            dst=options[0][1]
             dst['members'].append(member)
             if k not in dst['ids']:dst['ids'].append(k)
             if score>dst['quality']:dst.update(quality=score,cover=k,box=box)
@@ -161,6 +164,7 @@ def apply_edits(groups,edits,photos,items):
             if dest is None and edit['to']: overrides.pop(key,None)
             else: overrides[key]=dest
     original=[(g,g.pop('members')) for g in groups]
+    seen={id(g):set() for g in groups}
     for g,_ in original:
         g.update(ids=[],members=[],quality=-1,edited=False)
     for source,members in original:
@@ -170,7 +174,10 @@ def apply_edits(groups,edits,photos,items):
             if g is None:continue
             if g is not source or face.startswith(('manual:','sample:')): g['edited']=True
             g['members'].append(member)
-            if k not in g['ids']:g['ids'].append(k)
+            present=seen[id(g)]
+            if k not in present:
+                g['ids'].append(k)
+                present.add(k)
             if quality>g['quality']:
                 g.update(cover=k,box=box,quality=quality)
     return [g for g in groups if g['ids']]
@@ -221,13 +228,31 @@ def correct(items,body):
         return list_groups(items)
 
 
+def closest_group(groups,sim,used,name):
+    """Avoid a full sort. An ambiguous detection stays unassigned to either name."""
+    import numpy as np
+    best=-1
+    candidates=np.flatnonzero(sim>=.46)
+    for i in candidates:
+        if i in used:continue
+        label=groups[i]['name']
+        if name and label and label!=name:continue
+        if best<0 or sim[i]>sim[best]:best=i
+    if best>=0 and not name and groups[best]['name']:
+        label=groups[best]['name']
+        for i in candidates:
+            if i not in used and groups[i]['name'] and groups[i]['name']!=label and sim[best]-sim[i]<.04:
+                return -1
+    return best
+
 def list_groups(items):
     global cache,version
     import numpy as np
     photos={k:(x['size'],x['mtime']) for k,x in items.items() if not x['video']}
     with lock:
         if not DB.exists():return dict(groups=[],total=len(photos),done=0)
-        stamp=(DB.stat().st_mtime_ns,photos,{k:x.get('version') for k,x in items.items()},EDITS.stat().st_mtime_ns if EDITS.exists() else 0)
+        stamp=(DB.stat().st_mtime_ns,photos,{k:x.get('version') for k,x in items.items()},
+               EDITS.stat().st_mtime_ns if EDITS.exists() else 0,LABELS.stat().st_mtime_ns if LABELS.exists() else 0)
         if stamp!=version:
             names=labels()
             faces=[]
@@ -241,24 +266,28 @@ def list_groups(items):
                     done+=1
                     for f in json.loads(data):
                         vec=np.array(f['vec'],dtype='f')
+                        if vec.shape!=(128,) or not np.isfinite(vec).all() or not vec.any():continue
+                        del f['vec']
                         key=hashlib.sha256(vec.tobytes()).hexdigest()[:24]
                         faces.append((k,f,key,vec))
             groups=[]
             centers=np.zeros((len(faces),128),dtype='f')
+            # The SQLite cursor yields all faces of a photo consecutively.
+            last_photo=None
+            used=set()
             for k,f,key,v in faces:
+                if k!=last_photo:
+                    used.clear()
+                    last_photo=k
                 name=names.get(key,'')
                 best=-1
                 if groups:
                     sim=np.einsum('ij,j->i',centers[:len(groups)],v)
-                    for i in np.argsort(-sim):
-                        if sim[i]<.46:break
-                        g=groups[i]
-                        if k in g['ids'] or (name and g['name'] and name!=g['name']):continue
-                        best=i
-                        break
+                    best=closest_group(groups,sim,used,name)
                 if best<0:
                     best=len(groups)
                     groups.append(dict(id=key,ids=[],name=name,anchors=[],members=[],quality=-1,total=np.zeros(128,dtype='f')))
+                used.add(best)
                 g=groups[best]
                 g['ids'].append(k)
                 g['anchors'].append(key)

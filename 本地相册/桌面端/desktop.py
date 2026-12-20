@@ -51,7 +51,7 @@ class Player(QWidget):
         self.setWindowTitle('时光相册  ·  '+p.name)
         self.resize(920,620)
         def colors(theme):
-            bg,fg,button,hover,track,accent=('#101916','#ebf5f0','#263d35','#38604e','#40554e','#99dec0') if theme=='dark' else ('#f8faf7','#173b31','#e1eee5','#c9e0d1','#bfcec7','#186653')
+            bg,fg,button,hover,track,accent=('#12171b','#eff3f6','#2b363c','#35474c','#40554e','#89dbd0') if theme=='dark' else ('#fafbfa','#232e33','#ebf1f0','#d8e8e5','#bfcec7','#206a63')
             self.setStyleSheet(('QWidget{background:%s;color:%s;font:15px "Microsoft YaHei UI"} QVideoWidget{background:black} QPushButton{background:%s;border-radius:12px;padding:10px %dpx} QPushButton:hover{background:%s} QSlider::groove:horizontal{height:5px;background:%s;border-radius:2px} QSlider::sub-page:horizontal{background:%s} QSlider::handle:horizontal{width:14px;margin:-5px 0;border-radius:7px;background:%s}')%(bg,fg,button,10 if embedded else 16,hover,track,accent,accent))
         if embedded:
             # A hosted player follows its Rust viewer, including live theme changes.
@@ -245,9 +245,9 @@ def album(phone=False):
         if getattr(window,'painted_theme',None)==theme:return
         window.painted_theme=theme
         dark=theme=='dark'
-        bg,fg,hover,line=('#151e1b','#cfe8dd','#2b3b34','#28352f') if dark else ('#f1f6f2','#195044','#dcebe2','#dfe6e0')
+        bg,fg,hover,line=('#1b2227','#eff3f6','#35474c','#28353c') if dark else ('#eff4f4','#206a63','#d8e8e5','#dce6e5')
         window.bar.setStyleSheet(('QWidget#caption{background:%s;border-bottom:1px solid %s} QLabel{color:%s;font:600 13px "Microsoft YaHei UI";background:transparent} QPushButton{border:0;color:%s;background:transparent;font:12px "Segoe MDL2 Assets"} QPushButton:hover{background:%s} QPushButton#exit:hover{background:#c42b36;color:white}')%(bg,line,fg,fg,hover))
-        web.page().setBackgroundColor(QColor('#101513' if theme=='dark' else '#fcfcf9'))
+        web.page().setBackgroundColor(QColor('#12171b' if theme=='dark' else '#fafbfa'))
     def colors(theme):
         choice=settings.value('appearance','system')
         paint_caption(choice if choice in ('dark','light') else theme)

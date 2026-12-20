@@ -3,7 +3,7 @@ use std::{
     io::{Read, Write},
     net::TcpStream,
     os::windows::process::CommandExt,
-    sync::{mpsc, Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
     thread,
 };
 pub fn base() -> PathBuf {
@@ -142,12 +142,14 @@ pub struct Images {
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
     fail: HashSet<String>,
-    pending: HashSet<String>,
+    pending: HashMap<String, u64>,
+    stopped: Arc<AtomicBool>,
     queue: Arc<Mutex<Vec<Job>>>,
     workers: Vec<thread::Thread>,
     rx: mpsc::Receiver<(String, Option<ColorImage>)>,
     frame: u64,
     pub full: String,
+    pub requested_at: Instant,
 }
 impl Images {
     pub fn versioned(&self, key: &str) -> String {
@@ -158,12 +160,20 @@ impl Images {
         format!("{key}?v={stamp}")
     }
     pub fn new(ctx: Context) -> Self {
+        Self::with_workers(ctx, 3)
+    }
+    fn with_workers(ctx: Context, count: usize) -> Self {
         let queue = Arc::new(Mutex::new(Vec::<Job>::new()));
         let (tx, rx) = mpsc::sync_channel(5);
         let mut workers = vec![];
-        for _ in 0..3 {
+        let stopped = Arc::new(AtomicBool::new(false));
+        for _ in 0..count {
             let (q, tx, c) = (queue.clone(), tx.clone(), ctx.clone());
+            let shutdown = stopped.clone();
             let handle = thread::spawn(move || loop {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 let job = q.lock().unwrap().pop();
                 if let Some((path, _)) = job {
                     let im = decode(&path);
@@ -172,7 +182,7 @@ impl Images {
                     }
                     c.request_repaint();
                 } else {
-                    thread::park_timeout(Duration::from_secs(2));
+                    thread::park();
                 }
             });
             workers.push(handle.thread().clone());
@@ -183,18 +193,20 @@ impl Images {
             cache: HashMap::new(),
             queue,
             workers,
+            stopped,
             rx,
             pending: Default::default(),
             fail: Default::default(),
             frame: 0,
             full: String::new(),
+            requested_at: Instant::now(),
         }
     }
     pub fn update(&mut self, c: &Context) {
         self.frame += 1;
         for (p, im) in self.rx.try_iter() {
-            self.pending.remove(&p);
-            if !p.starts_with("/thumb/") && p != self.full {
+            let recent = self.pending.remove(&p).is_some_and(|last| last + 1 >= self.frame);
+            if !recent || (!p.starts_with("/thumb/") && p != self.full) {
                 continue;
             }
             if let Some(im) = im {
@@ -209,9 +221,32 @@ impl Images {
                 self.fail.insert(p);
             }
         }
-        if self.cache.len() > 110 {
-            self.cache
-                .retain(|p, (_, f)| *f + 2 >= self.frame || p == &self.full);
+    }
+    // Every visible cell refreshes its stamp. Drop obsolete queued reads before
+    // waking workers. A decode already running is allowed to finish safely.
+    pub fn finish_frame(&mut self) {
+        if !self.pending.is_empty() {
+            let mut q = self.queue.lock().unwrap();
+            q.retain(|(path, _)| {
+                let keep = self.pending.get(path) == Some(&self.frame);
+                if !keep {
+                    self.pending.remove(path);
+                }
+                keep
+            });
+            let wake = q.len();
+            drop(q);
+            for w in self.workers.iter().take(wake) {
+                w.unpark();
+            }
+        }
+        // Limit the recent, offscreen working set by actual RGBA bytes.
+        if self.cache.len() > 40 {
+            let bytes: usize = self.cache.iter().filter(|(p,_)| p.starts_with("/thumb/"))
+                .map(|(_, (t,_))| t.byte_size()).sum();
+            if bytes > 40 * 1024 * 1024 || self.cache.len() > 110 {
+                self.cache.retain(|p, (_, f)| *f == self.frame || p == &self.full);
+            }
         }
     }
     pub fn clear_large(&mut self) {
@@ -233,15 +268,18 @@ impl Images {
             *f = self.frame;
             return Some((t.id(), t.size_vec2()));
         }
-        if !self.fail.contains(&p) && self.pending.insert(p.clone()) {
-            let mut q = self.queue.lock().unwrap();
-            if q.len() > 150 {
-                let (old, _) = q.remove(0);
-                self.pending.remove(&old);
-            }
-            q.push((p, self.frame));
-            for w in &self.workers {
-                w.unpark()
+        if !self.fail.contains(&p) {
+            if let Some(last) = self.pending.get_mut(&p) {
+                *last = self.frame;
+            } else {
+                self.pending.insert(p.clone(), self.frame);
+                let mut q = self.queue.lock().unwrap();
+                // LIFO, with the large image ahead of its fallback thumbnail.
+                let mut pos = q.len();
+                if p.starts_with("/thumb/") && q.last().is_some_and(|(k, _)| *k == self.full) {
+                    pos -= 1;
+                }
+                q.insert(pos, (p, self.frame));
             }
         }
         None
@@ -328,5 +366,36 @@ impl Images {
     pub fn retry(&mut self) {
         self.fail.clear();
         self.gif = None;
+    }
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        for worker in &self.workers {
+            worker.unpark();
+        }
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    #[test]
+    fn skip_stale_requests_and_keep_the_viewer_first() {
+        let mut images = Images::with_workers(Context::default(), 0);
+        images.image("/thumb/a?v=old".into());
+        images.image("/thumb/b?v=1".into());
+        images.frame += 1;
+        images.image("/thumb/b?v=1".into());
+        images.full = "/fit/500x500/b?v=1".into();
+        images.image(images.full.clone());
+        images.image("/thumb/c?v=2".into());
+        images.finish_frame();
+        let q = images.queue.lock().unwrap();
+        assert_eq!(images.pending.len(), 3);
+        assert!(!images.pending.contains_key("/thumb/a?v=old"));
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.last().unwrap().0, images.full);
     }
 }

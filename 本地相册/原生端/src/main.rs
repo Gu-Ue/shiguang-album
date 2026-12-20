@@ -74,12 +74,8 @@ fn day() -> String {
     unsafe { GetLocalTime(t.as_mut_ptr()) };
     format!("{:04}-{:02}-{:02}", t[0], t[1], t[3])
 }
-fn date_label(d: &str) -> String {
-    let today = day();
-    if d == today {
-        return "今天".into();
-    }
-    let prev = if let [Some(mut y), Some(mut m), Some(mut v)] = [
+fn yesterday(today: &str) -> String {
+    if let [Some(mut y), Some(mut m), Some(mut v)] = [
         today[..4].parse::<i32>().ok(),
         today[5..7].parse().ok(),
         today[8..].parse().ok(),
@@ -100,8 +96,14 @@ fn date_label(d: &str) -> String {
         format!("{y:04}-{m:02}-{v:02}")
     } else {
         String::new()
-    };
-    if d == prev {
+    }
+}
+fn date_label(d: &str) -> String {
+    let today = day();
+    if d == today {
+        return "今天".into();
+    }
+    if d == yesterday(&today) {
         return "昨天".into();
     }
     format!("{}日", d.replacen('-', "年", 1).replace('-', "月"))
@@ -128,9 +130,11 @@ impl Photo {
         let path = st(&v["path"]);
         let date = st(&v["date"]);
         let video = flag(&v["video"]);
+        let place = st(&v["place"]);
         let search = format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             path,
+            place,
             date,
             if video { "视频" } else { "图片 照片" },
             crate::ui::album_label(&st(&v["album"])),
@@ -154,10 +158,43 @@ impl Photo {
             album: st(&v["album"]),
             size: n(&v["size"]),
             secs: n(&v["seconds"]),
-            place: st(&v["place"]),
+            place,
             source: st(&v["dateSource"]),
         }
     }
+}
+enum SearchTerm<'a> {
+    Text(&'a str),
+    Date(String),
+    Anniversary(&'a str),
+}
+impl SearchTerm<'_> {
+    fn matches(&self, p: &Photo) -> bool {
+        match self {
+            Self::Text(word) => p.search.contains(word),
+            Self::Date(date) => p.date.starts_with(date),
+            Self::Anniversary(today) => p.date.get(..10).is_some_and(|d| d < *today && d.get(4..) == today.get(4..)),
+        }
+    }
+}
+fn calendar_key(word: &str) -> Option<String> {
+    let (year, tail) = word.split_once('年')?;
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    if tail.is_empty() { return Some(year.to_owned()); }
+    let (month, tail) = tail.split_once('月')?;
+    let m = month.parse::<u8>().ok()?;
+    if !(1..=12).contains(&m) { return None; }
+    if tail.is_empty() { return Some(format!("{year}-{m:02}")); }
+    let d = tail.trim_end_matches(['日','号']).parse::<u8>().ok()?;
+    (1..=31).contains(&d).then(|| format!("{year}-{m:02}-{d:02}"))
+}
+fn search_terms<'a>(query: &'a str, today: &'a str) -> Vec<SearchTerm<'a>> {
+    query.split_whitespace().map(|word| match word {
+        "今天" => SearchTerm::Date(today.to_owned()),
+        "昨天" => SearchTerm::Date(yesterday(today)),
+        "往年今日" | "那年今日" => SearchTerm::Anniversary(today),
+        _ => calendar_key(word).map_or(SearchTerm::Text(word), SearchTerm::Date),
+    }).collect()
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -212,6 +249,7 @@ struct App {
     orders: [Vec<usize>; 3],
     folders: BTreeMap<String, usize>,
     albums: BTreeMap<String, Vec<usize>>,
+    album_cards: Vec<panels::Card>,
     filtered: Vec<usize>,
     root: String,
     revision: Value,
@@ -304,36 +342,36 @@ impl App {
             let v = &mut s.visuals;
             let dark = v.dark_mode;
             let fg = if dark {
-                Color32::from_rgb(231, 242, 237)
+                Color32::from_rgb(239, 243, 246)
             } else {
-                Color32::from_rgb(24, 57, 47)
+                Color32::from_rgb(35, 46, 51)
             };
 
             let main = if dark {
-                Color32::from_rgb(40, 58, 51)
+                Color32::from_rgb(43, 54, 60)
             } else {
-                Color32::from_rgb(226, 238, 231)
+                Color32::from_rgb(235, 241, 240)
             };
             let hover = if dark {
-                Color32::from_rgb(51, 74, 64)
+                Color32::from_rgb(53, 71, 76)
             } else {
-                Color32::from_rgb(211, 230, 219)
+                Color32::from_rgb(216, 232, 229)
             };
             v.window_fill = if dark {
-                Color32::from_rgb(26, 35, 31)
+                Color32::from_rgb(30, 37, 42)
             } else {
                 Color32::WHITE
             };
             v.panel_fill = v.window_fill;
             v.extreme_bg_color = if dark {
-                Color32::from_rgb(17, 25, 22)
+                Color32::from_rgb(19, 24, 28)
             } else {
-                Color32::from_rgb(244, 248, 246)
+                Color32::from_rgb(245, 248, 247)
             };
             v.window_stroke = Stroke::new(1_f32, main);
             v.window_shadow.color = Color32::from_black_alpha(if dark { 65 } else { 22 });
             v.popup_shadow.color = v.window_shadow.color;
-            v.window_corner_radius = 16.into();
+            v.window_corner_radius = 19.into();
             v.menu_corner_radius = 15.into();
             v.widgets.noninteractive.fg_stroke.color = fg;
             v.widgets.noninteractive.bg_stroke.color = main;
@@ -344,7 +382,7 @@ impl App {
                 &mut v.widgets.open,
             ] {
                 w.fg_stroke.color = fg;
-                w.corner_radius = 11.into();
+                w.corner_radius = 15.into();
                 w.bg_stroke.color = main;
                 w.bg_fill = main;
                 w.weak_bg_fill = main;
@@ -354,9 +392,9 @@ impl App {
             v.widgets.hovered.bg_stroke = Stroke::new(
                 1.0_f32,
                 if dark {
-                    Color32::from_rgb(97, 141, 120)
+                    Color32::from_rgb(86, 139, 137)
                 } else {
-                    Color32::from_rgb(137, 182, 162)
+                    Color32::from_rgb(135, 185, 178)
                 },
             );
             v.widgets.hovered.expansion = 0.5;
@@ -368,7 +406,7 @@ impl App {
             s.spacing.item_spacing = vec2(9., 8.);
             s.spacing.button_padding = vec2(13., 9.);
             s.spacing.interact_size.y = 30.;
-            s.visuals.widgets.inactive.corner_radius = 11.into();
+            s.visuals.widgets.inactive.corner_radius = 15.into();
             for (t, v) in [
                 (TextStyle::Body, 15.),
                 (TextStyle::Button, 15.),
@@ -416,6 +454,7 @@ impl App {
             orders: Default::default(),
             folders: Default::default(),
             albums: Default::default(),
+            album_cards: Vec::new(),
             filtered: vec![],
             root: empty(),
             revision: Value::Null,
@@ -546,19 +585,21 @@ impl App {
             .find(|g| g["id"] == self.person)
     }
     fn rebuild(&mut self) {
-        let words = self.search.to_lowercase();
+        let query = self.search.to_lowercase();
+        let today = day();
+        let terms = search_terms(&query, &today);
         let ids: HashSet<_> = self
             .group()
-            .map(|g| arr(&g["ids"]).iter().map(st).collect())
+            .map(|g| arr(&g["ids"]).iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         let ok = |i: &usize| {
             let p = &self.photos[*i];
             (self.folder.is_empty() || p.path.split('/').next() == Some(&self.folder))
                 && (self.album.is_empty() || self.album == p.album)
-                && (self.person.is_empty() || ids.contains(&p.id))
+                && (self.person.is_empty() || ids.contains(p.id.as_str()))
                 && (self.mode != Videos || p.video)
                 && (self.mode != Docs || self.docs.contains(&p.id))
-                && words.split_whitespace().all(|w| p.search.contains(w))
+                && terms.iter().all(|term| term.matches(p))
         };
         self.filtered = if let Some(rank) = &self.rank {
             rank.iter()
@@ -566,6 +607,10 @@ impl App {
                 .filter(ok)
                 .take(60)
                 .collect()
+        } else if terms.is_empty() && self.folder.is_empty() && self.album.is_empty()
+            && self.person.is_empty() && !matches!(self.mode, Videos | Docs)
+        {
+            self.orders[self.order()].clone()
         } else {
             self.orders[self.order()]
                 .iter()
@@ -573,6 +618,9 @@ impl App {
                 .filter(ok)
                 .collect()
         };
+        if self.mode == Albums {
+            self.rebuild_album_cards();
+        }
         self.layout = LayoutData {
             jump: Some(0.),
             ..Default::default()
@@ -700,6 +748,7 @@ impl App {
                         self.rebuild()
                     }
                 }
+                "similar" => self.show_similar(&v),
                 "visual" => {
                     if self.mode == Visual {
                         self.rank = Some(arr(&v).iter().map(st).collect::<Vec<_>>().into());
@@ -771,7 +820,15 @@ impl App {
             self.phone_at = Instant::now();
             self.client.post("phone", json!({"action":"status"}));
         }
-        c.request_repaint_after(Duration::from_millis(if self.ready { 850 } else { 350 }));
+        let period = Duration::from_millis(if self.ready { 4000 } else { 700 });
+        let mut delay = period.saturating_sub(self.last.elapsed());
+        if self.dialog.kind == "连接手机" || flag(&self.phone["running"]) {
+            delay = delay.min(Duration::from_secs(3).saturating_sub(self.phone_at.elapsed()).max(Duration::from_millis(200)));
+        }
+        if self.until > Instant::now() {
+            delay = delay.min(self.until.saturating_duration_since(Instant::now()));
+        }
+        c.request_repaint_after(delay);
     }
 }
 impl eframe::App for App {
@@ -798,6 +855,7 @@ impl eframe::App for App {
         self.receive(c);
         self.images.update(c);
         self.draw_navigable(c);
+        self.images.finish_frame();
         if let Some(mut run) = self.bench.take() {
             run.step(self, c);
             self.bench = Some(run)
@@ -889,6 +947,18 @@ mod version_tests {
         assert_eq!(selected_versions(&snapshot, &json!({"id":"b"})), json!({"b":"v"}));
         assert_eq!(row_versions(&json!([{"trashId":"r","trashVersion":"s"}]),"trashId","trashVersion"), json!({"r":"s"}));
         assert_eq!(row_versions(&json!([{"key":"u","version":"v"}]),"key","version"), json!({"u":"v"}));
+    }
+    #[test]
+    fn matches_place_date_and_anniversaries() {
+        let p = Photo::new(&json!({"date":"2024-02-29 15:00:00", "place":"厦门", "path":"A/2023-02-28.jpg"}));
+        let test = |s: &str, today: &str| search_terms(s, today).iter().all(|w| w.matches(&p));
+        assert!(test("厦门 2024年2月29日 照片", "2024-05-11"));
+        assert!(test("昨天", "2024-03-01"));
+        assert!(test("往年今日", "2028-02-29"));
+        assert!(!test("往年今日", "2024-02-29"));
+        assert!(!test("2023年2月28日", "2024-03-01"));
+        assert!(!test("厦门 视频", "2024-03-01"));
+        assert_eq!(yesterday("2026-01-01"), "2025-12-31");
     }
     #[test]
     fn texture_keys_are_versioned() {

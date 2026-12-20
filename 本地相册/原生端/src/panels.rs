@@ -178,60 +178,13 @@ impl App {
                         st(&g["cover"]),
                         count,
                         st(&g["id"]),
-                        Some(&g["box"]),
+                        Some(g["box"].clone()),
                         0,
                     ));
                 }
             }
-        } else {
-            let words = q.split_whitespace().collect::<Vec<_>>();
-            for (name, items) in &self.albums {
-                let mut count = 0;
-                let mut videos = 0;
-                let mut cover: Option<&Photo> = None;
-                for &idx in items {
-                    let p = &self.photos[idx];
-                    if !words.iter().all(|t| p.search.contains(t)) {
-                        continue;
-                    }
-                    count += 1;
-                    videos += usize::from(p.video);
-                    if cover.is_none_or(|old| (!p.video, &p.date) > (!old.video, &old.date)) {
-                        cover = Some(p)
-                    }
-                }
-                if let Some(p) = cover {
-                    cards.push((
-                        name.clone(),
-                        p.id.clone(),
-                        count,
-                        String::new(),
-                        None,
-                        videos,
-                    ))
-                }
-            }
-            let rank = |n: &str| {
-                if n.ends_with("/DCIM/Camera") {
-                    0
-                } else if n.contains("/DCIM/MyAlbums/") {
-                    1
-                } else if n.ends_with("/Screenshots") {
-                    2
-                } else if n.contains("/Pictures/") {
-                    3
-                } else {
-                    4
-                }
-            };
-            cards.sort_by(|a, b| {
-                rank(&a.0).cmp(&rank(&b.0)).then_with(|| {
-                    let ka: Vec<u16> = a.0.encode_utf16().chain([0]).collect();
-                    let kb: Vec<u16> = b.0.encode_utf16().chain([0]).collect();
-                    unsafe { StrCmpLogicalW(ka.as_ptr(), kb.as_ptr()) }.cmp(&0)
-                })
-            });
         }
+        let cards = if people { &cards } else { &self.album_cards };
         let mut chosen = None;
         let mut picked = HashSet::new();
         if !people && self.selecting {
@@ -286,7 +239,7 @@ impl App {
                                 accent(u),
                             );
                         } else {
-                            thumb(u, &mut self.images, key, cover, *b);
+                            thumb(u, &mut self.images, key, cover, b.as_ref());
                         }
                         if t > 0. {
                             crate::ui::glow(u, cover, t, if people { 32 } else { 18 });
@@ -1050,5 +1003,47 @@ mod people_picker_tests {
         assert_eq!(d.targets, HashSet::from(["b".to_owned()]));
         d.toggle_person("b".into(), false);
         assert!(d.targets.is_empty());
+    }
+}
+
+// title, cover ID, item count, person ID, face rectangle and video count
+pub(super) type Card = (String, String, usize, String, Option<Value>, usize);
+impl App {
+    // Reuse the filtered indices so album counts, covers and batch selection
+    // always refer to exactly the same set, including calendar searches.
+    pub(super) fn rebuild_album_cards(&mut self) {
+        let mut bins = BTreeMap::new();
+        for &i in &self.filtered {
+            let p = &self.photos[i];
+            let (cover, count, videos) = bins.entry(&p.album).or_insert((p, 0, 0));
+            *count += 1;
+            *videos += usize::from(p.video);
+            if (!p.video, &p.date) > (!cover.video, &cover.date) {
+                *cover = p;
+            }
+        }
+        self.album_cards = bins.into_iter().map(|(name, (p, count, videos))|
+            (name.clone(), p.id.clone(), count, String::new(), None, videos)
+        ).collect();
+        let rank = |n: &str| {
+            if n.ends_with("/DCIM/Camera") {
+                0
+            } else if n.contains("/DCIM/MyAlbums/") {
+                1
+            } else if n.ends_with("/Screenshots") {
+                2
+            } else if n.contains("/Pictures/") {
+                3
+            } else {
+                4
+            }
+        };
+        self.album_cards.sort_by(|a, b| {
+            rank(&a.0).cmp(&rank(&b.0)).then_with(|| {
+                let ka: Vec<u16> = a.0.encode_utf16().chain([0]).collect();
+                let kb: Vec<u16> = b.0.encode_utf16().chain([0]).collect();
+                unsafe { StrCmpLogicalW(ka.as_ptr(), kb.as_ptr()) }.cmp(&0)
+            })
+        });
     }
 }

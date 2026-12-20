@@ -25,6 +25,35 @@ pub struct Navigation {
 }
 
 impl App {
+    pub(super) fn show_similar(&mut self, data: &Value) {
+        let Some(p) = self.view
+            .and_then(|j| self.filtered.get(j))
+            .and_then(|&i| self.photos.get(i))
+        else { return };
+        if self.sample || !self.dialog.kind.is_empty() || data["source"] != p.id
+            || data["version"] != p.version {
+            return;
+        }
+        let ids: Vec<_> = arr(&data["matches"]).iter().filter_map(|row| {
+            let id = row["id"].as_str()?;
+            let version = self.images.versions.get(id)?;
+            (row["version"] == *version && !version.is_empty() && id != p.id)
+                .then(|| id.to_owned())
+        }).collect();
+        if ids.is_empty() {
+            self.say("没有可用的相似照片，请检查画面索引");
+            return;
+        }
+        if self.nav.back.len() >= 64 {
+            self.nav.back.remove(0);
+        }
+        self.nav.back.push(self.page());
+        self.nav.forward.clear();
+        self.close_view();
+        self.go(Visual);
+        self.rank = Some(ids.into());
+        self.rebuild();
+    }
     fn route(&self) -> Route {
         Route {
             mode: self.mode,

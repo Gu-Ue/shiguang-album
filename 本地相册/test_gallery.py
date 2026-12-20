@@ -22,6 +22,12 @@ CHECKS = r"""(()=>{
  const sort=value=>{$('#sort').value=value;$('#sort').dispatchEvent(new Event('change'))}
  try{
   navigate('all');sort('new')
+  input('星港 2025年10月18日')
+  check(filtered.length===1&&filtered[0].name==='spring0.jpg','date and location')
+  check(parseSearch('往年今日',new Date(2026,9,18))[0](filtered[0]),'previous anniversary')
+  check(!parseSearch('往年今日',new Date(2025,9,18))[0](filtered[0]),'exclude today')
+  check(parseSearch('昨天',new Date(2024,2,1))[0]({date:'2024-02-29'}),'leap date')
+  input('')
   const grid=sheet.node.getBoundingClientRect()
   const top=scrollY+grid.top,next=sheet.headers[1].y
   scrollTo(0,top+next-20);updateSheet()
@@ -95,7 +101,7 @@ def run():
         date = dt.datetime(2025, 10, 18) - dt.timedelta(days=i // 8, seconds=i % 8)
         name = f"spring{i}.{'mp4' if video else 'jpg'}"
         items.append(dict(version=f'{i+1:032x}', id=f'{i+1:024x}', name=name, path=album+'/'+name, album=album,
-                          date=str(date), video=video, size=2400000, dateSource='test', seconds=61))
+                          place="星港" if i==0 else "", date=str(date), video=video, size=2400000, dateSource='test', seconds=61))
     payload = json.dumps(dict(ready=True, items=items, documents=[items[10]['id']],
                               revision=1, root='mock', token='mock')).encode()
     state = {'mode': 'offline', 'requests': 0}
@@ -107,6 +113,16 @@ def run():
 
         def do_POST(self):
             state['post'] = (self.path,json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            if self.path == '/api/similar':
+                key = state['post'][1]
+                body = dict(source=key['id'],version=key['version'],
+                            matches=[dict(id=items[i]['id'],version=items[i]['version'] if i!=4 else 'stale')
+                                     for i in (0,3,4,1)])
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+                return
             self.send_response(409)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
@@ -188,6 +204,10 @@ def run():
             result = json.loads(js('JSON.stringify(' + CHECKS + ')'))
             assert 'error' not in result, result
             print('PASS: load, retry, pending, preview error and', len(result['passed']), 'gallery checks')
+            js("navigate('all');openViewer(0);$('#moreFile').click();$('#similarPhoto').click()")
+            wait_until(lambda: js("mode==='visual' && !$('#viewer').open && filtered.length===2"))
+            assert js("filtered[0]===library[3] && filtered[1]===library[1]")
+            print('PASS: similar search filters stale matches and the original')
             js("navigate('all');$('#select').click();$('.tile').click()")
             key = js("[...selected][0]")
             stamp = js("fileVersions.get([...selected][0])")
