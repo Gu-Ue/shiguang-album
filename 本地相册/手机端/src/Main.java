@@ -309,9 +309,11 @@ public class Main extends Activity {
   if(!place.isEmpty()){
    TextView loc=text(place,17,fg,true);pad(loc,4,5);body.addView(loc);
   }
-  infoLink(body,"查看当天",x.date,()->locate(x,true));
+  infoLink(body,"查看当天",x.date+(x.dateSource.isEmpty()?"":" · "+x.dateSource),()->locate(x,true));
   infoLink(body,"所在相册",x.album,()->locate(x,false));
   if(!x.video){
+   TextView share=button("去定位分享至微信或其他应用",false,()->ShareFile.share(this,x));
+   add(body,share,-1,-2,0,4);
    TextView match=button("查找相似照片",true,()->{endInfo();findSimilar(x);});
    match.setMinimumHeight(dp(48));add(body,match,-1,-2,0,4);
   }
@@ -446,6 +448,7 @@ public class Main extends Activity {
   LinearLayout safe=section(body,"手机空间");
   toolRow(safe,d,"手机保留",()->go(6));toolRow(safe,d,"疑似证件",()->go(5));toolRow(safe,d,"释放空间",this::spaceDialog);
   LinearLayout link=section(body,"离线浏览");
+  toolRow(link,d,"无线增量备份与恢复标记",()->new Wireless(this).dialog());
   toolRow(link,d,"导入离线包",this::pick);
   LinearLayout help=section(body,"使用帮助");
   toolRow(help,d,"使用教程",()->{root.post(this::tour);});
@@ -615,7 +618,7 @@ public class Main extends Activity {
   cols=GridScale.restore(vault.pref.getInt("columns",3));
   filters=row(false);filters.setBackgroundColor(surface);pad(filters,6,4);
   group=text("",14,muted,false);pad(group,0,6);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-  group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4)sceneDialog();else if(tab==1)chooseAlbum();});
+  group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4){if(resultTitle.startsWith("资料库 · ")||resultTitle.startsWith("相册 · "))chooseAlbum();else sceneDialog();}else if(tab==1)chooseAlbum();});
   strip=row(false);pad(strip,16,0);add(strip,group,0,-2,1,0);
   extra=button("视频",false,()->{});extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,6);extra.setMinimumHeight(dp(40));strip.addView(extra);
   colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(fill(pale,20));
@@ -676,6 +679,8 @@ public class Main extends Activity {
     vault.get("sync/"+id+"/start",1024);
     int added=vault.sync((a,b)->ui(()->note("正在补齐预览  "+a+" / "+b)));
     loadAreas(true);updateDocs(true);loadPeople(vault.people());
+    Wireless wireless=new Wireless(this);
+    wireless.send("127.0.0.1:18769","sync/"+id+"/marks",wireless.marks());
     vault.get("sync/"+id+"/done/"+vault.list.size()+"/"+added,1024);
     ui(()->{clearPreviews();filter();note("");toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
    }catch(Exception e){
@@ -1088,16 +1093,18 @@ public class Main extends Activity {
   LinearLayout examples=row(false);
   for(String word:new String[]{"猫","海边","合照"})add(examples,button(word,false,()->input.setText(word)),0,-2,1,3);
   body.addView(examples);
+  CheckBox words=new CheckBox(this);words.setText("查截图和文档中的文字（需电脑已建文字索引）");words.setTextColor(fg);body.addView(words);
   AlertDialog dlg=new AlertDialog.Builder(this).setTitle("画面搜索").setView(body).setNegativeButton("取消",null).setPositiveButton("搜索",null).create();
   dlg.show();
   Button submit=dlg.getButton(-1);
   submit.setOnClickListener(v->{
    String word=input.getText().toString().trim();
    if(word.isEmpty()||word.length()>100){label.setText("请填写 1 至 100 个字符");return;}
+   boolean useText=words.isChecked();
    submit.setEnabled(false);label.setText("正在查找，首次加载模型需要几秒…");
    jobs.execute(()->{
     try{
-     List<String> ids=vault.find(word);String src=ids.remove(0);
+     List<String> ids=useText?vault.textMatches(word):vault.find(word);String src=ids.remove(0);
      ui(()->{if(!dlg.isShowing())return;dlg.dismiss();setResults(4,word+" · "+src,ids);});
     }catch(Exception e){ui(()->{label.setText(reason(e));submit.setEnabled(true);});}
    });
@@ -1135,6 +1142,18 @@ public class Main extends Activity {
   Dialog dlg=sectionDialog(4);
   LinearLayout body=row(true);pad(body,16,12);body.setBackgroundColor(bg);
   subHeader(body,dlg,"我的相册");
+  Map<String,List<String>> books=new LinkedHashMap<>();
+  for(Vault.Item x:vault.list){
+   if(!x.category.isEmpty())books.computeIfAbsent("资料库 · "+x.category,k->new ArrayList<>()).add(x.id);
+   if(x.virtualAlbums!=null)for(int j=0;j<x.virtualAlbums.length();j++)
+    books.computeIfAbsent("相册 · "+x.virtualAlbums.optString(j),k->new ArrayList<>()).add(x.id);
+  }
+  if(!books.isEmpty())body.addView(button("虚拟相册和资料库  ›",false,()->{
+   String[] titles=books.keySet().toArray(new String[0]);
+   new AlertDialog.Builder(this).setTitle("虚拟相册和资料库").setItems(titles,(d,i)->{
+    dlg.dismiss();setResults(4,titles[i],books.get(titles[i]));
+   }).setNegativeButton("取消",null).show();
+  }));
   EditText input=new EditText(this);directorySearch(body,input,"搜索相册名或目录");
   ListView list=new ListView(this);list.setDivider(null);list.setSelector(new ColorDrawable(Color.TRANSPARENT));
   BaseAdapter items=new BaseAdapter(){
@@ -1235,9 +1254,9 @@ public class Main extends Activity {
    if((tab==3||tab==4)&&!results.containsKey(x.id)||tab==5&&!suspect(x)||tab==6&&!kept(x))continue;
    if(tab==1&&!album.equals(x.album)||tab==2&&!x.video)continue;
    if(!visibleInCollection(x,hide))continue;
-   if(query!=null&&!query.dateMatches(x.date))continue;
+   if(query!=null&&(!query.dateMatches(x.date)||query.memory()&&x.noMemory))continue;
    if(query!=null&&query.hasWords()){
-    String index=(x.name+" "+x.date+" "+areas.optString(x.tag,"")+" "+x.album.replace("手机/导入/","手机/")+" "+named.getOrDefault(x.id,"")+(x.video?" 视频":" 照片 图片")+(x.album.endsWith("/Camera")?" 相机":"")+(x.album.endsWith("/Screenshots")?" 截图":"")).toLowerCase(Locale.ROOT);
+    String index=(x.searchNotes+" "+x.name+" "+x.date+" "+areas.optString(x.tag,"")+" "+x.album.replace("手机/导入/","手机/")+" "+named.getOrDefault(x.id,"")+(x.video?" 视频":" 照片 图片")+(x.album.endsWith("/Camera")?" 相机":"")+(x.album.endsWith("/Screenshots")?" 截图":"")).toLowerCase(Locale.ROOT);
     if(!query.matches(index))continue;
    }
    next.add(x);
@@ -1340,7 +1359,7 @@ public class Main extends Activity {
  }
  void requestTiny(){
   if(tinyPosted||pausedPreviews||tinyPending.isEmpty()||tinyRunning>=tileWorkers||images.isShutdown())return;
-  tinyPosted=true;handler.post(this::pumpTiny);
+  tinyPosted=true;if(grid!=null)grid.postOnAnimation(this::pumpTiny);else handler.post(this::pumpTiny);
  }
  final class TileJob{
   final MiniTile tile;
@@ -1357,7 +1376,7 @@ public class Main extends Activity {
   int generation=tinyEpoch;
   boolean first=tinyRunning==0;
   while(tinyRunning<tileWorkers&&!tinyPending.isEmpty()){
-   int size=first?1:12;first=false;
+   int size=first?1:micro?24:12;first=false;
    ArrayList<TileJob> batch=new ArrayList<>(size);
    Iterator<MiniTile> it=tinyPending.iterator();
    while(it.hasNext()&&batch.size()<size){
@@ -1533,10 +1552,15 @@ public class Main extends Activity {
   List<Vault.Item> lastItems;
   JSONObject lastPlaces;
   int lastPrecision=-1;
+  int lastColumns=-1;
+  final ArrayList<DayRow> recycled=new ArrayList<>();
   void rebuild(){
    pinnedIndex=-1;if(pinned!=null)pinned.setVisibility(View.GONE);
-   rows.clear();
    int precision=tab==4?0:GridScale.precision(cols);
+   if(lastItems==shown&&lastPlaces==areas&&lastPrecision==precision&&lastColumns==cols&&!rows.isEmpty())return;
+   lastColumns=cols;
+   for(DayRow row:rows)if(!row.heading&&recycled.size()<4096)recycled.add(row);
+   rows.clear();
    if(lastItems!=shown||lastPlaces!=areas||lastPrecision!=precision){
     sections.clear();lastItems=shown;lastPlaces=areas;lastPrecision=precision;
     for(int i=0;i<shown.size();){
@@ -1560,7 +1584,8 @@ public class Main extends Activity {
     for(int a=header.start;a<header.end;a+=cols){
      int b=Math.min(header.end,a+cols);
      Arrays.fill(positionByPhoto,a,b,rows.size());
-     DayRow row=new DayRow(a,b,false,header.day,"");row.header=section;rows.add(row);
+     DayRow row=recycled.isEmpty()?new DayRow(a,b,false,header.day,""):recycled.remove(recycled.size()-1);
+     row.start=a;row.end=b;row.day=header.day;row.header=section;rows.add(row);
     }
     positionByPhoto[header.start]=section;
    }
@@ -1735,7 +1760,8 @@ public class Main extends Activity {
   }catch(Exception e){ui(()->note("打开失败："+reason(e)));}finally{ui(()->{busy=false;if(!foreground)vault.tunnel.stop();});}});
  }
  void note(String s){progress.setText(s);progress.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}
- boolean foreground=false,checking=false;
+ volatile boolean foreground=false; boolean checking=false;
+ int routeFailures;
  android.net.ConnectivityManager cm;
  android.net.ConnectivityManager.NetworkCallback callback;
  final Runnable reconnect=()->{if(foreground&&!busy&&!vault.token().isEmpty())checkOnline();};
@@ -1803,7 +1829,7 @@ public class Main extends Activity {
  }
  protected void onResume(){super.onResume();updateDay();}
  protected void onStart(){
-  super.onStart();foreground=true;pausedPreviews=false;
+  super.onStart();routeFailures=0;foreground=true;pausedPreviews=false;
   requestTiny();pumpPreviews();
   IntentFilter clock=new IntentFilter(Intent.ACTION_DATE_CHANGED);
   clock.addAction(Intent.ACTION_TIME_CHANGED);clock.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -1831,7 +1857,8 @@ public class Main extends Activity {
     checking=false;
     if(!foreground){vault.tunnel.stop();return;}
     online=ok;
-    if(!ok){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,25000);}
+    if(!ok){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,++routeFailures==1?2500:25000);}
+    else{routeFailures=0;new Wireless(this).schedule(true);}
    });
   });
  }
@@ -2925,6 +2952,7 @@ public class Main extends Activity {
  }
  @Override public void onRequestPermissionsResult(int code,String[] p,int[] result){
   super.onRequestPermissionsResult(code,p,result);
+  if(code==83){if(allowed())new Wireless(this).schedule(false);else toast("未获得照片权限，本次未上传");return;}
   if(code==82&&spacePopup!=null){
    if(allowed())beginSpace();else spaceStatus.setText("需要读取照片、视频及原始媒体元数据才能核对。未执行检查。");
   }

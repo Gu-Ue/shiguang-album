@@ -126,6 +126,7 @@ struct Photo {
     letter: char,
     search: String,
     screen: bool,
+    no_memory: bool,
 }
 fn is_screenshot(name: &str, album: &str) -> bool {
     let leaf = album.rsplit('/').next().unwrap_or("").to_lowercase();
@@ -145,7 +146,7 @@ impl Photo {
         let place = st(&v["place"]);
         let search = format!(
             "{} {} {} {} {} {}",
-            path,
+            format!("{} {} {}",path,st(&v["category"]),v["notes"]),
             place,
             date,
             if video { "视频" } else { "图片 照片" },
@@ -158,6 +159,7 @@ impl Photo {
         )
         .to_lowercase();
         Self {
+            no_memory: flag(&v["noMemory"]),
             screen: !video && is_screenshot(&name, v["album"].as_str().unwrap_or_default()),
             key: name.encode_utf16().chain([0]).collect(),
             letter: initial(&name),
@@ -215,7 +217,7 @@ impl SearchTerm<'_> {
             Self::Extension(ext) => p.name.rsplit_once('.').is_some_and(|(_, s)| s.eq_ignore_ascii_case(ext)),
             Self::Date(date) => p.date.starts_with(date),
             Self::Range(start, end) => p.date.get(..10).is_some_and(|d| d >= start.as_str() && d <= end.as_str()),
-            Self::Anniversary(today) => p.date.get(..10).is_some_and(|d| d < *today && d.get(4..) == today.get(4..)),
+            Self::Anniversary(today) => !p.no_memory && p.date.get(..10).is_some_and(|d| d < *today && d.get(4..) == today.get(4..)),
         }
     }
 }
@@ -634,6 +636,9 @@ impl App {
         self.ready = true;
         self.guide_video = flag(&v["guideVideo"]);
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
+        if !arr(&v["missing"]).is_empty() && !same_album {
+            self.say("部分离线模型缺失，请在整理中心查看清单");
+        }
         self.favorites = arr(&v["favorites"]).iter().map(st).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
         self.images.versions = self.photos.iter().map(|p| (p.id.clone(), p.version.clone())).collect();
@@ -761,7 +766,7 @@ impl App {
                 b["versions"] = row_versions(&self.trash, "trashId", "trashVersion");
             } else if k == "cross-review" && b["action"] == "remove" {
                 b["versions"] = row_versions(&self.dialog.cross["items"], "key", "version");
-            } else if matches!(k, "favorites" | "move" | "delete" | "person-sample" | "person-correct") {
+            } else if matches!(k, "organize" | "favorites" | "move" | "delete" | "person-sample" | "person-correct") {
                 b["versions"] = selected_versions(&self.images.versions, &b);
             }
             if b["versions"].is_object() {

@@ -118,6 +118,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_POST(self):
+        if self.path.startswith('/upload/') or self.path.startswith('/sync/') and self.path.endswith('/marks'):
+            import wireless
+            return wireless.post(self,app)
         if getattr(self.server.state,'sync_job',None) or self.path!='/pair' or self.headers.get('Origin') or self.headers.get('Content-Length')!='8':
             self.close_connection=True
             return self.reply(status=403)
@@ -126,11 +129,27 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({'token':token})
     def do_GET(self):
         st=self.server.state
+        if self.path.startswith('/share/'):
+            item=getattr(st,'shared',None)
+            if not item or self.headers.get('Origin') or not secrets.compare_digest(self.path,'/share/'+item[0]) or time.monotonic()>=item[1]:
+                return self.reply(status=404)
+            import file_versions
+            try:
+                with file_versions.Pin(item[2],item[0],item[3],modify=False):
+                    return app.Handler.serve_file(self,item[2],'application/zip')
+            except (ValueError,OSError):return self.reply(status=404)
         auth=self.headers.get('Authorization','')
         if self.headers.get('Origin') or not auth.startswith('Bearer ') or digest(auth[7:]) not in st.tokens:return self.reply(status=401)
         st.last_seen=time.monotonic()
         st.last='已连接 · '+time.strftime('%H:%M:%S')
         rows,tags=st.catalog
+        if self.path=='/marks' and not getattr(st,'sync_job',None):
+            p=app.DATA/'手机标记.json'
+            saved=json.loads(p.read_text('utf8')) if p.exists() else {}
+            return self.reply({x['tag']:saved[x['id']] for x in rows if x['id'] in saved})
+        if self.path=='/upload-status' and not getattr(st,'sync_job',None):
+            import wireless
+            return self.reply(dict(enabled=wireless.permitted(st,self.server.server_address[0],self.client_address[0])))
         if getattr(st,'sync_job',None):
             prefix='/sync/'+st.sync_job+'/'
             st.last_request=time.monotonic()
@@ -168,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(ok=st.audit.unchanged(*parts)))
         if self.path.startswith('/verify/'):return self.reply(st.audit.status(self.path[8:]))
         if self.path=='/people':
-            groups=app.people.list_groups(app.INDEX.copy())['groups']
+            groups=app.people.visible_groups(app.INDEX.copy())['groups']
             return self.reply([dict(name=g['name'],cover=g['cover'],box=g['box'],ids=g['ids']) for g in groups if g['name'] or g['edited'] or len(g['ids'])>1])
         if self.path.startswith('/similar/'):
             key=self.path[len('/similar/'):]
@@ -183,6 +202,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(dict(error=str(exc)))
             except OSError:
                 return self.reply(dict(error='请检查电脑原件，重新扫描并同步'))
+        if self.path.startswith('/text?'):
+            import urllib.parse,catalog
+            word=urllib.parse.parse_qs(self.path.split('?',1)[1]).get('q',[''])[0].strip().casefold()
+            if not 0<len(word)<=100:return self.reply(status=400)
+            with catalog.connect(app.DATA) as db:
+                match={h for h,body in db.execute('SELECT digest,body FROM analysis')
+                       if word in json.loads(body).get('ocr','').casefold()}
+            return self.reply([k for k,x in app.INDEX.items() if x.get('sha256') in match and x.get('category') in ('截屏','票据','文档')])
         if self.path.startswith('/find?'):
             import urllib.parse
             text=urllib.parse.parse_qs(self.path.split('?',1)[1]).get('q',[''])[0].strip()
@@ -204,6 +231,22 @@ class Handler(BaseHTTPRequestHandler):
                     try:z.writestr(k,compact(app.thumbnail(row['id'],row['version'])))
                     except Exception:continue
             return self.reply(data.getvalue(),'application/zip')
+        if self.path.startswith('/share-image/'):
+            key=self.path.split('/')[-1]
+            r=catalog_row(tags,key)
+            if not r or '-' not in key or r['video']:return self.reply(status=409)
+            try:
+                it,p=app.checked_item(r['id'],r['version'])
+                with app.fv.Pin(p,r['id'],r['version'],modify=False):
+                    source=io.BytesIO(app.visual_search.preview(p)) if p.suffix.lower()=='.nef' else p
+                    with Image.open(source) as im:
+                        photo=app.ImageOps.exif_transpose(im).convert('RGB')
+                        photo.info.clear()
+                        photo.thumbnail((1920,1920))
+                        out=io.BytesIO()
+                        photo.save(out,'JPEG',quality=85)
+                return self.reply(out.getvalue(),'image/jpeg')
+            except (OSError,ValueError):return self.reply(status=409)
         if not self.path.startswith('/media/'):return self.reply(status=404)
         row=catalog_row(tags,self.path[7:])
         if not row:return self.reply(status=409)

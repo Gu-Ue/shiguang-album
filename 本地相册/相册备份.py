@@ -50,6 +50,13 @@ def backup():
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         return run()
 
+def metadata(dest,items,done):
+    import recovery
+    device(dest)
+    file=recovery.save(DATA,dest,{p:done[p] for p in items})
+    device(dest)
+    return '，整理记录已加密备份 '+file.name+'，请另存恢复密钥'
+
 def run():
     items={}
     for x in json.loads((DATA/'索引.json').read_text('utf8')).values():
@@ -76,7 +83,7 @@ def run():
         target=dest/p
         if not target.exists() or verified.get(p)!=stamp(target) or p in wait:todo.append(p)
     save(pending,todo)
-    if not todo:return '指定 U 盘已连接，无新增或变更'
+    if not todo:return '原件无变化'+metadata(dest,items,done)
     total=sum(items[p][0] for p in todo)
     if shutil.disk_usage(dest).free<sum(items[p][0]+131072 for p in todo if not (dest/p).exists()):raise IOError('U 盘空间不足')
     print(f'U 盘有 {len(todo)} 项待复制或复核，结束前请勿拔盘',flush=True)
@@ -110,9 +117,10 @@ def run():
     atomic(log,''.join(json.dumps([p,h],ensure_ascii=False)+'\n' for p,h in done.items()))
     save(manifest,[[p,*m] for p,m in previous.items()])
     save(seen,verified)
+    message=metadata(dest,items,done)
     save(STATE/'状态.json',dict(phase='complete',count=len(items),files=len(items),bytes=sum(m[0] for m in items.values()),total=sum(m[0] for m in items.values())))
     save(pending,[])
-    return f'U 盘新增 {added} 项，回读校验 {len(todo)} 项'
+    return f'U 盘新增 {added} 项，回读校验 {len(todo)} 项'+message
 
 if __name__=='__main__':print(backup())
 

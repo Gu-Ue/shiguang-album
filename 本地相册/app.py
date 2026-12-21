@@ -5,13 +5,13 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import visual_search, io, stat, people, places
 from PIL import Image, ImageOps
 from types import SimpleNamespace
-import album_batch
+import album_batch, catalog
 import file_versions as fv
 
 def document_ids():
     try: flags=json.loads((DATA/'证件保护.json').read_text('utf8'))
     except (OSError,ValueError):return []
-    return [k for k,x in INDEX.items() if flags.get(hashlib.sha256(f"{k}:{x['mtime']}:{x['size']}".encode()).hexdigest()[:32])]
+    return [k for k,x in INDEX.items() if flags.get(catalog.tag(x))]
 
 APP = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get('ALBUM_ROOT', str(APP.parent))).resolve()
@@ -64,6 +64,8 @@ def supervise(server):
     while True:
         time.sleep(1)
         with LOCK:
+            studio=sys.modules.get('studio')
+            if studio and (studio.task_lock.locked() or studio.insights.lock.locked()):continue
             if CONNECTED or SCANNING or getattr(sys.modules.get('cross_review'),'phone_active',False): continue
             if CLOSED_AT is None:
                 if time.monotonic()-STARTED<180:continue
@@ -153,25 +155,23 @@ def scan(resume_search=False):
         if SCANNING: return
         SCANNING = True
     try:
-        try: old = json.loads((DATA / '索引.json').read_text(encoding='utf-8'))
-        except Exception: old = {}
-        new = {}
-        favorites = {}
-        for p,st in media_files():
-            rel = p.relative_to(ROOT).as_posix()
-            # Preserve existing phone thumbnail keys without colliding with other sources.
-            identity=rel[len(PHONE):] if rel.startswith(PHONE) else '/'+rel
-            key = hashlib.sha256(identity.encode()).hexdigest()[:24]
+        old=catalog.prior(DATA)
+        new, favorites, signatures = {}, {}, {}
+        for p,st,rel,key,sig,digest,cached in catalog.identify(DATA,ROOT,media_files(),old):
             stamp = fv.version(key, st)
-            # Bind favorites to the file, surviving a rename on the same volume.
+            signatures[key]=sig
             if stamp:
-                favorites[key] = fv.token('favorite-v1', st.st_dev, st.st_ino,
-                                          st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-            cached = old.get(key)
-            if cached and cached.get('version', stamp) != stamp: cached = None
+                favorites[key]=(cached or {}).get('favoriteKey') or (
+                    fv.token('favorite-v1',st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+                    if cached else fv.token('favorite-v2',key))
+            extra=dict(sha256=digest, favoriteKey=favorites.get(key,''), stableTag=(catalog.tag(cached)
+                if cached else catalog.legacy_tag(dict(id=key,mtime=st.st_mtime,size=st.st_size))))
+            if cached and cached.get('version')!=stamp and digest and cached.get('sha256')==digest:
+                extra['priorVersions']=list(dict.fromkeys(cached.get('priorVersions',[])+[cached.get('version')]))
+            elif cached and cached.get('priorVersions'):extra['priorVersions']=cached['priorVersions']
             if cached and not cached.get('heifChecked') and p.suffix.lower() in ('.png','.heic','.heif'): cached=None
             if cached and cached.get('size') == st.st_size and cached.get('mtime') == st.st_mtime:
-                new[key] = dict(cached,version=stamp,path=rel,album=rel.rsplit('/',1)[0])
+                new[key] = dict(cached,version=stamp,path=rel,name=p.name,album=rel.rsplit('/',1)[0],**extra)
                 continue
             date = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
             source = '文件修改时间'
@@ -195,7 +195,7 @@ def scan(resume_search=False):
                         date = datetime(int(vals[0]), int(vals[1]), int(vals[2]), *[int(x or 0) for x in vals[3:]]).strftime('%Y-%m-%d %H:%M:%S')
                         source = '文件名日期'
                     except ValueError: pass
-            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix(), size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True)
+            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix(), size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True,**extra)
         for row in new.values():
             if row['video'] and 'seconds' not in row:row['seconds']=movie_length(ROOT/row['path'])
         if DATA==APP/'数据' and ROOT==APP.parent:
@@ -206,16 +206,19 @@ def scan(resume_search=False):
             except Exception:pass
         with LOCK:
             previous=INDEX
+            catalog.publish(DATA,new,signatures)
+            if ROOT==APP.parent and DATA==APP/'数据':people.refresh_hidden(new)
+            new=catalog.effective(DATA,new)
             INDEX = new
             FAVORITE_KEYS = favorites
-            save_json(DATA / '索引.json', INDEX)
+            if previous!=new or not (DATA/'索引.json').exists():save_json(DATA / '索引.json', INDEX)
             if ENGINE:
                 ENGINE.update(ROOT,new.values())
                 if resume_search and ENGINE.status.get('paused'):
                     ENGINE.wake.set()
                 try: people.refresh(new)
                 except Exception as e: (DATA/'人物'/'刷新异常.log').write_text(str(e),encoding='utf8')
-            if not READY or old!=new or previous!=new: REVISION+=1
+            if not READY or previous!=new: REVISION+=1
             LAST_SCAN=time.monotonic()
             READY = True
     finally:
@@ -447,11 +450,13 @@ class Handler(BaseHTTPRequestHandler):
             path=address.path
             expected=urllib.parse.parse_qs(address.query,keep_blank_values=True).get('v',[None])[0]
             if path == '/api/session':return self.page_connection()
+            if path=='/studio':
+                return self.serve_file(APP/'studio.html','text/html; charset=utf-8')
             if path == '/':
                 with LOCK:start_search()
                 return self.serve_file(APP/'index.html','text/html; charset=utf-8')
             if path == '/api/people' and ENGINE:
-                return self.send_json(people.list_groups(INDEX.copy()))
+                return self.send_json(people.visible_groups(INDEX.copy()))
             if path == '/api/status':
                 if not SCANNING and time.monotonic()-LAST_SCAN>45:
                     threading.Thread(target=scan,daemon=True).start()
@@ -462,14 +467,24 @@ class Handler(BaseHTTPRequestHandler):
                 status=DATA/'U盘备份'/'状态.json'
                 try:
                     d=json.loads(status.read_text('utf8'))
-                    wait=status.with_name('待备份.json')
-                    if wait.exists():d['pending']=len(json.loads(wait.read_text('utf8')))
+                    with LOCK:d['pending']=catalog.pending_count(DATA,INDEX)
                     d['interrupted']=d['phase']!='complete' and time.time()-status.stat().st_mtime>180
                     d['updated']=datetime.fromtimestamp(status.stat().st_mtime).strftime('%Y-%m-%d %H:%M')
                 except (OSError,ValueError,KeyError):d={}
                 return self.send_json(d)
             if path == '/api/library':
-                with LOCK: return self.send_json(dict(revision=REVISION,ready=READY, scanning=SCANNING, token=TOKEN, documents=document_ids(), favorites=favorite_ids(), guideVideo=guide_available(), items=list(INDEX.values()), root=str(ROOT)))
+                args=urllib.parse.parse_qs(address.query)
+                with LOCK:
+                    if 'revision' in args and int(args['revision'][0])!=REVISION:
+                        return self.send_json(dict(error='目录已更新，请刷新'),409)
+                    offset=max(0,int(args.get('offset',['0'])[0]))
+                    limit=min(2000,max(1,int(args['limit'][0]))) if 'limit' in args else len(INDEX)
+                    import itertools
+                    page=list(itertools.islice(INDEX.values(),offset,offset+limit))
+                    result=dict(revision=REVISION,ready=READY,scanning=SCANNING,total=len(INDEX),
+                                items=[{k:v for k,v in x.items() if k not in ('priorVersions','favoriteKey','sha256','stableTag')} for x in page])
+                    if not offset:result.update(token=TOKEN,documents=document_ids(),favorites=favorite_ids(),guideVideo=guide_available(),root=str(ROOT),missing=__import__("insights").check(DATA))
+                return self.send_json(result)
             if path == '/api/trash':
                 return self.send_json(album_batch.trash_entries(TRASH))
             if path.startswith('/thumb/review-'):
@@ -539,6 +554,20 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
+            if self.path in ('/api/studio','/api/organize'):
+                import studio
+                with LOCK:
+                    if not READY or SCANNING and body.get('action') not in ('status','overview'):
+                        raise ValueError('正在扫描，请稍候')
+                    if self.path=='/api/organize':
+                        studio.selection=dict(body.get('versions',{}))
+                        if ROOT!=APP.parent or DATA!=APP/'数据':raise ValueError('请在正式相册打开整理中心')
+                        runner=os.environ.get('ALBUM_QT_PYTHON',sys.executable)
+                        args=[runner]+(['-I','-S'] if (APP/'桌面端/runtime/PySide6').is_dir() else [])
+                        subprocess.Popen(args+[str(APP/'桌面端/desktop.py'),'--studio'],creationflags=0x08000000)
+                        return self.send_json(dict(ok=True))
+                    result=studio.handle(sys.modules[__name__],body)
+                return self.send_json(result)
             if self.path=='/api/guide-video':
                 return self.send_json(play_guide())
             if self.path=='/api/cross-review':
@@ -673,6 +702,10 @@ def reveal_file(p):
 
 def main():
     global ENGINE
+    sys.modules.setdefault('app',sys.modules[__name__])
+    import insights
+    missing=insights.check(DATA)
+    if missing:print('部分离线功能暂不可用，请检查 '+ '、'.join(missing))
     port=int(os.environ.get('ALBUM_PORT','18764'))
     class Server(ThreadingHTTPServer):
         request_queue_size=64

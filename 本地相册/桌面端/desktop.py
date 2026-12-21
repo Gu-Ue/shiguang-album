@@ -234,7 +234,7 @@ def album(phone=False):
     guard_render_widget()
     web.loadFinished.connect(guard_render_widget)
     window.setCentralWidget(web)
-    settings=QSettings('Shiguang','AlbumDesktop')
+    settings=QSettings('Shiguang','AlbumStudio' if '--studio' in sys.argv else 'AlbumDesktop')
     if settings.contains('geometry'):window.restoreGeometry(settings.value('geometry'))
     else:window.resize(1180,780)
     QApplication.instance().aboutToQuit.connect(lambda:settings.setValue('geometry',window.saveGeometry()))
@@ -262,7 +262,7 @@ def album(phone=False):
         scripts.insert(script)
         web.page().runJavaScript(code)
     follow_system(window,colors)
-    web.load(QUrl(base+('/#phone' if phone else '/')))
+    web.load(QUrl(base+('/studio' if '--studio' in sys.argv else '/#phone' if phone else '/')))
     return window
 
 def primary_window(app):
@@ -298,7 +298,7 @@ if __name__=='__main__':
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Shiguang.LocalAlbum.Desktop')
     app=QApplication(sys.argv);app.setWindowIcon(QIcon(str(HERE/'album.ico')))
     try:
-        window=Player(source(sys.argv[2])) if '--play' in sys.argv else primary_window(app)
+        window=Player(source(sys.argv[2])) if '--play' in sys.argv else album() if '--studio' in sys.argv else primary_window(app)
         if window is None:sys.exit(0)
         window.show()
         sys.exit(app.exec())

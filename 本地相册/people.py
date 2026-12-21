@@ -87,6 +87,10 @@ def save_edits(edits):
     os.replace(tmp,EDITS)
     version=None
 
+def bound(item,stamp):
+    return bool(item) and (not stamp or stamp==item.get('version') or stamp in item.get('priorVersions',[]))
+
+
 def add_templates(groups,edits,photos,names,faces,items):
     import numpy as np
     templates=[]
@@ -96,7 +100,7 @@ def add_templates(groups,edits,photos,names,faces,items):
         sample=e['sample']
         k=sample['id']
         g=dict(id=a,name=names.get(a,sample['name']),anchors=[a],members=[],ids=[],quality=-1)
-        if photos.get(k)==(sample['size'],sample['mtime']) and (not sample.get('version') or items[k].get('version')==sample['version']):
+        if k in photos and bound(items[k],sample.get('version')) and (photos[k]==(sample['size'],sample['mtime']) or sample.get('version') in items[k].get('priorVersions',[])):
             g['members'].append((k,'sample:'+a,sample['box'],2.0))
             g.update(ids=[k],cover=k,box=sample['box'],quality=2.0)
         templates.append((g,sample,np.asarray(sample['vec'],dtype='f')))
@@ -112,8 +116,8 @@ def add_templates(groups,edits,photos,names,faces,items):
             for dst,sample,v in templates:
                 if src['name'] and src['name']!=dst['name']:continue
                 if k==sample['id']:
-                    if photos.get(k)!=(sample['size'],sample['mtime']):continue
-                    if sample.get('version') and items[k].get('version')!=sample['version']:continue
+                    if photos.get(k)!=(sample['size'],sample['mtime']) and sample.get('version') not in items[k].get('priorVersions',[]):continue
+                    if not bound(items[k],sample.get('version')):continue
                     # A selected face may already have a detection in an unnamed group.
                     x,y,w,h=sample['box']
                     a,b,c,d=box
@@ -151,8 +155,8 @@ def apply_edits(groups,edits,photos,items):
                 dst=next((destinations[a] for a in assignment['anchors'] if a in destinations),None)
                 if dst is None:continue
                 for k in assignment['ids']:
-                    if photos.get(k)!=tuple(edit['photos'][k]):continue
-                    if edit.get('versions',{}).get(k) and items[k].get('version')!=edit['versions'][k]:continue
+                    if k not in items or photos.get(k)!=tuple(edit['photos'][k]) and edit.get('versions',{}).get(k) not in items[k].get('priorVersions',[]):continue
+                    if not bound(items[k],edit.get('versions',{}).get(k)):continue
                     # Each manually assigned person gets a distinct membership, even without a detected face.
                     ref=f"manual:{edit['action']}:{n}:{k}"
                     dst['members'].append((k,ref,[.25,.25,.5,.5],-.5))
@@ -160,7 +164,7 @@ def apply_edits(groups,edits,photos,items):
         dest=next((destinations[a] for a in edit['to'] if a in destinations),None)
         for key in edit['faces']:
             binding=edit.get('bindings',{}).get(key)
-            if binding and items.get(binding[0],{}).get('version')!=binding[1]:continue
+            if binding and not bound(items.get(binding[0]),binding[1]):continue
             if dest is None and edit['to']: overrides.pop(key,None)
             else: overrides[key]=dest
     original=[(g,g.pop('members')) for g in groups]
@@ -316,3 +320,68 @@ def list_groups(items):
             cache=dict(groups=groups,revision=revision,canUndo=bool(edits),total=len(photos),done=done,failed=failed)
             version=stamp
         return dict(cache,groups=[{k:g[k] for k in ('id','ids','name','cover','box','edited')} for g in cache['groups']])
+
+def suggestions(items):
+    import numpy as np
+    with lock:
+        current=list_groups(items)
+        if not DB.exists():return dict(groups=[],pairs=[])
+        # Compare named and multi-photo groups, excluding previously separated faces.
+        with closing(sqlite3.connect(DB)) as db:
+            vectors={}
+            for k,s,t,raw in db.execute('SELECT id,size,t,faces FROM files WHERE faces IS NOT NULL'):
+                if k not in items or (s,t)!=(items[k]['size'],items[k]['mtime']):continue
+                for f in json.loads(raw):
+                    v=np.array(f['vec'],dtype='f')
+                    vectors[k+':'+hashlib.sha256(v.tobytes()).hexdigest()[:24]]=v
+        candidates=[]
+        for g in cache['groups']:
+            if not g['name'] and len(g['ids'])<2:continue
+            vs=[vectors[ref] for k,ref,_,_ in g['members'] if ref in vectors]
+            if not vs:continue
+            center=np.mean(vs,axis=0)
+            candidates.append((g,center/max(float(np.linalg.norm(center)),.00001)))
+        pairs=[]
+        for i,(a,v) in enumerate(candidates):
+            for b,w in candidates[:i]:
+                if a['name'] and b['name'] or set(a['ids']).intersection(b['ids']):continue
+                score=float(v@w)
+                if score>.36:pairs.append(dict(a=a['id'],b=b['id'],score=round(score,3)))
+        return dict(groups=[g for g in current['groups'] if g['name'] or len(g['ids'])>1],
+                    pairs=sorted(pairs,key=lambda t:-t['score'])[:30],revision=current.get('revision'))
+
+
+def merge_suggestion(items,body):
+    with lock:
+        current=suggestions(items)
+        if body['revision']!=current.get('revision') or not any(p['a']==body['a'] and p['b']==body['b'] for p in current['pairs']):
+            raise ValueError('人物建议有变化，请重新打开')
+        byid={g['id']:g for g in current['groups']}
+        a,b=byid[body['a']],byid[body['b']]
+        if a['name']:a,b=b,a
+        return correct(items,dict(source=a['id'],target=b['id'],ids=a['ids'],revision=body['revision']))
+
+
+def visible_groups(items):
+    import catalog
+    data=D.parent
+    result=list_groups(items)
+    if (data/catalog.DB).exists():
+        with catalog.connect(data) as db:
+            hidden=set(catalog.setting(db,'preferences',{}).get('people',[]))
+        if hidden:
+            result=dict(result,groups=[g for g in result['groups'] if g['id'] not in hidden])
+    return result
+
+
+def refresh_hidden(items):
+    import catalog
+    with catalog.connect(D.parent) as db:
+        prefs=catalog.setting(db,'preferences',{})
+    if not prefs.get('people'):return
+    groups=list_groups(items)['groups']
+    extra={k for g in groups if g['id'] in prefs['people'] for k in g['ids']}
+    if extra-set(prefs.get('hiddenIds',{})):
+        with catalog.connect(D.parent) as db:
+            prefs.setdefault('hiddenIds',{}).update(dict.fromkeys(extra,1))
+            catalog.put(db,'preferences',prefs)

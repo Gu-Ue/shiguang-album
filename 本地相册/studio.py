@@ -1,0 +1,305 @@
+"""Shared desktop organizer. Only accessible through the local album API."""
+import json
+import io
+import os
+import secrets
+import sys
+import time
+import subprocess
+import threading
+import zipfile
+from pathlib import Path
+from datetime import datetime
+from collections import defaultdict
+from contextlib import closing
+import sqlite3
+from PIL import Image, ImageOps, ImageDraw,ImageFont
+
+import catalog
+import insights
+import file_versions as fv
+import album_batch
+
+selection={}
+task={}
+task_lock=threading.Lock()
+
+
+def rows(app,body):
+    ids=album_batch.keys(body)
+    versions=fv.require_versions(body,ids)
+    bad=[]
+    for k in ids:
+        try:app.checked_item(k,versions[k])
+        except (KeyError,OSError,ValueError):bad.append(k)
+    if bad:raise fv.Conflict(bad,ids)
+    return {k:app.INDEX[k] for k in ids}
+
+
+def overview(app):
+    with catalog.connect(app.DATA) as db:
+        cfg=catalog.setting(db,'preferences',{})
+        smart=catalog.setting(db,'smart',{})
+        data={h:json.loads(b) for h,b in db.execute('SELECT digest,body FROM analysis')}
+        undo=db.execute('SELECT kind FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
+    stats={k:{name:value for name,value in data[x['sha256']].items()
+              if name!='ocr' or x.get('category') in ('截屏','票据','文档')}
+           for k,x in app.INDEX.items() if x.get('sha256') in data}
+    return dict(smart=smart,prefs=cfg,stats=stats,missing=insights.check(app.DATA),
+                undo=undo[0] if undo else '',job=insights.state,task=task,
+                selected=[k for k,v in selection.items() if app.INDEX.get(k,{}).get('version')==v],
+                uploads=bool(getattr(hubstate(),'upload_until',0)>time.monotonic()))
+
+
+def refresh(app):
+    base=catalog.prior(app.DATA)
+    changed=catalog.effective(app.DATA,base)
+    if set(changed)!=set(app.INDEX):raise ValueError('目录有变化，请刷新')
+    app.save_json(app.DATA/'索引.json',changed)
+    app.INDEX=changed
+    app.REVISION+=1
+
+
+def notes(db,key):
+    r=db.execute('SELECT body FROM notes WHERE id=?',(key,)).fetchone()
+    return json.loads(r[0]) if r else {}
+
+
+def remember(db,kind,payload):
+    db.execute('INSERT INTO undo(kind,body) VALUES(?,?)',(kind,catalog.encode(payload)))
+    db.execute('DELETE FROM undo WHERE seq<=(SELECT MAX(seq)-100 FROM undo)')
+
+
+def assign(db,changes):
+    db.executemany('INSERT OR REPLACE INTO notes VALUES(?,?)',[(k,catalog.encode(v)) for k,v in changes.items()])
+
+
+def clean(value,n=64):
+    if not isinstance(value,str) or len(value)>n:raise ValueError(f'请填写不超过 {n} 个字符的文字')
+    return value.strip()
+
+
+def edit(app,body):
+    selected=rows(app,body)
+    field=body['field']
+    value=body['value']
+    if field in ('albums','tags'):
+        value=list(dict.fromkeys(clean(v) for v in value if clean(v)))
+        if not value or len(value)>50:raise ValueError('请填写标签或相册名')
+    elif field=='rating':
+        if type(value)!=int or not 0<=value<=5:raise ValueError('请选择 0 到 5 星')
+    elif field in ('hide','reject'):
+        if type(value)!=bool:raise ValueError('请确认标记状态')
+    elif field=='date':
+        if value:datetime.strptime(value,'%Y-%m-%d')
+        elif value!='':raise ValueError('日期无效')
+    elif field=='note':value=clean(value,1000)
+    elif field=='category':
+        if value not in ('','自动','截屏','表情','证件','文档','票据'):raise ValueError('分类无效')
+    else:raise ValueError('未知字段')
+    with catalog.connect(app.DATA) as db:
+        before={k:notes(db,k) for k in selected}
+        updates={}
+        for k,x in selected.items():
+            n=before[k].copy()
+            if field in ('albums','tags'):
+                old=n.get(field,[])
+                n[field]=[t for t in old if t not in value] if body.get('remove') else list(dict.fromkeys(old+value))
+            elif field=='date':
+                if value:n['date']=value+x['date'][10:]
+                else:n.pop('date',None)
+            elif field=='category' and value=='自动':n.pop(field,None)
+            else:n[field]=value
+            updates[k]=n
+        remember(db,'修改'+str(len(selected))+'项',dict(notes=before))
+        assign(db,updates)
+    refresh(app)
+
+
+def dedup(app,body):
+    chosen=rows(app,body)
+    keep=body['keep']
+    if keep not in chosen or len(chosen)<2 or body.get('confirm')!='TRASH_COPIES':
+        raise ValueError('请选择保留的照片并确认')
+    groups=insights.clusters(app.INDEX,overview(app)['stats'],app.favorite_ids())
+    if not any(set(g['ids'])==set(chosen) for g in groups):raise ValueError('分组已变化，请重新选择')
+    discard=[k for k in chosen if k!=keep]
+    if any(k in app.document_ids() or chosen[k].get('category')=='证件' for k in discard):
+        raise ValueError('受保护的证件请单独检查')
+    stars=app.read_favorites()
+    saved=app.FAVORITE_KEYS[keep]
+    with catalog.connect(app.DATA) as db:
+        n=notes(db,keep)
+        merged=n.copy()
+        for field in ('albums','tags'):
+            merged[field]=sorted(set(t for k in chosen for t in notes(db,k).get(field,[])))
+        was=saved in stars
+        want=any(app.FAVORITE_KEYS[k] in stars for k in chosen)
+        for k,x in chosen.items():
+            with fv.Pin(app.safe_path(x['path']),k,x['version'],modify=False) as pin:
+                if pin.digest()!=x['sha256']:raise ValueError('照片内容有变化，请重新扫描')
+        before={x['trashId'] for x in album_batch.trash_entries(app.TRASH)}
+        with fv.Pin(app.safe_path(chosen[keep]['path']),keep,chosen[keep]['version'],modify=False):
+            album_batch.run(app.batch_context(),'delete',dict(ids=discard,versions=body['versions']))
+        removed={x['trashId']:x['trashVersion'] for x in album_batch.trash_entries(app.TRASH)
+                 if x['trashId'] not in before and x['id'] in discard}
+        try:
+            if len(removed)!=len(discard):raise ValueError('回收站记录异常，请核对')
+            remember(db,'重复清理',dict(notes={keep:n},restore=removed,fav=saved,was=was,want=want))
+            assign(db,{keep:merged})
+            if want and not was:app.save_json(app.DATA/'个人收藏.json',sorted(stars|{saved}))
+            db.commit()
+        except Exception:
+            if removed:album_batch.run(app.batch_context(),'restore',dict(ids=list(removed),versions=removed))
+            if want and not was:app.save_json(app.DATA/'个人收藏.json',sorted(stars))
+            raise
+    app.scan()
+
+
+def undo(app):
+    with catalog.connect(app.DATA) as db:
+        r=db.execute('SELECT seq,body FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
+        if not r:raise ValueError('没有可撤销的操作')
+        value=json.loads(r[1])
+        if value.get('restore'):
+            restore=value['restore']
+            stars=app.read_favorites()
+            album_batch.run(app.batch_context(),'restore',dict(ids=list(restore),versions=restore))
+            if not value['was'] and value['want']:
+                app.save_json(app.DATA/'个人收藏.json',sorted(stars-{value['fav']}))
+        if 'notes' in value:assign(db,value['notes'])
+        for field in ('smart','preferences'):
+            if field in value:catalog.put(db,field,value[field])
+        db.execute('DELETE FROM undo WHERE seq=?',(r[0],))
+    if value.get('restore'):app.scan()
+    else:refresh(app)
+
+
+def write_settings(app,body):
+    name='smart' if body['action']=='smart' else 'preferences'
+    with catalog.connect(app.DATA) as db:
+        cfg=catalog.setting(db,name,{})
+        remember(db,'智能相册' if name=='smart' else '回忆设置',{name:cfg})
+        if name=='smart':
+            title=clean(body['title'])
+            if not title:raise ValueError('请填写相册名')
+            if body.get('remove'):cfg.pop(title,None)
+            else:
+                cfg[title]={k:clean(body['filter'].get(k,''),300) for k in ('query','mode','start','end','rating','album','tag')}
+        elif body.get('reset'):
+            cfg={}
+        elif 'person' in body:
+            groups=app.people.list_groups(app.INDEX.copy())['groups']
+            found=next((g for g in groups if g['id']==body['person']),None)
+            if not found:raise ValueError('未找到人物')
+            hidden=cfg.setdefault('people',[])
+            if found['id'] not in hidden:hidden.append(found['id'])
+            cfg.setdefault('hiddenIds',{}).update(dict.fromkeys(found['ids'],1))
+        else:
+            a,b=body['start'],body['end']
+            if datetime.strptime(a,'%Y-%m-%d')>datetime.strptime(b,'%Y-%m-%d'):raise ValueError('请检查日期范围')
+            cfg.setdefault('ranges',[]).append([a,b])
+        catalog.put(db,name,cfg)
+    refresh(app)
+
+
+def hubstate():
+    obj=sys.modules.get('phone_control')
+    return obj.hub.state if obj else None
+
+
+def do_task(fn):
+    if not task_lock.acquire(False):raise ValueError('请等待当前任务完成')
+    task.clear()
+    task.update(running=True)
+    def run():
+        try:task['message']=str(fn())
+        except Exception as exc:task.update(message=str(exc),error=True)
+        finally:
+            task['running']=False
+            task_lock.release()
+    threading.Thread(target=run,daemon=True).start()
+    return dict(started=True)
+
+
+def export(app,selected,mode,share=False,watermark=''):
+    if mode not in ('原图','微信','去定位','证件'):raise ValueError('请选择导出方式')
+    if mode!='原图' and any(x['video'] for x in selected.values()):raise ValueError('视频仅支持原件导出，可能携带定位')
+    if mode=='证件' and not clean(watermark,60):raise ValueError('请填写证件用途水印')
+    folder=app.DATA/'分享导出'
+    if folder.resolve()!=folder:raise ValueError('导出目录异常')
+    folder.mkdir(exist_ok=True)
+    final=folder/(datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+mode+'-'+secrets.token_hex(3)+'.zip')
+    tmp=final.with_suffix('.partial')
+    try:
+        with zipfile.ZipFile(tmp,'x',allowZip64=True) as z:
+            for i,(k,x) in enumerate(selected.items(),1):
+                p=app.safe_path(x['path'])
+                with fv.Pin(p,k,x['version'],modify=False) as pin:
+                    if mode=='原图':z.write(p,f'{i:04}-{p.name}')
+                    else:
+                        src=io.BytesIO(app.visual_search.preview(p)) if p.suffix.lower()=='.nef' else p
+                        with Image.open(src) as im:
+                            if getattr(im,'is_animated',False):raise ValueError('动图请选择原图导出')
+                            im=ImageOps.exif_transpose(im).convert('RGB')
+                            im.info.clear()
+                            if mode=='微信':im.thumbnail((1920,1920),Image.Resampling.LANCZOS)
+                            if mode=='证件':
+                                draw=ImageDraw.Draw(im,'RGBA')
+                                try:font=ImageFont.truetype('msyh.ttc',max(12,im.width//max(24,len(watermark)+4)))
+                                except OSError:
+                                    if not watermark.isascii():raise ValueError('缺少中文字体，未导出证件副本')
+                                    font=ImageFont.load_default()
+                                for j in (0.2,0.5,0.8):
+                                    draw.text((im.width*0.5,im.height*j),watermark,font=font,anchor='mm',fill=(150,34,24,125))
+                            with io.BytesIO() as buf:
+                                im.save(buf,'JPEG',quality=83 if mode=='微信' else 96)
+                                z.writestr(f'{i:04}.jpg',buf.getvalue())
+                    pin.verify()
+        with zipfile.ZipFile(tmp) as z:
+            if z.testzip():raise IOError('压缩文件校验失败')
+        tmp.rename(final)
+    finally:
+        if tmp.is_file():tmp.unlink()
+    if share:
+        st=hubstate()
+        if not st or not sys.modules['phone_control'].hub.host:raise ValueError('请先开启电脑无线连接')
+        code=secrets.token_urlsafe(28)
+        st.shared=(code,time.monotonic()+600,final,fv.version(code,final.stat()))
+        return 'https://'+sys.modules['phone_control'].hub.host+':18765/share/'+code
+    return str(final)
+
+
+def handle(app,body):
+    action=body.get('action')
+    if action=='status':return dict(job=insights.state,task=task)
+    if action=='overview':return overview(app)
+    if action=='edit':edit(app,body)
+    elif action=='undo':undo(app)
+    elif action in ('smart','preferences'):write_settings(app,body)
+    elif action=='dedup':dedup(app,body)
+    elif action=='duplicates':return dict(groups=insights.clusters(app.INDEX,overview(app)['stats'],app.favorite_ids()))
+    elif action=='events':return dict(groups=insights.events(app.DATA,app.INDEX,overview(app)['stats'],app.favorite_ids()))
+    elif action=='people':return app.people.suggestions(app.INDEX.copy())
+    elif action=='merge':app.people.merge_suggestion(app.INDEX.copy(),body)
+    elif action in ('ocr','analyze'):return insights.start(app,action=='ocr')
+    elif action=='export':
+        selected=rows(app,body)
+        return do_task(lambda:export(app,selected,body['mode'],body.get('share'),body.get('watermark','')))
+    elif action=='revoke':
+        if hubstate():hubstate().shared=None
+    elif action=='folder':os.startfile(str(app.DATA/'分享导出'))
+    elif action in ('key','restore','offsite','identity'):
+        subprocess.Popen([sys.executable,str(app.APP/'recovery.py'),'--'+action],creationflags=0x08000000)
+    elif action=='backup':
+        if app.ROOT!=app.APP.parent or app.DATA!=app.APP/'数据':raise ValueError('请在正式图库备份')
+        import 相册备份
+        return do_task(相册备份.backup)
+    elif action=='uploads':
+        st=hubstate()
+        if not st:raise ValueError('请先在「连接手机」中开启局域网')
+        import phone_control
+        if not phone_control.hub.host or phone_control.b.overlay_ip(phone_control.hub.host):raise ValueError('导入只允许局域网')
+        st.upload_until=time.monotonic()+1800 if body.get('enable') else 0
+    else:raise ValueError('不支持的操作')
+    return dict(ok=True)

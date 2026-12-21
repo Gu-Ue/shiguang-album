@@ -104,7 +104,9 @@ class BatchTests(unittest.TestCase):
         self.assertNotEqual(a.st_ino, b.st_ino)
         self.blocked('move')
         self.app.scan()
-        self.assertNotEqual(self.rows[1]['version'], self.app.item(self.ids[1])['version'])
+        self.assertNotIn(self.ids[1],self.app.INDEX)
+        replacement=next(x for x in self.app.INDEX.values() if x['name']=='b.bmp')
+        self.assertNotEqual(self.rows[1]['version'],replacement['version'])
         self.blocked('delete')
 
     def test_busy_cached_source_cannot_use_previous_preview(self):
@@ -333,6 +335,9 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(json.loads(result)['conflicts'], [key])
         self.assertTrue(self.a.exists() and self.b.exists())
+        self.assertNotIn(key,app.INDEX)
+        key=next(k for k,x in app.INDEX.items() if x['name']=='b.bmp')
+        url='/thumb/'+key
         current = url+'?v='+app.item(key)['version']
         self.assertNotEqual(current, old)
         self.assertNotEqual(call(current)[1], red)
@@ -346,6 +351,8 @@ class BatchTests(unittest.TestCase):
         old = self.app.thumbnail(key)
         self.replace(self.a)
         self.app.scan()
+        self.assertNotIn(key,self.app.INDEX)
+        key=next(k for k,x in self.app.INDEX.items() if x['name']=='a.bmp')
         fresh = self.app.thumbnail(key)
         self.assertNotEqual(old, fresh)
         usb = self.base/'usb'
@@ -354,6 +361,7 @@ class BatchTests(unittest.TestCase):
         h = hashlib.sha256(self.a.read_bytes()).hexdigest()
         (self.base/'传输记录.jsonl').write_text(json.dumps([self.a.name,h]),'utf8')
         batch.run(self.ctx,'delete',request([self.app.item(key)]))
+        self.app.scan()
         with patch.multiple(c.disk, STATE=self.base, locate=lambda:usb, device=lambda _:None):
             row, = c.handle(self.app.TRASH, dict(action='scan'))['items']
             self.assertEqual(c.image(self.app.TRASH,row['key'],row['version']),fresh)
@@ -443,8 +451,9 @@ class BatchTests(unittest.TestCase):
             self.assertFalse(get(prefix+job['version'])[1]['ok'])
             self.assertEqual(get('/media/'+rowkey)[0],409)
             self.app.scan()
-            current = next(x for x in bridge.index() if x['id']==row['id'])
-            self.assertEqual(row['tag'],current['tag'])
+            current = next(x for x in bridge.index() if x['name']==row['name'])
+            self.assertNotEqual(row['id'],current['id'])
+            self.assertNotEqual(row['tag'],current['tag'])
             self.assertNotEqual(row['version'],current['version'])
             state.sync_job = 'mock'
             state.review = {}

@@ -17,11 +17,16 @@ import java.util.zip.*;
 
 final class Vault {
  static class Item {
-  String id,tag,name,album,date,previewKey;
+  String id,tag,name,album,date,previewKey,dateSource,category,searchNotes; boolean noMemory;
   String key(){return previewKey;}
+  JSONArray virtualAlbums;
   long size,offset; boolean video; int bytes,seconds;
   Item(JSONObject j)throws Exception {
    id=j.getString("id");tag=j.getString("tag");previewKey=VersionKey.preview(tag,j.has("version")?j.optString("version",""):null);name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
+   dateSource=j.optString("dateSource","");category=j.optString("category","");noMemory=j.optBoolean("noMemory");
+   JSONObject note=j.optJSONObject("notes");
+   virtualAlbums=note==null?null:note.optJSONArray("albums");
+   searchNotes=category+(note==null?"":" "+note.optString("tags")+" "+note.optString("albums")+" "+note.optString("note"));
    if(date.length()<10||date.charAt(4)!='-'||date.charAt(7)!='-')throw new IOException("预览日期格式不正确");
    if(!VersionKey.hex(id,24)||size<=0)throw new IOException("预览目录格式错误");
    offset=j.optLong("offset",-1);bytes=j.optInt("bytes",0);seconds=j.optInt("seconds",0);
@@ -328,6 +333,14 @@ final class Vault {
  }
 
 
+ List<String> textMatches(String word)throws Exception{
+  byte[] data=get("text?q="+URLEncoder.encode(word,"UTF-8"),2000000);
+  JSONArray items=new JSONArray(new String(data,"UTF-8"));
+  List<String> ids=new ArrayList<>();
+  ids.add("图片文字");
+  for(int i=0;i<items.length();i++)ids.add(items.getString(i));
+  return ids;
+ }
  volatile String directHost="";
  HttpsURLConnection request(String host,String path,String key,String code,long start,long end)throws Exception{
   if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":"))throw new IOException("请填写电脑的 IPv4 地址");

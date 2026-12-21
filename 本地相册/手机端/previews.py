@@ -13,6 +13,6 @@ def load():
 def index():
     result=[]
     for k,x in app.INDEX.copy().items():
-        tag=hashlib.sha256(f"{k}:{x['mtime']}:{x['size']}".encode()).hexdigest()[:32]
-        result.append(dict(id=k,tag=tag,version=x.get('version',''),name=x['name'],album=x['album'],date=x['date'],video=x['video'],size=x['size'],seconds=x.get('seconds',0)))
+        tag=app.catalog.tag(x)
+        result.append(dict(id=k,tag=tag,version=x.get('version',''),name=x['name'],album=x['album'],date=x['date'],dateSource=x.get('dateSource',''),category=x.get('category',''),noMemory=x.get('noMemory',False),notes=x.get('notes',{}),video=x['video'],size=x['size'],seconds=x.get('seconds',0)))
     return sorted(result,key=lambda x:x['date'],reverse=True)

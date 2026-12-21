@@ -8,7 +8,7 @@ BASE=Path(__file__).resolve().parent
 DB=BASE/'数据'/'地点'
 STORE=DB/'相册地点.json'
 def tag(item):
-    return hashlib.sha256(f"{item['id']}:{item['mtime']}:{item['size']}".encode()).hexdigest()[:32]
+    return item.get("stableTag") or hashlib.sha256(f"{item['id']}:{item['mtime']}:{item['size']}".encode()).hexdigest()[:32]
 
 def coordinates(p,video):
     if not video:

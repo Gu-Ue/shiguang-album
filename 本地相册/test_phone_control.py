@@ -147,6 +147,17 @@ class PhoneRoutes(unittest.TestCase):
                 self.assertEqual(request("/ping", token=token), (200, b'{"count":1}'))
                 self.assertEqual(request("/catalog", token=token)[0], 200)
                 self.assertEqual(request("/delete", "12345678", token)[0], 403)
+                self.assertEqual(request("/upload/plan","[]")[0],401)
+                self.assertEqual(request("/upload/plan","[]",token)[0],403)
+                self.assertEqual(request("/upload-status",token=token)[0],200)
+                self.assertEqual(request("/share/absent")[0],404)
+                import time,file_versions
+                archive=self.folder/'test.zip'
+                archive.write_bytes(b'synthetic ZIP')
+                state.shared=('unit',time.monotonic()+30,archive,file_versions.version('unit',archive.stat()))
+                self.assertEqual(request("/share/unit"),(200,b'synthetic ZIP'))
+                state.shared=('unit',time.monotonic()-1,archive,state.shared[-1])
+                self.assertEqual(request("/share/unit")[0],404)
                 state.forget()
                 self.assertEqual(request("/catalog", token=token)[0], 401)
             finally:

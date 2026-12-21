@@ -12,6 +12,13 @@ phone_active=False
 expires=0
 phone_status='请连接已配对手机，解锁后在手机端勾选。'
 
+def retained(root):
+    import catalog
+    if not (root.parent/catalog.DB).is_file():return set()
+    with catalog.connect(root.parent) as db:
+        return {r[0] for r in db.execute('SELECT digest FROM media WHERE active=1')}
+
+
 def records(root):
     tr.backfill(root)
     found={}
@@ -21,7 +28,7 @@ def records(root):
         if not p.stat().st_size:continue
         row=json.loads(p.read_text('utf8'))
         found.setdefault(h,[]).append(dict(row,rid=rid))
-    return found
+    return {h:v for h,v in found.items() if h not in retained(root)}
 
 def same_records(root,h,group):
     directory=tr.marker_dir(root)
@@ -96,11 +103,12 @@ def remove(root,body):
     try:
         with tr.exclusive(root), ExitStack() as stack:
             plan,bad={},[]
+            live=retained(root)
             for key in keys:
                 try:
                     dest,rel,h,_,stamp,group=preview[key]
                     disk.device(dest)
-                    if versions[key]!=stamp or time.monotonic()>expires or not same_records(root,h,group):
+                    if h in live or versions[key]!=stamp or time.monotonic()>expires or not same_records(root,h,group):
                         raise ValueError()
                     pin=stack.enter_context(fv.Pin(disk_file(dest,rel),key,stamp))
                     if pin.digest()!=h:raise ValueError()
@@ -145,7 +153,7 @@ def phone(root,rows):
     def valid():
         with tr.exclusive(root):
             if time.monotonic()>=deadline:return False
-            return all(same_records(root,h,group) for h,group in rows.items()) and time.monotonic()<deadline
+            return not retained(root).intersection(rows) and all(same_records(root,h,group) for h,group in rows.items()) and time.monotonic()<deadline
     state.valid=valid
     server=sync.bridge.Server(('127.0.0.1',0),state)
     port='tcp:'+str(server.server_port)

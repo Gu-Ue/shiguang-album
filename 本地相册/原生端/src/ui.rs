@@ -428,13 +428,16 @@ impl App {
                         u.separator();
                         for (name, ic) in [
                             ("连接手机", "\u{e8ea}"),
+                            ("整理中心", "\u{e8f1}"),
                             ("相册管理", "\u{e713}"),
                             ("使用教程", "\u{e897}"),
                         ] {
                             let btn = chip(u, &format!("{ic}     {name}"), false);
                             self.mark(name, btn.rect);
                             if btn.clicked() {
-                                if name == "使用教程" {
+                                if name == "整理中心" {
+                                    self.post("organize",json!({"ids":self.selection}));
+                                } else if name == "使用教程" {
                                     self.begin_guide();
                                     c.request_repaint()
                                 } else {
@@ -833,6 +836,9 @@ impl App {
                 if !self.selection.is_empty() {
                     let free = !ui.ctx().wants_keyboard_input() && self.dialog.kind.is_empty()
                         && self.tour == 0 && !ui.ctx().memory(|m| m.any_popup_open());
+                    if ui.button("整理 / 导出").clicked() {
+                        self.post("organize",json!({"ids":self.selection}));
+                    }
                     let saved = self.selection.iter().all(|k| self.favorites.contains(k));
                     let star = ui.add_enabled(self.busy.is_empty(), Button::new(if saved {
                         "取消收藏"

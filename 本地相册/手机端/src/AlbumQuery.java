@@ -11,6 +11,7 @@ final class AlbumQuery {
  private final String today;
  private final ArrayList<String> prefixes=new ArrayList<>(), words=new ArrayList<>();
  private boolean anniversary;
+ boolean memory(){return anniversary;}
  private String start="",end="";
  static String toggleTime(String query,String word){
   ArrayList<String> keep=new ArrayList<>();

@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.shiguang.album" android:versionCode="33" android:versionName="1.13.4">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.shiguang.album" android:versionCode="34" android:versionName="1.14.0">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -7,6 +7,7 @@
 <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
 <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>
 <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="时光相册" android:icon="@drawable/mark" android:theme="@style/Album" android:largeHeap="true">
+<provider android:name=".ShareFile" android:authorities="org.shiguang.album.export" android:exported="false" android:grantUriPermissions="true"/>
 <activity android:name=".Main" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|uiMode" android:exported="true" android:windowSoftInputMode="adjustResize">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 </activity>

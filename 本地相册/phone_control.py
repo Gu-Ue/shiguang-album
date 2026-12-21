@@ -131,7 +131,8 @@ class Hub:
             if st and self.revision!=version:st.refresh();self.revision=version
             seconds=max(0,int(st.until-time.time())) if st and st.code and st.tries<8 else 0
             receipt=BASE/'数据/手机导入/上次同步.txt'
-            pending=BASE/'数据/U盘备份/待备份.json'
+            import catalog
+            pending=catalog.pending_count(b.app.DATA,b.app.INDEX)
             choices=options()
             remote=next((addr for addr,_ in choices if b.overlay_ip(addr)),'')
             return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
@@ -139,5 +140,5 @@ class Hub:
                         recent=bool(st and time.monotonic()-st.last_seen<65 and st.last_seen),
                         running=bool(self.process),progress=self.progress,result=self.result,
                         updated=receipt.read_text('utf8')[:16] if receipt.exists() else '',
-                        pending=len(json.loads(pending.read_text('utf8'))) if pending.exists() else None)
+                        pending=pending)
 hub=Hub()

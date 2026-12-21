@@ -745,6 +745,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  </div>
  <div class="navFoot">
   <button class="nav" id="phoneHub" title="连接手机"><i data-symbol="phone"></i>连接手机</button>
+  <button class="nav" id="studioNav"><i data-symbol="album"></i>整理中心</button>
   <button class="nav" id="manage"><i data-symbol="settings"></i>相册管理</button>
   <button id="guide" class="nav"><i data-symbol="help"></i>使用教程</button>
  </div>
@@ -854,7 +855,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  <div class="toolbar"><button hidden id="peopleBack">‹ 所有人物</button><button hidden id="namePerson">设置名字</button><button hidden id="undoPerson">撤销上次修正</button><button hidden id="singles">显示单张分组</button><button hidden id="findHere">在此搜画面</button><button hidden id="timeline">时间线</button></div>
  <div id="content"></div>
 </main><div hidden id="calendarRail" tabindex="0" role="slider" aria-label="按月份跳转" aria-orientation="vertical" aria-valuemin="0"><div id="marks"></div><div id="pin"></div><output id="monthBubble"></output></div>
-<div class="selectionbar" id="selectionbar" hidden><b id="selectedCount" role="status"></b><button id="batchHeart" title="按 F 切换">收藏</button><button id="batchPair" title="按 C 比较多张照片">并排比较</button><button hidden id="batchAdd">添加到人物</button><button hidden id="assignPerson">归到其他人物</button><button hidden id="removePerson">移出此人物</button><button id="move">移动到相册</button><button id="delete" class="danger">移入回收站</button><button id="cancelSelect">取消</button></div><div class="toast" id="toast" role="status"></div>
+<div class="selectionbar" id="selectionbar" hidden><b id="selectedCount" role="status"></b><button id="studioBatch">整理 / 导出</button><button id="batchHeart" title="按 F 切换">收藏</button><button id="batchPair" title="按 C 比较多张照片">并排比较</button><button hidden id="batchAdd">添加到人物</button><button hidden id="assignPerson">归到其他人物</button><button hidden id="removePerson">移出此人物</button><button id="move">移动到相册</button><button id="delete" class="danger">移入回收站</button><button id="cancelSelect">取消</button></div><div class="toast" id="toast" role="status"></div>
 <dialog id="moveDialog"><h2>移动到相册</h2><p>文件会移动到选定目录。原始文件名不变，遇到同名文件时不会覆盖。</p><input id="findAlbum" type="search" placeholder="搜索已有相册" aria-label="搜索已有相册" autocomplete="off" autofocus><div id="albumSelect" role="group" aria-label="已有相册"></div><label>或输入新相册目录<input id="newAlbum" placeholder="例如：杭州/旅行"></label><footer><button onclick="document.querySelector('#moveDialog').close()">取消</button><button class="primary" id="confirmMove" disabled>移动</button></footer></dialog>
 <dialog id="deleteDialog"><h2>移入相册回收站？</h2><p id="deleteText"></p><footer><button onclick="document.querySelector('#deleteDialog').close()">取消</button><button class="primary" id="confirmDelete">移入回收站</button></footer></dialog>
 <dialog id="slideshow" aria-label="幻灯片">
@@ -1230,7 +1231,12 @@ async function load(){
  const retry=$('#retryLibrary')
  if(retry){retry.disabled=true;retry.textContent='正在重试…'}
  try{
-  const d=await api('/api/library')
+  const d=await api('/api/library?limit=1500')
+  while(d.ready&&d.items.length<d.total){
+   const page=await api('/api/library?limit=1500&offset='+d.items.length+'&revision='+d.revision)
+   if(!page.items.length)throw Error('目录已变化，请刷新')
+   d.items.push(...page.items)
+  }
   token=d.token;rootPath=d.root
   if(!d.ready){
    if(revision<0){
@@ -1244,6 +1250,7 @@ async function load(){
   if(revision>=0&&(selecting||selected.size||document.querySelector('dialog[open]')))return
   document.body.classList.remove('starting')
   revision=d.revision
+  if(d.missing?.length){$('#studioNav').title='缺少或版本不符 · '+d.missing.join('、');$('#studioNav').lastChild.textContent='整理中心 · 缺少组件'}
   library=d.items
   fileVersions=new Map(library.map(x=>[x.id,x.version]))
   ordered.clear();albumCache=sourceCache=null
@@ -1654,7 +1661,7 @@ function parseSearch(value,now=new Date()){
   if(range&&range[1]<=range[2]&&validDay(range[1])&&validDay(range[2])){
    return x=>x.date.slice(0,10)>=range[1]&&x.date.slice(0,10)<=range[2]
   }
-  if(word==='往年今日'||word==='那年今日')return x=>x.date.slice(0,10)<today&&x.date.slice(4,10)===today.slice(4)
+  if(word==='往年今日'||word==='那年今日')return x=>!x.noMemory&&x.date.slice(0,10)<today&&x.date.slice(4,10)===today.slice(4)
   if(word==='今天'||word==='昨天')return x=>x.date.startsWith(word==='今天'?today:yesterday)
   const date=/^(\d{4})年(?:(\d{1,2})月(?:(\d{1,2})[日号]?)?)?$/.exec(word)
   if(date){
@@ -1676,6 +1683,7 @@ function searchableText(x){
  let words=searchText.get(x)
  if(words===undefined){
   words=(x.path.replace(/^手机\/导入\//,'手机/')+' '+x.date+' '+(x.place||'')+' '+(x.video?'视频':'照片 图片')+' '+(x.album.endsWith('/Camera')?'相机':'')+' '+albumTitle(x.album)).toLowerCase()
+  words+=' '+[x.category,...(x.notes?.tags||[]),...(x.notes?.albums||[]),x.notes?.note].join(' ').toLowerCase()
   searchText.set(x,words)
  }
  return words
@@ -2171,7 +2179,7 @@ const slideModal=$('#slideshow'),slideStage=$('#slideStage')
 let slides=null
 function startSlides(){
  if(touring||busy||savingHearts||revision<0||$('#slideStart').hidden||document.querySelector('dialog[open]'))return
- const items=filtered.filter(x=>(!selected.size||selected.has(x.id))&&!x.video&&x.version&&!documentIds.has(x.id))
+ const items=filtered.filter(x=>(!selected.size||selected.has(x.id))&&!x.video&&!x.noMemory&&x.version&&!documentIds.has(x.id))
  if(!items.length)return toast('没有可播放的照片。幻灯片会跳过视频、疑似证件和无预览的文件。')
  layoutOptions(false)
  slides={items,index:0,playing:items.length>1,loop:false,seconds:5,timer:null,current:null,next:null,ready:false,top:scrollY}
@@ -2934,6 +2942,11 @@ $('#density').oninput=e=>{
  try{localStorage.setItem(k+'-density',e.target.value)}catch{}
  if(k==='photo')followScroll()
 }
+function openStudio(){
+ sessionStorage.setItem('studioSelection',JSON.stringify([...selected].map(k=>[k,fileVersions.get(k)])))
+ location.href='/studio?from=album'
+}
+$('#studioNav').onclick=$('#studioBatch').onclick=openStudio
 $('#manage').onclick=()=>$('#deskTools').showModal()
 const reviewPanel=$('#crossPanel')
 function updateReview(){

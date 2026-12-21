@@ -1,0 +1,175 @@
+package org.shiguang.album;
+
+import android.app.AlertDialog;
+import android.content.*;
+import android.net.*;
+import android.provider.MediaStore;
+import android.os.Build;
+import android.widget.*;
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import org.json.*;
+import javax.net.ssl.HttpsURLConnection;
+
+/** No background service. An enrolled LAN connection and two opt-ins are required. */
+final class Wireless {
+ final Main m;
+ final Vault v;
+ Wireless(Main owner){m=owner;v=m.vault;}
+
+ static boolean local(String host)throws Exception{
+  return !host.contains(":")&&android.util.Patterns.IP_ADDRESS.matcher(host).matches()
+   &&InetAddress.getByName(host).isSiteLocalAddress()&&!Tunnel.overlay(host);
+ }
+ boolean wifi(){
+  ConnectivityManager cm=m.getSystemService(ConnectivityManager.class);
+  NetworkCapabilities nc=cm.getNetworkCapabilities(cm.getActiveNetwork());
+  return nc!=null&&nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+ }
+ void check(String host)throws Exception{
+  if(!m.foreground||!wifi()||!host.equals(v.address())||!local(host)||Thread.interrupted())
+   throw new IOException("已暂停，下次在同一 Wi-Fi 下可续传");
+ }
+ JSONObject post(String host,String path,byte[] data,int length)throws Exception{
+  if(!host.equals("127.0.0.1:18769"))check(host);
+  HttpsURLConnection c=(HttpsURLConnection)new URL("https://"+host+(host.contains(":")?"":":18765")+"/"+path).openConnection(java.net.Proxy.NO_PROXY);
+  c.setSSLSocketFactory(v.tls);
+  c.setHostnameVerifier((h,s)->{try{return Vault.valid(s.getPeerCertificates()[0]);}catch(Exception e){return false;}});
+  c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(4500);c.setReadTimeout(60000);
+  c.setRequestProperty("Authorization","Bearer "+v.token());
+  c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(length);
+  try{
+   try(OutputStream out=c.getOutputStream()){out.write(data,0,length);}
+   int code=c.getResponseCode();
+   if(code!=200)throw new IOException(code==403?"请先在电脑整理中心允许局域网上传":"传输未通过，稍后重试 · "+code);
+   return new JSONObject(new String(Vault.read(c.getInputStream(),1000000),"UTF-8"));
+  }finally{c.disconnect();}
+ }
+ JSONObject send(String host,String path,Object body)throws Exception{
+  byte[] data=body.toString().getBytes("UTF-8");
+  return post(host,path,data,data.length);
+ }
+ JSONObject marks()throws Exception{
+  JSONObject out=new JSONObject();
+  Map<String,?> prefs=v.pref.getAll();
+  for(Vault.Item row:v.list){
+   String t=row.tag;
+   int bits=(Boolean.TRUE.equals(prefs.get("heart."+t))?1:0)|(Boolean.TRUE.equals(prefs.get("keep."+t))?2:0)
+      |(Boolean.TRUE.equals(prefs.get("ordinary."+t))?4:0);
+   if(bits!=0)out.put(t,bits);
+  }
+  return out;
+ }
+ void restore()throws Exception{
+  JSONObject data=new JSONObject(new String(v.get("marks",1000000),"UTF-8"));
+  SharedPreferences.Editor e=v.pref.edit();int count=0;
+  for(Vault.Item row:v.list){
+   String t=row.tag;int bits=data.optInt(t);
+   if((bits&1)!=0)e.putBoolean("heart."+t,true);
+   if((bits&2)!=0)e.putBoolean("keep."+t,true);
+   if((bits&4)!=0&&!v.pref.getBoolean("keep."+t,false)&&(bits&2)==0)e.putBoolean("ordinary."+t,true);
+   if(bits!=0)count++;
+  }
+  if(!e.commit())throw new IOException("手机标记保存失败");
+  report("已合并 "+count+" 项标记");
+ }
+ void report(String s){
+  v.pref.edit().putString("wifi.report",s).apply();
+  m.ui(()->{if(m.foreground)m.toast(s);});
+ }
+ void run(boolean automatic){
+  String host=v.address();
+  try{
+   if(automatic&&!v.pref.getBoolean("wifi.auto",false))return;
+   if(!wifi()||!local(host)||!m.allowed()||v.token().isEmpty()){
+    if(!automatic)report("请用 Wi-Fi 连接本机局域网，允许读取原件后重试");
+    return;
+   }
+   if(!new JSONObject(new String(v.get("upload-status",4096),"UTF-8")).optBoolean("enabled")){
+    if(!automatic)report("请在电脑「整理中心 → 备份与设置」开启接收");
+    return;
+   }
+   Space scanner=new Space(m);
+   scanner.scan(Build.VERSION.SDK_INT>=29?MediaStore.Images.Media.getContentUri("external_primary"):MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false);
+   scanner.scan(Build.VERSION.SDK_INT>=29?MediaStore.Video.Media.getContentUri("external_primary"):MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true);
+   Map<String,Space.Entry> unique=new LinkedHashMap<>();
+   int skipped=0,added=0,excluded=0;
+   report("正在比对手机清单，离开相册将暂停");
+   for(Space.Entry x:scanner.entries){
+    check(host);
+    String s=(x.folder+"/"+x.name).toLowerCase(Locale.ROOT);
+    if(x.size<=0||!x.ext.matches("JPG|JPEG|PNG|WEBP|GIF|BMP|HEIC|HEIF|DNG|NEF|MP4|MOV|3GP|MKV|AVI|M4V|WEBM|MPG|MPEG|TS")
+     ||v.pref.getBoolean("wifi.noShots",true)&&PhotoFilter.screen(x.name,x.folder.replaceAll("/+$",""))
+     ||v.pref.getBoolean("wifi.noChat",true)&&s.matches(".*(wechat|weixin|micromsg|mmexport|微信).*")){excluded++;continue;}
+    x.hash=scanner.fingerprint(x);unique.put(x.hash,x);
+   }
+   List<Space.Entry> list=new ArrayList<>(unique.values());
+   byte[] buf=new byte[1048576];
+   for(int i=0;i<list.size();i+=500){
+    List<Space.Entry> batch=list.subList(i,Math.min(i+500,list.size()));
+    JSONArray manifest=new JSONArray();
+    for(Space.Entry x:batch)manifest.put(new JSONArray().put(x.hash).put(x.size));
+    JSONObject plan=send(host,"upload/plan",manifest);
+    for(Space.Entry x:batch){
+     long pos=plan.getLong(x.hash);
+     if(pos<0){excluded++;continue;}
+     if(pos==x.size){skipped++;continue;}
+     if(pos>x.size)throw new IOException("断点异常");
+     try(InputStream raw=m.getContentResolver().openInputStream(Build.VERSION.SDK_INT>=29?MediaStore.setRequireOriginal(x.uri):x.uri);
+         DataInputStream in=new DataInputStream(raw)){
+      for(long left=pos;left>0;){
+       long n=in.skip(left);
+       if(n<=0){in.readByte();n=1;}
+       left-=n;
+      }
+      while(pos<x.size){
+       check(host);
+       int n=(int)Math.min(buf.length,x.size-pos);
+       in.readFully(buf,0,n);
+       String path="upload/chunk/"+x.hash+"/"+x.size+"/"+pos+"/."+x.ext.toLowerCase(Locale.ROOT)+"/"+x.mtime+"/"+URLEncoder.encode(x.name,"UTF-8");
+       JSONObject response=post(host,path,buf,n);
+       pos+=n;
+       if(response.getLong("offset")!=pos||pos==x.size&&!x.hash.equals(response.optString("verified")))
+        throw new IOException("电脑校验未通过");
+      }
+     }
+     added++;
+    }
+   }
+   if(!m.foreground)throw new IOException("下次打开相册后继续");
+   send(host,"upload/finish",new JSONObject());
+   v.sync((a,b)->{});
+   try{m.updateDocs(true);m.loadAreas(true);m.loadPeople(v.people());}catch(Exception ignored){}
+   send(host,"upload/marks",marks());
+   m.ui(()->{if(!m.selection.active&&m.viewer==null){m.clearPreviews();m.filter();}});
+   report("电脑校验新增 "+added+" 项，已有 "+skipped+" 项，排除 "+excluded+" 项。手机原件保留，清理前请另做备份并重新核对。");
+  }catch(Exception e){report("上传暂停，可续传。"+m.reason(e));}
+ }
+ void schedule(boolean auto){
+  if(m.busy||m.checking||!m.foreground)return;
+  if(auto&&!v.pref.getBoolean("wifi.auto",false))return;
+  if(!m.allowed()){if(!auto)m.requestPermissions(m.permissions(),83);return;}
+  m.busy=true;
+  m.jobs.execute(()->{try{run(auto);}finally{m.ui(()->m.busy=false);}});
+ }
+ void option(LinearLayout body,String key,String title,boolean def){
+  CheckBox box=new CheckBox(m);box.setText(title);box.setTextColor(m.fg);
+  box.setChecked(v.pref.getBoolean(key,def));
+  box.setOnCheckedChangeListener((b,on)->v.pref.edit().putBoolean(key,on).apply());body.addView(box);
+ }
+ void dialog(){
+  LinearLayout body=m.row(true);m.pad(body,20,12);
+  body.addView(m.text("需在电脑「整理中心 → 备份与设置」开启接收。只在前台上传，手机原件保留。",14,m.muted,false));
+  option(body,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传",false);
+  option(body,"wifi.noShots","排除截屏",true);
+  option(body,"wifi.noChat","排除微信图片",true);
+  body.addView(m.text(v.pref.getString("wifi.report","尚未上传"),14,m.green,false));
+  ScrollView scroll=new ScrollView(m);scroll.addView(body);
+  new AlertDialog.Builder(m).setTitle("无线增量备份").setView(scroll).setNegativeButton("关闭",null)
+   .setNeutralButton("恢复标记",(d,i)->new AlertDialog.Builder(m).setTitle("合并电脑保存的手机标记？")
+    .setMessage("会恢复收藏、保留和普通照片例外。普通照片例外会影响证件保护，请核实来源。")
+    .setNegativeButton("取消",null).setPositiveButton("合并",(q,j)->m.jobs.execute(()->{try{restore();m.ui(m::filter);}catch(Exception e){report("请连接电脑并同步预览");}})).show())
+   .setPositiveButton("立即上传",(d,i)->schedule(false)).show();
+ }
+}

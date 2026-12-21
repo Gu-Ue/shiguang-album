@@ -221,7 +221,7 @@ def run():
                 return
             elif self.path == '/api/status':
                 body = b'{"revision":1,"visual":{}}'
-            elif self.path == '/api/library':
+            elif self.path.split('?')[0] == '/api/library':
                 state['requests'] += 1
                 time.sleep(.18)
                 if state['mode'] == 'offline':

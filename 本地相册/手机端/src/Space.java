@@ -17,7 +17,7 @@ final class Space {
  final byte[] buffer=new byte[262144];
  final List<Entry> entries=new ArrayList<>();
  static class Entry{
-  Uri uri;String name,folder,ext,day;boolean favorite;Vault.Item item;List<Vault.Item> copies;long size;boolean video;String hash;
+  Uri uri;String name,folder,ext,day;boolean favorite;Vault.Item item;List<Vault.Item> copies;long size,mtime;boolean video;String hash;
  }
  Space(Main a){m=a;v=a.vault;}
  void check()throws InterruptedException{
@@ -25,12 +25,13 @@ final class Space {
  }
  void scan(Uri base,boolean video)throws Exception{
   String where=Build.VERSION.SDK_INT>=30?"is_trashed=0 AND is_pending=0":Build.VERSION.SDK_INT==29?"is_pending=0":null;
-  try(Cursor c=m.getContentResolver().query(base,Build.VERSION.SDK_INT>=30?new String[]{"_id","_size","_display_name","relative_path","is_favorite"}:new String[]{"_id","_size","_display_name"},where,null,null)){
+  try(Cursor c=m.getContentResolver().query(base,Build.VERSION.SDK_INT>=30?new String[]{"_id","_size","_display_name","relative_path","is_favorite","date_modified"}:new String[]{"_id","_size","_display_name"},where,null,null)){
    if(c==null)throw new IOException("无法读取手机媒体库");
    while(c.moveToNext()){
     Entry a=new Entry();a.uri=ContentUris.withAppendedId(base,c.getLong(0));a.size=c.getLong(1);a.video=video;a.name=c.getString(2);
     a.folder=c.getColumnCount()>3?c.getString(3):"";
     if(a.folder==null)a.folder="";
+    a.mtime=c.getColumnCount()>5?c.getLong(5):0;
     a.favorite=c.getColumnCount()>4&&c.getInt(4)!=0;
     int dot=a.name.lastIndexOf('.');
     a.ext=dot<0?"无扩展名":a.name.substring(dot+1).toUpperCase(Locale.ROOT);

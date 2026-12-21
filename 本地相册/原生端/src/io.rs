@@ -53,6 +53,18 @@ fn data(path: &str, post: Option<&Value>, token: &str) -> Result<Vec<u8>, String
     Ok(b)
 }
 pub fn api(path: &str, post: Option<&Value>, token: &str) -> Result<Value, String> {
+    if path=="library" && post.is_none() {
+        let mut result=api("library?limit=1500",None,token)?;
+        let total=result["total"].as_u64().unwrap_or(0) as usize;
+        let rev=result["revision"].as_u64().unwrap_or(0);
+        let items=result["items"].as_array_mut().ok_or("目录不完整")?;
+        while items.len()<total {
+            let page=api(&format!("library?limit=1500&offset={}&revision={rev}",items.len()),None,token)?;
+            let next=page["items"].as_array().filter(|p|!p.is_empty()).ok_or("请刷新目录")?;
+            items.extend(next.iter().cloned());
+        }
+        return Ok(result)
+    }
     serde_json::from_slice(&data(&format!("/api/{path}"), post, token)?).map_err(|e| e.to_string())
 }
 pub fn session() {

@@ -228,6 +228,24 @@ class Search:
     def index_batch(self,db):
         db.execute('create table if not exists photos(path text primary key,size integer,mtime real,vec blob)')
         keys=self.keys
+        # A path can acquire a different file without changing its size or mtime.
+        # Reuse vectors only for the same persistent identity.
+        db.execute('create table if not exists owners(path text primary key, id text unique)')
+        owners=dict(db.execute('select path,id from owners'))
+        paths={k:p for p,k in owners.items()}
+        if owners:
+            moves=[(paths[k],p) for p,(k,s,t) in keys.items() if k in paths and paths[k]!=p]
+            with db:
+                db.execute('create temp table if not exists renamed(path text primary key,size integer,mtime real,vec blob)')
+                db.execute('delete from renamed')
+                db.executemany('insert or replace into renamed select ?,size,mtime,vec from photos where path=?',
+                               [(dst,src) for src,dst in moves])
+                db.executemany('delete from photos where path=?',[(p,) for p,k in owners.items() if p not in keys or keys[p][0]!=k])
+                db.execute('insert or replace into photos select * from renamed')
+                db.execute('delete from renamed')
+        with db:
+            db.execute('delete from owners')
+            db.executemany('insert into owners values (?,?)',[(p,v[0]) for p,v in keys.items()])
         cached={p:(s,t) for p,s,t in db.execute('select path,size,mtime from photos')}
         with db:
             db.executemany('delete from photos where path=?',[(p,) for p in cached if p not in keys])

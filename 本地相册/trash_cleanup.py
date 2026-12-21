@@ -76,7 +76,7 @@ def record_digest(root,rid,digest):
 
 def write_summary(root,rid,mark):
     data=json.loads((root/rid/'记录.json').read_text('utf8'))
-    tag=hashlib.sha256(f"{data['id']}:{data['mtime']}:{data['size']}".encode()).hexdigest()[:32]
+    tag=data.get("stableTag") or hashlib.sha256(f"{data['id']}:{data['mtime']}:{data['size']}".encode()).hexdigest()[:32]
     hints=root.parent/'证件保护.json'
     status=json.loads(hints.read_text('utf8')).get(tag,-1) if hints.exists() else -1
     info=dict(size=data['size'],tag=tag,doc=status,video=data.get('video',False))

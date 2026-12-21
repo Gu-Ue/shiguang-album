@@ -97,7 +97,7 @@ impl App {
             .copied()
             .filter(|i| {
                 let p = &self.photos[*i];
-                !p.video
+                !p.video && !p.no_memory
                     && !p.version.is_empty()
                     && !self.docs.contains(&p.id)
                     && (self.selection.is_empty() || self.selection.contains(&p.id))

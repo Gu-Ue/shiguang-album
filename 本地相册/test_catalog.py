@@ -1,0 +1,217 @@
+import os
+import json
+import tempfile
+import unittest
+import importlib.util
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+import test_support
+import catalog
+import recovery
+
+
+class Library(unittest.TestCase):
+    def setUp(self):
+        d=tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.base=Path(d.name).resolve()
+        self.root=self.base/'media'
+        self.data=self.base/'data'
+        self.src=self.root/'A'/'one.jpg'
+        self.src.parent.mkdir(parents=True)
+        Image.new('RGB',(64,48),'red').save(self.src)
+        self.usb=self.base/'usb'
+        self.usb.mkdir()
+        self.app=self.open(self.root,self.data)
+
+    def open(self,root,data):
+        spec=importlib.util.spec_from_file_location('gallery',Path(__file__).with_name('app.py'))
+        app=importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ,ALBUM_ROOT=str(root),ALBUM_DATA=str(data)):
+            spec.loader.exec_module(app)
+            app.scan()
+        return app
+
+    def test_identity(self):
+        import shutil
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        a.set_favorites(dict(ids=[k],versions={k:r['version']},value=True))
+        moved=self.src.with_name('two.jpg')
+        self.src.rename(moved)
+        a.scan()
+        self.assertEqual(a.item(k)['name'],moved.name)
+        self.assertEqual(a.favorite_ids(),[k])
+        shutil.copyfile(moved,self.src)
+        moved.unlink()
+        a.scan()
+        self.assertEqual(a.item(k)['stableTag'],r['stableTag'])
+        self.assertEqual(a.favorite_ids(),[k])
+        shutil.copyfile(self.src,moved)
+        a.scan()
+        self.assertEqual(len(a.INDEX),2)
+        self.assertEqual(a.favorite_ids(),[k])
+
+    def test_recovery(self):
+        import shutil
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        a.set_favorites(dict(ids=[k],versions={k:r['version']},value=True))
+        shutil.copytree(self.root/'A',self.usb/'A')
+        f=recovery.save(self.data,self.usb,{r['path']:r['sha256']})
+        with self.assertRaises(ValueError):recovery.restore(f,recovery.Fernet.generate_key(),self.base/'fail')
+        self.check_restored(f)
+        (self.usb/r['path']).write_bytes(b'changed')
+        with self.assertRaises(IOError):recovery.restore(f,recovery.key(self.data),self.base/'fail')
+        self.assertFalse((self.base/'fail').exists())
+
+    def check_restored(self,f):
+        dest=self.base/'restore'
+        key=recovery.key(self.data)
+        self.assertEqual(recovery.restore(f,key,dest),1)
+        with self.assertRaises(ValueError):recovery.restore(f,key,dest)
+        a=self.open(dest,dest/'本地相册/数据')
+        self.assertEqual(a.favorite_ids(),self.app.favorite_ids())
+        self.assertEqual(a.INDEX.keys(),self.app.INDEX.keys())
+
+    def test_offsite(self):
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        a.set_favorites(dict(ids=[k],versions={k:r['version']},value=True))
+        self.check_restored(recovery.encrypted_copy(self.root,self.data,self.usb))
+
+
+    def test_date_and_filters_undo(self):
+        import studio
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        original=self.src.read_bytes()
+        for name,value in (('albums',['旅行','家人']),('tags',['夜景']),('rating',5),('note','测试'),('category','截屏'),('date','2015-01-02')):
+            studio.edit(a,dict(ids=[k],versions={k:r['version']},field=name,value=value))
+        a.scan()
+        self.assertTrue(a.INDEX[k]['date'].startswith('2015-01-02'))
+        self.assertTrue(a.INDEX[k]['noMemory'])
+        self.assertEqual(a.INDEX[k]['notes']['albums'],['旅行','家人'])
+        studio.undo(a)
+        self.assertEqual(a.INDEX[k]['date'],r['date'])
+        self.assertEqual(original,self.src.read_bytes())
+
+    def test_duplicates_and_undo(self):
+        import studio,cross_review
+        a=self.app
+        x=self.src.with_name('two.jpg')
+        x.write_bytes(self.src.read_bytes())
+        a.scan()
+        k,other=a.INDEX
+        versions={k:v['version'] for k,v in a.INDEX.items()}
+        studio.edit(a,dict(ids=[other],versions=versions,field='albums',value=['春天']))
+        a.set_favorites(dict(ids=[other],versions=versions,value=True))
+        studio.dedup(a,dict(ids=list(a.INDEX),versions=versions,keep=k,confirm='TRASH_COPIES'))
+        self.assertEqual(list(a.INDEX),[k])
+        self.assertEqual(a.favorite_ids(),[k])
+        self.assertEqual(a.INDEX[k]['notes']['albums'],['春天'])
+        self.assertFalse(cross_review.records(a.TRASH))
+        studio.undo(a)
+        self.assertEqual(len(a.INDEX),2)
+        self.assertEqual(a.favorite_ids(),[other])
+        self.assertNotIn('notes',a.INDEX[k])
+
+    def test_no_gps_export(self):
+        import studio,zipfile,io
+        x=Image.new('RGB',(2600,1200))
+        exif=Image.Exif()
+        exif[315]='PRIVATE'
+        x.save(self.src,exif=exif)
+        a=self.app
+        a.scan()
+        for preset in ('去定位','微信','证件','原图'):
+            path=studio.export(a,a.INDEX,preset,False,'DEMO')
+            with zipfile.ZipFile(path) as z:
+                data=z.read(z.namelist()[0])
+                if preset=='原图':self.assertEqual(data,self.src.read_bytes())
+                else:
+                    with Image.open(io.BytesIO(data)) as out:
+                        self.assertFalse(out.getexif())
+                        if preset=='微信':self.assertLessEqual(out.width,1920)
+
+    def test_wireless_resume(self):
+        import wireless,hashlib,time
+        from types import SimpleNamespace
+        st=SimpleNamespace(upload_until=time.monotonic()+10,refresh=lambda:None)
+        self.assertFalse(wireless.permitted(st,'100.64.0.7','100.64.0.8'))
+        self.assertFalse(wireless.permitted(st,'192.168.1.1','100.64.0.8'))
+        self.assertTrue(wireless.permitted(st,'192.168.1.1','192.168.1.2'))
+        data=self.src.read_bytes()+b'extra'
+        n=len(data)
+        h=hashlib.sha256(data).hexdigest()
+        a=self.app
+        body=dict(hash=h,size=n,offset=0,ext='.jpg',name='two.jpg')
+        self.assertEqual(wireless.receive(a,st,'plan',[[h,n]])[h],0)
+        wireless.receive(a,st,'chunk',body,data[:100])
+        self.assertEqual(wireless.receive(a,st,'plan',[[h,n]])[h],100)
+        with self.assertRaises(ValueError):wireless.receive(a,st,'chunk',body,data[:10])
+        body.update(offset=100)
+        result=wireless.receive(a,st,'chunk',body,data[100:])
+        self.assertEqual(result['verified'],h)
+        wireless.receive(a,st,'finish',{})
+        self.assertEqual(len(a.INDEX),2)
+        self.assertEqual(wireless.receive(a,st,'plan',[[h,n]])[h],n)
+        with self.assertRaises(ValueError):
+            wireless.receive(a,st,'chunk',dict(body,hash='0'*64,offset=0),data)
+        self.assertEqual((self.root/'手机/无线导入/two.jpg').read_bytes(),data)
+
+    def test_backup_only_notes(self):
+        import 相册备份 as backup
+        state=self.data/'U盘备份'
+        state.mkdir()
+        (state/'原件清单.json').write_text('[]','utf8')
+        (state/'传输记录.jsonl').write_text('','utf8')
+        (state/'快照编号').write_text('demo','utf8')
+        with patch.multiple(backup,DATA=self.data,ROOT=self.root,STATE=state,VOLUME='mock',
+                            locate=lambda:self.usb,device=lambda _:None):
+            backup.backup()
+            self.assertEqual(len(list((self.usb/'整理记录').glob('*.sgmeta'))),1)
+            (self.data/'手机标记.json').write_text('{}','utf8')
+            backup.backup()
+            self.assertEqual(len(list((self.usb/'整理记录').glob('*.sgmeta'))),2)
+
+    def test_stale_edit(self):
+        import studio
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        self.src.write_bytes(b'new')
+        with self.assertRaises(ValueError):
+            studio.edit(a,dict(ids=[k],versions={k:r['version']},field='albums',value=['test']))
+
+
+    def test_paging_and_revision(self):
+        import urllib.request,urllib.error
+        import threading
+        app=self.app
+        self.src.with_name('other.jpg').write_bytes(self.src.read_bytes())
+        app.scan()
+        with app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler) as server:
+            thread=threading.Thread(target=server.serve_forever,args=(.02,),daemon=True)
+            thread.start()
+            try:
+                base=f'http://127.0.0.1:{server.server_port}/api/library?limit=1'
+                with urllib.request.urlopen(base) as f:first=json.load(f)
+                with urllib.request.urlopen(base+'&offset=1&revision='+str(first['revision'])) as f:second=json.load(f)
+                self.assertEqual(first['total'],2)
+                self.assertNotEqual(first['items'][0]['id'],second['items'][0]['id'])
+                self.assertNotIn('sha256',second['items'][0])
+                with self.assertRaises(urllib.error.HTTPError) as e:urllib.request.urlopen(base+'&revision=-1')
+                self.assertEqual(e.exception.code,409)
+            finally:server.shutdown()
+
+    def test_identity_export_mock(self):
+        fake=self.base/'ShiguangAlbum'
+        fake.mkdir()
+        for n in ('android.p12','server.pem','server.key','signing.txt'):
+            (fake/n).write_bytes(b'synthetic')
+        with patch.dict(os.environ,LOCALAPPDATA=str(self.base)):
+            out=self.base/'keys.zip'
+            recovery.save_identity(out,'synthetic-password')
+            self.assertNotIn(b'synthetic',out.read_bytes())
