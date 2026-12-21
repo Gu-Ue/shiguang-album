@@ -709,16 +709,22 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  #smartFilters button{padding-inline:2px;min-height:30px;font-size:13px}
  #slideBar #slideCount{font-size:14px}
 }
-.navFoot{flex:none}
+.navFoot{flex:none;padding-top:0;margin-top:4px;border-top:none}
 #guide{margin-bottom:0}
+.navScroll{overscroll-behavior:contain;scrollbar-gutter:stable;scroll-snap-type:none;overflow-anchor:none}
+#navStep{border:none;box-shadow:none;display:flex;justify-content:center;align-items:center;gap:10px;padding:0;width:100%;height:20px;min-height:0;color:var(--muted);background:transparent}
+#navStep::before,#navStep::after{flex:1;content:"";height:1px;background:var(--line)}
+#navStep:hover{color:var(--accent)}
+#navStep.up svg{transform:rotate(180deg)}
+#navStep:disabled{opacity:1;gap:0;cursor:default}
+#navStep:disabled svg{display:none}
 @media(min-width:681px) and (max-height:960px){
- aside{padding-block:13px}.brand{margin-bottom:10px}.navBreak{margin:7px}
- .navFoot{margin-top:6px;padding-top:6px}
- .nav,#folders summary,#guide{min-height:clamp(24px,calc((100vh - 160px)/15),48px);padding-block:1px;margin:1px 0;line-height:1.25}
+ aside{padding-block:13px}.brand{margin-bottom:13px}.navBreak{margin:8px 12px}
+ .nav,#folders summary,#guide{min-height:clamp(35px,calc((100vh - 202px)/15),48px);padding-block:4px;margin:4px 0;line-height:1.25}
+ .navFoot #guide{margin-bottom:0}
 }
-@media(max-height:610px) and (min-width:681px){
- aside{padding-block:6px}.brand{margin-bottom:4px}.navBreak{margin:4px}
- .nav,#folders summary,#guide{margin:0;font-size:14px}
+@media(max-width:680px){
+ .navScroll{scrollbar-gutter:auto}
 }
 #hub #uploadPane select{max-width:100%;padding:7px;border-radius:9px;background:var(--panel);color:var(--ink)}
 #hub #uploadPane label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -787,6 +793,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
   <details id="folders"><summary><i data-symbol="folder"></i>文件夹 <span>⌄</span></summary><nav id="sources"></nav></details>
  </div>
  <div class="navFoot">
+  <button id="navStep" aria-label="向下滚动侧栏" disabled><svg width="13" height="8" viewBox="0 0 13 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M1 1.2 6.5 6.6 12 1.2"/></svg></button>
   <button class="nav" id="phoneHub" title="连接手机"><i data-symbol="phone"></i>连接手机</button>
   <button class="nav" id="manage"><i data-symbol="settings"></i>相册管理</button>
   <button id="guide" class="nav"><i data-symbol="help"></i>使用教程</button>
@@ -1119,6 +1126,24 @@ const playerChoice=$('#playerChoice')
 playerChoice.value=desktopMode?'native':'page'
 try{const preferred=localStorage.getItem('video-player');if(['native','page'].includes(preferred))playerChoice.value=preferred}catch{}
 playerChoice.onchange=()=>{try{localStorage.setItem('video-player',playerChoice.value)}catch{}}
+const navScroll=$('.navScroll'),navStep=$('#navStep')
+function syncNavStep(){
+ const limit=navScroll.scrollHeight-navScroll.clientHeight
+ const up=navScroll.scrollTop>=limit-1
+ navStep.disabled=limit<2
+ navStep.classList.toggle('up',up)
+ const label=up?'回到侧栏顶部':'向下滚动侧栏，也可使用鼠标滚轮'
+ navStep.title=navStep.disabled?'':label
+ navStep.setAttribute('aria-label',label)
+}
+navStep.onclick=()=>{
+ const y=navScroll.scrollTop
+ const top=navStep.classList.contains('up')?0:y+Math.max(40,navScroll.clientHeight-40)
+ navScroll.scrollTo({top,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
+}
+navScroll.addEventListener('scroll',syncNavStep,{passive:true})
+const navObserver=new ResizeObserver(syncNavStep)
+for(const el of [navScroll,$('#nav'),$('#folders')])navObserver.observe(el)
 let hubState={},linkTimer,linkBusy=false
 function pane(usb,upload=false){
  $('#wifiPane').hidden=usb||upload;$('#usbPane').hidden=!usb;$('#uploadPane').hidden=!upload
@@ -1256,6 +1281,9 @@ async function api(path,body){
   if(missing)throw Object.assign(Error('有 '+missing+' 项缺少版本，整批未执行。请升级并重启相册服务，刷新后重新选择。'),{conflict:true})
  }
  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Album-Token':token},body:JSON.stringify(payload)}:{})
+ if(!r.ok&&!r.headers.get('content-type')?.includes('application/json')){
+  throw Error(path==='/api/people'?'人物索引暂不可用，请在相册管理检查离线组件':'暂时无法连接相册服务，请稍后重试')
+ }
  const data=await r.json()
  if(!r.ok){
   if(r.status===409&&path.startsWith('/api/person-')){
@@ -1410,7 +1438,7 @@ async function fetchPeople(){
  try{
   peopleData=await api('/api/people')
   if(mode==='people'&&!person){render();if(touring)placeGuide()}
- }catch(e){toast(e.message)}finally{peopleBusy=false}
+ }catch(e){if(mode==='people')toast(e.message)}finally{peopleBusy=false}
 }
 let correctionIds=[],correctionTarget=null
 let adding=false,chosenPeople=new Set(),additionData=null,addRequest=0

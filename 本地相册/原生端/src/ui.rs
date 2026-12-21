@@ -162,16 +162,46 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
     }
     click
 }
-fn nav_gap(height: f32) -> f32 {
-    if height < 600. { 1.5 } else if height < 725. { 3. } else { 5. }
-}
+const NAV_GAP: f32 = 5.;
+const NAV_DIVIDER: f32 = 18.;
+
 fn nav_height(height: f32) -> f32 {
-    let overhead = if height < 600. { 166. } else if height < 725. { 190. } else { 211. };
-    ((height - overhead) / 15. - nav_gap(height)).clamp(23., 42.)
+    // Keep the label at 16 points. Short windows scroll rather than compressing 15 rows.
+    ((height - 205.) / 15. - NAV_GAP).clamp(35., 42.)
 }
-fn nav_space(height: f32, available: f32, gap: f32) -> f32 {
-    // Three fixed actions, their gaps, and the separator are outside the scroller.
-    (available - 3. * nav_height(height) - gap * 5. - 12.).max(1.)
+fn nav_space(height: f32, available: f32) -> f32 {
+    (available - 3. * nav_height(height) - 4. * NAV_GAP - NAV_DIVIDER - 2.).max(1.)
+}
+fn nav_divider(ui: &mut Ui, list: egui::scroll_area::ScrollAreaOutput<()>) {
+    let max = (list.content_size.y - list.inner_rect.height()).max(0.);
+    let scrollable = max > 1.;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), NAV_DIVIDER),
+        if scrollable { Sense::click() } else { Sense::hover() },
+    );
+    let mid = rect.center();
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    if !scrollable {
+        ui.painter().hline(rect.x_range(), mid.y, stroke);
+        return;
+    }
+    let mut state = list.state;
+    let down = state.offset.y < max - 1.;
+    let response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(
+        if down { "向下滚动侧栏，也可使用鼠标滚轮" } else { "回到侧栏顶部" }
+    );
+    let paint = ui.painter();
+    paint.hline(rect.left()..=mid.x-17., mid.y, stroke);
+    paint.hline((mid.x + 17.)..=rect.right(), mid.y, stroke);
+    let y = if down { 2.5 } else { -2.5 };
+    let color = if response.hovered() { accent(ui) } else { muted(ui) };
+    paint.add(Shape::line(vec![mid+vec2(-5.,-y),mid+vec2(0.,y),mid+vec2(5.,-y)], Stroke::new(1.5_f32,color)));
+    if response.clicked() {
+        let step = (list.inner_rect.height() - nav_height(ui.ctx().screen_rect().height())).max(40.);
+        state.offset.y = if down { (state.offset.y + step).min(max) } else { 0. };
+        state.store(ui.ctx(), list.id);
+        ui.ctx().request_repaint();
+    }
 }
 fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
     let (icon, label) = s.split_once("     ").unwrap_or(("", s));
@@ -351,19 +381,27 @@ impl App {
                     })
                     .resizable(false)
                     .frame(Frame::new().fill(panel).inner_margin(Margin {
-                        top: if c.screen_rect().height() < 600. { 9 } else { top_padding },
+                        top: if c.screen_rect().height() < 600. { 12 } else { top_padding },
                         ..Margin::same(15)
                     }))
                     .show(c, |u| {
-                        u.spacing_mut().item_spacing.y=nav_gap(c.screen_rect().height());
+                        u.spacing_mut().item_spacing.y = NAV_GAP;
+                        u.spacing_mut().scroll = egui::style::ScrollStyle {
+                            bar_width: 7.,
+                            floating_width: 3.,
+                            floating_allocated_width: 7.,
+                            dormant_handle_opacity: 0.32,
+                            active_handle_opacity: 0.58,
+                            ..egui::style::ScrollStyle::floating()
+                        };
                         toolbar(u, |u| {
                             u.add_space(6.);
                             u.image((self.brand.id(), vec2(34., 34.)));
                             title(u, "时光相册")
                         });
-                        u.add_space(if c.screen_rect().height() < 600. {4.} else {11.});
-                        let h=nav_space(c.screen_rect().height(),u.available_height(),u.spacing().item_spacing.y);
-                        ScrollArea::vertical()
+                        u.add_space(11.);
+                        let h=nav_space(c.screen_rect().height(),u.available_height());
+                        let list=ScrollArea::vertical()
                             .id_salt(("navigation", self.tour > 0))
                             .min_scrolled_height(1.)
                             .max_height(h)
@@ -375,7 +413,7 @@ impl App {
                                     }
                                     if m == People {
                                         ui.add_space(4.);
-                                        ui.separator();
+                                        ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                     }
                                     let nav = chip(
                                         ui,
@@ -396,14 +434,14 @@ impl App {
                                         self.go(m)
                                     }
                                 }
-                                ui.separator();
+                                ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                 for (label,icon) in [("资料库","\u{e8a5}"),("重复与连拍","\u{e8c8}"),("日期修复","\u{e787}"),("精选回忆","\u{e734}")] {
                                     let r=nav_row(ui,icon,label,self.work.scope==label,None);
                                     self.mark(label,r.rect);
                                     if r.clicked(){self.work_open(label);}
                                     if self.focus_rect==Some(r.rect) && !ui.clip_rect().contains_rect(r.rect){r.scroll_to_me(Some(Align::Center));}
                                 }
-                                ui.separator();
+                                ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                 let mut folder = None;
                                 let key = ui.id().with("folders-open");
                                 let mut expanded =
@@ -446,7 +484,10 @@ impl App {
                                     self.rebuild()
                                 }
                             });
-                        u.separator();
+                        if self.bench.is_some(){
+                            u.ctx().data_mut(|d|d.insert_temp(Id::new("side-scroll"), (list.state.offset.y,list.content_size.y-list.inner_rect.height())));
+                        }
+                        nav_divider(u, list);
                         for (name, ic) in [
                             ("连接手机", "\u{e8ea}"),
                             ("相册管理", "\u{e713}"),
@@ -1475,12 +1516,15 @@ impl App {
 }
 
 #[test]
-fn navigation_reserves_footer_and_folder() {
-    for h in [540.,550.,600.,660.,700.,725.,825.,900.,1080.] {
-        let gap = nav_gap(h);
-        let avail = h - if h<600. { 105. } else { 133. };
-        let top = nav_space(h,avail,gap);
-        assert!(top >= 12.*nav_height(h) + 11.*gap + 3.*(6.+gap) + 4., "height {h}");
-        assert!(top + 3.*nav_height(h) + 4.*gap + 6. < avail);
+fn navigation_keeps_full_size_rows_and_fixed_footer() {
+    for height in [550.,600.,660.,700.,725.,825.,900.,1080.] {
+        let avail = height - if height < 660. {118.} else {126.};
+        let h = nav_height(height);
+        let list = nav_space(height,avail);
+        assert!((35.0..=42.0).contains(&h));
+        assert!(h + NAV_GAP >= 40.);
+        assert!(list >= 6.*(h + NAV_GAP) + 15.);
+        if height >= 825. { assert!(list >= 12.*h + 11.*NAV_GAP + 36.); }
+        assert!(list + 3.*h + 4.*NAV_GAP + NAV_DIVIDER < avail);
     }
 }

@@ -740,7 +740,7 @@ impl App {
             }
             "索引与组件" => {
                 let info = &self.work.info;
-                u.strong("时光相册 1.4.1");
+                u.strong(concat!("时光相册 ", env!("CARGO_PKG_VERSION")));
                 u.label(format!(
                     "SQLite · 分页读取  {} 项，已校验 {} 项",
                     n(&info["indexed"]),

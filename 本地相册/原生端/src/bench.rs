@@ -58,6 +58,25 @@ impl Run {
             }
             return;
         }
+        if std::env::args().any(|s| s == "--tools-test") {
+            if self.i==0 && (16..20).contains(&self.stage) {
+                let pos=pos2(92.,404.);
+                raw.events.push(Event::PointerMoved(pos));
+                raw.events.push(Event::PointerButton {
+                    pos,button:PointerButton::Primary,
+                    pressed:matches!(self.stage,16|18),modifiers:Modifiers::default(),
+                });
+            }
+            if self.i==1 && (self.stage==14 || self.stage==15) && self.at.elapsed().as_millis()<100 {
+                raw.events.push(Event::PointerMoved(pos2(85.,205.)));
+                raw.events.push(Event::MouseWheel {
+                    unit:MouseWheelUnit::Point,
+                    delta:vec2(0.,if self.stage==14 {-420.} else {420.}),
+                    modifiers:Modifiers::default(),
+                });
+            }
+            return;
+        }
         if std::env::args().any(|s| s == "--nav-test") {
             let pos = match self.stage {
                 2..=4 => pos2(80., 165.),
@@ -118,7 +137,7 @@ impl Run {
             if self.i==0 {
                 a.dialog=Default::default();
                 a.go(All);
-                a.theme=if self.stage==0 {2}else{1};
+                a.theme=if matches!(self.stage,0|1|14|15) {2}else{1};
                 a.appearance(c);
                 c.send_viewport_cmd(ViewportCommand::InnerSize(if self.stage==0 {vec2(1510.,825.)}else{vec2(890.,550.)}));
                 match self.stage{
@@ -146,12 +165,13 @@ impl Run {
                     let r=c.data(|d|d.get_temp::<Rect>(Id::new("help-rect"))).unwrap_or(Rect::NOTHING);
                     let modal=c.data(|d|d.get_temp::<Rect>(Id::new("tool-rect")));
                     let fits=a.dialog.kind.is_empty()||modal.is_some_and(|rect|c.screen_rect().contains_rect(rect));
-                    self.log[self.stage.to_string()]=json!([r.bottom(),c.screen_rect().bottom(),c.screen_rect().contains_rect(r),c.data(|d|d.get_temp::<bool>(Id::new("folder-visible"))),fits]);
+                    let scroll=c.data(|d|d.get_temp::<(f32,f32)>(Id::new("side-scroll")));
+                    self.log[self.stage.to_string()]=json!([r.bottom(),c.screen_rect().bottom(),c.screen_rect().contains_rect(r),c.data(|d|d.get_temp::<bool>(Id::new("folder-visible"))),fits,scroll,a.layout.top]);
                     let bytes: Vec<u8>=im.pixels.iter().flat_map(|p|p.to_array()).collect();
                     let _=image::save_buffer(base().join(format!("原生端/tools-{}.png",self.stage)),&bytes,im.width() as u32,im.height() as u32,image::ColorType::Rgba8);
                     self.i=0;
                     self.stage+=1;
-                    if self.stage==14{
+                    if self.stage==20{
                         let _=fs::write(base().join("原生端/tools-test.json"),self.log.to_string());
                         c.send_viewport_cmd(ViewportCommand::Close);
                     }
