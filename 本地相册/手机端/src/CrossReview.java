@@ -85,7 +85,7 @@ final class CrossReview {
  void show(){
   m.note("");
   if(!m.foreground){finish("cancel");return;}
-  String title="手机匹配 "+choices.size()+" 项 · 保护 "+protectedCount+" 项";
+  String title="匹配 "+choices.size()+" 项 · 保护 "+protectedCount+" 项";
   if(unread>0)title+=" · 未核实 "+unread+" 项";
   String[] labels=new String[choices.size()];
   for(int i=0;i<labels.length;i++){

@@ -17,28 +17,46 @@ final class Cleanup extends Dialog {
  Cleanup(Main a,Space task){
   super(a,a.getApplicationInfo().theme);
   m=a;t=task;
-  LinearLayout root=m.row(true);root.setBackgroundColor(m.bg);m.pad(root,12,9);
+  LinearLayout root=m.row(true);root.setBackgroundColor(m.bg);m.pad(root,12,8);
   LinearLayout bar=m.row(false);root.addView(bar);
-  m.add(bar,btn("‹ 返回",this::dismiss),-2,-2,0,1);
-  TextView title=m.text("选择清理范围",18,m.fg,true);title.setGravity(Gravity.CENTER);
-  m.add(bar,title,0,-2,1,1);m.add(bar,btn("排除规则",this::rules),-2,-2,0,1);
-  LinearLayout dates=m.row(false);root.addView(dates);
+  TextView back=btn("‹ 返回",this::dismiss),rulesButton=btn("排除规则",this::rules);
+  TextView title=m.text("清理范围",18,m.fg,true);title.setGravity(Gravity.CENTER);
+  int side=Math.round(rulesButton.getPaint().measureText("排除规则"))+m.dp(20);
+  if(2*side+title.getPaint().measureText("清理范围")+m.dp(38)>m.getResources().getDisplayMetrics().widthPixels){
+   rulesButton.setText("规则");rulesButton.setContentDescription("排除规则");
+   side=Math.round(back.getPaint().measureText("‹ 返回"))+m.dp(22);
+  }
+  m.add(bar,back,side,-2,0,1);m.add(bar,title,0,-2,1,1);m.add(bar,rulesButton,side,-2,0,1);
+  // Scroll filters with the files so they cannot consume the whole list in landscape.
+  LinearLayout filters=m.row(true);
+  LinearLayout dates=m.row(false);filters.addView(dates);
   left=btn("",()->date(true));right=btn("",()->date(false));
+  for(TextView v:new TextView[]{left,right}){
+   m.pad(v,4,9);
+   float preferred=v.getTextSize(),dateWidth=v.getPaint().measureText("2025-12-31");
+   v.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
+    if(r-l<=m.dp(8)||r-l==or-ol)return;
+    float size=preferred*Math.min(1,(r-l-m.dp(9))/Math.max(1f,dateWidth));
+    v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,Math.max(m.dp(13),size));
+   });
+   v.setMinimumHeight(m.lineHeight(46,15,18));
+  }
   m.add(dates,left,0,-2,1,3);dates.addView(m.text("至",14,m.muted,false));m.add(dates,right,0,-2,1,3);
-  LinearLayout tabs=m.row(false);root.addView(tabs);
+  LinearLayout tabs=m.row(false);filters.addView(tabs);
   type=btn("",()->new AlertDialog.Builder(m).setTitle("文件类别").setItems(kinds,(d,i)->{kind=i;refresh();}).show());
   m.add(tabs,type,0,-2,1,3);
   m.add(tabs,btn("重置",()->{start=end="";kind=0;refresh();}),-2,-2,0,3);
   m.add(tabs,btn("批量选择",this::batch),-2,-2,0,3);
-  summary=m.text("",14,m.green,true);m.pad(summary,5,9);root.addView(summary);
-  list=new ListView(m);list.setAdapter(adapter);list.setDividerHeight(1);
+  summary=m.text("",14,m.green,true);m.pad(summary,5,9);filters.addView(summary);
+  list=new ListView(m);list.addHeaderView(filters,null,false);list.setAdapter(adapter);
+  list.setDivider(new android.graphics.drawable.ColorDrawable(m.line));list.setDividerHeight(m.dp(1));
   m.add(root,list,-1,0,1,0);
   list.setOnItemClickListener((p,v,i,id)->{
-   Space.Entry a1=rows.get(i);
+   Space.Entry a1=(Space.Entry)p.getItemAtPosition(i);if(a1==null)return;
    if(!picked.remove(a1)){if(picked.size()>=2000){m.toast("每批最多 2,000 项");return;}picked.add(a1);}update();
   });
   list.setOnItemLongClickListener((p,v,i,id)->{
-   Space.Entry a1=rows.get(i);
+   Space.Entry a1=(Space.Entry)p.getItemAtPosition(i);if(a1==null)return true;
    new AlertDialog.Builder(m).setTitle("保留在手机上？").setMessage("此原件将从本次和后续清理中排除。可在底部「保留」里取消。")
    .setPositiveButton("保留",(d,w)->{android.content.SharedPreferences.Editor edit=m.vault.pref.edit();
     for(Vault.Item x:a1.copies)edit.putBoolean("keep."+x.tag,true);
@@ -46,7 +64,7 @@ final class Cleanup extends Dialog {
    }).setNegativeButton("取消",null).show();return true;
   });
   LinearLayout bottom=m.row(false);m.pad(bottom,0,6);root.addView(bottom);
-  total=m.text("",16,m.fg,true);m.add(bottom,total,0,-2,1,4);
+  total=m.text("",15,m.fg,true);m.add(bottom,total,0,-2,1,4);
   next=m.button("核对所选",true,()->{
    if(!t.choose(picked)){m.toast("请重新选择可清理项目");refresh();return;}
    m.review();
@@ -103,7 +121,7 @@ final class Cleanup extends Dialog {
  void update(){
   long n=0;for(Space.Entry a:picked)n+=a.size;
   summary.setText(rows.isEmpty()?"此范围没有可选项目":rows.size()+" 项可选   ·   长按保留原件");
-  total.setText("已选 "+picked.size()+" 项    "+amount(n));
+  total.setText("已选 "+picked.size()+" 项"+(n>0?"\n"+amount(n):""));
   next.setEnabled(n>0);next.setAlpha(n>0?1f:.4f);adapter.notifyDataSetChanged();
  }
  String amount(long n){return n>=1000000000L?Space.gb(n):String.format(Locale.CHINA,"%.2f MB",n/1e6);}
@@ -115,15 +133,15 @@ final class Cleanup extends Dialog {
    LinearLayout line=(LinearLayout)old;
    if(line==null){
     line=m.row(false);m.pad(line,3,7);
-    ImageView iv=new ImageView(m);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);m.add(line,iv,m.dp(68),m.dp(68),0,2);
+    ImageView iv=new ImageView(m);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);iv.setBackground(m.fill(m.placeholder,12));iv.setClipToOutline(true);m.add(line,iv,m.dp(68),m.dp(68),0,2);
     LinearLayout mid=m.row(true);m.add(line,mid,0,-2,1,6);
     TextView name=m.text("",15,m.fg,true);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);mid.addView(name);
     TextView meta=m.text("",14,m.muted,false);mid.addView(meta);
     m.add(line,m.text("",23,m.green,true),-2,-2,0,4);
    }
-   Space.Entry a=rows.get(i);Vault.Item x=a.item;ImageView iv=(ImageView)line.getChildAt(0);iv.setTag(x.tag);
-   Bitmap b=m.cache.get(x.tag);iv.setImageBitmap(b);
-   if(b==null)m.images.execute(()->{if(!x.tag.equals(iv.getTag()))return;Bitmap im=m.vault.thumb(x);if(im!=null){m.cache.put(x.tag,im);m.ui(()->{if(x.tag.equals(iv.getTag()))iv.setImageBitmap(im);});}});
+   Space.Entry a=rows.get(i);Vault.Item x=a.item;ImageView iv=(ImageView)line.getChildAt(0);iv.setTag(x.key());
+   iv.setImageBitmap(m.fallback(x.key()));
+   m.requestPreview(x,false,()->isShowing()&&x.key().equals(iv.getTag()),iv::setImageBitmap);
    LinearLayout mid=(LinearLayout)line.getChildAt(1);
    ((TextView)mid.getChildAt(0)).setText(a.name);
    ((TextView)mid.getChildAt(1)).setText(a.day+"  ·  "+(a.video?"视频":"照片")+"\n"+amount(a.size));
