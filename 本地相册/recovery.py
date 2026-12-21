@@ -56,6 +56,9 @@ def snapshot(data,expected=None):
                 src.backup(dst)
                 if dst.execute('PRAGMA quick_check').fetchone()!=('ok',):raise ValueError('数据库损坏')
                 if name==catalog.DB:
+                    # Derived text and quality scores stay local. Undo entries
+                    # can point into this computer's unarchived trash.
+                    dst.executescript('DELETE FROM analysis; DELETE FROM undo; VACUUM;')
                     rows=[json.loads(r[0]) for r in dst.execute('SELECT info FROM media WHERE active=1')]
                     if not rows or any(not x.get('sha256') for x in rows):raise ValueError('有原件未完成校验，重新扫描后再试')
                     if expected is not None and {x['path']:x['sha256'] for x in rows}!=expected:

@@ -76,6 +76,39 @@ class Library(unittest.TestCase):
         self.assertEqual(a.favorite_ids(),self.app.favorite_ids())
         self.assertEqual(a.INDEX.keys(),self.app.INDEX.keys())
 
+    def test_snapshot_omits_derived_data_and_local_undo(self):
+        import studio,io,zipfile
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        studio.edit(a,dict(ids=[k],versions={k:r['version']},field='note',value='Trip'))
+        with catalog.connect(self.data) as db:
+            db.execute('INSERT INTO analysis VALUES(?,?)',(r['sha256'],catalog.encode(dict(ocr='private-text-fixture'))))
+        raw,_=recovery.snapshot(self.data)
+        temp=self.base/'archived'
+        temp.mkdir()
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            pack=z.read(catalog.DB)
+            self.assertNotIn(b'private-text-fixture',pack)
+            (temp/catalog.DB).write_bytes(pack)
+        with catalog.connect(temp) as db:
+            self.assertEqual(studio.notes(db,k)['note'],'Trip')
+            self.assertFalse(db.execute('SELECT * FROM undo').fetchone())
+            self.assertFalse(db.execute('SELECT * FROM analysis').fetchone())
+        with catalog.connect(self.data) as db:
+            self.assertTrue(db.execute('SELECT * FROM undo').fetchone())
+            self.assertTrue(db.execute('SELECT * FROM analysis').fetchone())
+
+    def test_cached_ocr_hidden_after_protection(self):
+        import studio
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        studio.edit(a,dict(ids=[k],versions={k:r['version']},field='category',value='截屏'))
+        with catalog.connect(self.data) as db:
+            db.execute('INSERT INTO analysis VALUES(?,?)',(r['sha256'],catalog.encode(dict(ocr='test'))))
+        self.assertEqual(studio.overview(a)['stats'][k]['ocr'],'test')
+        a.save_json(self.data/'证件保护.json',{catalog.tag(r):1})
+        self.assertNotIn('ocr',studio.overview(a)['stats'][k])
+
     def test_offsite(self):
         a=self.app
         k,r=next(iter(a.INDEX.items()))

@@ -15,7 +15,7 @@ class ThumbnailTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        root = Path(temp.name).resolve()
         self.media = root / 'media'
         (self.media / 'A').mkdir(parents=True)
         self.cache = root / 'data' / '缩略图'

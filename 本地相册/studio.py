@@ -42,8 +42,9 @@ def overview(app):
         smart=catalog.setting(db,'smart',{})
         data={h:json.loads(b) for h,b in db.execute('SELECT digest,body FROM analysis')}
         undo=db.execute('SELECT kind FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
+    protected=set(app.document_ids())
     stats={k:{name:value for name,value in data[x['sha256']].items()
-              if name!='ocr' or x.get('category') in ('截屏','票据','文档')}
+              if name!='ocr' or k not in protected and x.get('category') in ('截屏','票据','文档')}
            for k,x in app.INDEX.items() if x.get('sha256') in data}
     return dict(smart=smart,prefs=cfg,stats=stats,missing=insights.check(app.DATA),
                 undo=undo[0] if undo else '',job=insights.state,task=task,

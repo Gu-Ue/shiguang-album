@@ -209,7 +209,8 @@ class Handler(BaseHTTPRequestHandler):
             with catalog.connect(app.DATA) as db:
                 match={h for h,body in db.execute('SELECT digest,body FROM analysis')
                        if word in json.loads(body).get('ocr','').casefold()}
-            return self.reply([k for k,x in app.INDEX.items() if x.get('sha256') in match and x.get('category') in ('截屏','票据','文档')])
+            protected=set(app.document_ids())
+            return self.reply([k for k,x in app.INDEX.items() if k not in protected and x.get('sha256') in match and x.get('category') in ('截屏','票据','文档')])
         if self.path.startswith('/find?'):
             import urllib.parse
             text=urllib.parse.parse_qs(self.path.split('?',1)[1]).get('q',[''])[0].strip()
