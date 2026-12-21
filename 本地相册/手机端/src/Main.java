@@ -1822,7 +1822,7 @@ public class Main extends Activity {
   checking=true;handler.removeCallbacks(reconnect);
   jobs.execute(()->{
    boolean good=false;
-   try{vault.announce(vault.address(),vault.token());vault.get("ping",1024);good=true;}catch(Exception ignored){}
+   try{vault.autoConnect();good=true;}catch(Exception ignored){}
    if(good)try{String old=docs.toString();updateDocs(true);if(!old.equals(docs.toString()))ui(()->{if(selection.active)refreshSelection();else if(tab>=5)filter();else adapter.updateVisible();});}catch(Exception ignored){}
    if(good)try{loadAreas(true);}catch(Exception ignored){}
    if(good)try{loadPeople(vault.people());}catch(Exception ignored){}
@@ -1846,7 +1846,7 @@ public class Main extends Activity {
   subHeader(body,d,"连接电脑");
   LinearLayout hero=row(true);hero.setBackground(fill(pale,20));pad(hero,20,21);
   TextView state=text(online?"电脑已连接":paired?"已保存配对":"首次连接",21,green,true);
-  TextView hint=text(online?"可以查看原图、播放视频和搜索画面。":"在电脑相册点「连接手机」，开启只读连接。",16,fg,false);
+  TextView hint=text(online?"可以查看原图、播放视频和搜索画面。":paired?"优先连接局域网，连不上时自动尝试已保存的 Tailscale 地址。":"在电脑相册点「连接手机」，开启只读连接。",16,fg,false);
   hint.setLineSpacing(dp(4),1);hint.setPadding(0,dp(9),0,0);
   hero.addView(state);hero.addView(hint);
   LinearLayout.LayoutParams heroSpace=new LinearLayout.LayoutParams(-1,-2);
@@ -1898,6 +1898,7 @@ public class Main extends Activity {
   LinearLayout actions=row(true);actions.setPadding(0,dp(16),0,0);body.addView(actions);
   TextView main=button(paired?"更新离线预览":"配对并同步",true,()->{});
   TextView retry=button(online?"检查连接":"重新连接",false,()->{});
+  boolean[] picked={false};
   recent.setOnClickListener(view->{
    if(busy)return;
    List<String> hosts=vault.recentAddresses();
@@ -1910,7 +1911,7 @@ public class Main extends Activity {
     dialog.dismiss();
     if(busy||!d.isShowing())return;
     ip.setText(hosts.get(index));pin.setText("");
-    retry.performClick();
+    picked[0]=true;retry.performClick();picked[0]=false;
    }).setNegativeButton("取消",null).show();
   });
   int actionHeight=lineHeight(52,15,22);
@@ -1932,7 +1933,8 @@ public class Main extends Activity {
    final boolean sync=btn==main;
    btn.setOnClickListener(v->{
     if(busy)return;
-    String host=ip.getText().toString().trim(),code=pin.getText().toString().trim();
+    boolean automatic=!picked[0]&&settings.getVisibility()!=View.VISIBLE&&!vault.token().isEmpty();
+    String host=automatic?vault.address():ip.getText().toString().trim(),code=automatic?"":pin.getText().toString().trim();
     if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":")){ip.setError("请填写电脑上的 IPv4 地址");return;}
     if((vault.token().isEmpty()||!code.isEmpty())&&code.length()!=8){pin.setError("请输入 8 位配对码");return;}
     busy=true;state.setText("正在连接…");hint.setText("请保持电脑相册开启。");
@@ -1941,8 +1943,11 @@ public class Main extends Activity {
     jobs.execute(()->{
      boolean connected=false;
      try{
-      vault.connect(host,code);connected=true;
-      ui(()->{online=true;pin.setText("");state.setText("电脑已连接");hint.setText(sync?"正在核对离线预览…":"现在可以查看原图和视频。");
+      String network;
+      if(automatic)network=vault.autoConnect();
+      else{vault.connect(host,code);network=Tunnel.overlay(host)?"Tailscale":"局域网";}
+      connected=true;
+      ui(()->{online=true;ip.setText(vault.address());pin.setText("");state.setText("电脑已连接 · "+network);hint.setText(sync?"正在核对离线预览…":"现在可以查看原图和视频。");
        settings.setVisibility(View.GONE);more.setVisibility(View.VISIBLE);more.setText("更换电脑或网络  ›");main.setText("更新离线预览");retry.setText("检查连接");});
       if(sync){
        int count=vault.sync((a,b)->ui(()->hint.setText("正在补齐预览  "+a+" / "+b)));
@@ -1957,7 +1962,7 @@ public class Main extends Activity {
       ui(()->{
        if(!linked&&settings.getVisibility()!=View.VISIBLE)ip.setText(vault.address());
        online=linked;state.setText(linked?"预览同步未完成":"暂时连不上电脑");
-       hint.setText(routeFailed?"请确认两端的 Tailscale 已连接，电脑已开启异地只读连接，并核对地址。":reason(e));});
+       hint.setText(automatic&&!linked&&(e instanceof SocketException||e instanceof SocketTimeoutException)?"请确认电脑已开启只读连接。异地时请检查手机 Tailscale 是否已连接。":routeFailed?"请确认两端的 Tailscale 已连接，电脑已开启异地只读连接，并核对地址。":reason(e));});
      }finally{ui(()->{busy=false;main.setEnabled(true);retry.setEnabled(true);more.setEnabled(true);
       ip.setEnabled(true);pin.setEnabled(true);route.setEnabled(true);recent.setEnabled(true);refreshRecent.run();if(!foreground)vault.tunnel.stop();});}
     });

@@ -59,15 +59,19 @@ class Hub:
         self.state=st;self.usb_port=port
         threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
         self.servers.append(tcp)
-    def start(self,host):
+    def start(self,host,dual=False):
         if self.state:return
         addrs=options()
         if not addrs:raise ValueError('没有可用网络，请检查网线、Wi-Fi 或 Tailscale')
         host=host or next((addr for addr,_ in addrs if not b.overlay_ip(addr)),'')
         if not host:raise ValueError('请先选择 Tailscale 异地连接')
         if host not in [i[0] for i in addrs]:raise ValueError('网络地址已变，请重新选择')
+        extra=next((addr for addr,_ in addrs if b.overlay_ip(addr)), '') if dual else ''
+        if dual and (not extra or b.overlay_ip(host)):
+            raise ValueError('双网需要可用的局域网和 Tailscale 地址，请刷新后重试')
         b.identity()
         st=b.State();st.refresh();st.engine=self.search_engine
+        if dual:st.routes={'local':host,'tailscale':extra}
         if st.tokens:st.code=''
         st.last_seen=0
         remote=b.overlay_ip(host)
@@ -77,9 +81,13 @@ class Hub:
             if peer and not ipaddress.IPv4Address(peer).is_private:peer=''
         except ValueError:peer=''
         try:
-            tcp=b.Server((host,b.PORT),st)
-            threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
-            self.servers.append(tcp)
+            for addr in ([host,extra] if dual else [host]):
+                tcp=b.Server((addr,b.PORT),st)
+                try:threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
+                except Exception:
+                    tcp.server_close()
+                    raise
+                self.servers.append(tcp)
             # Tailscale already routes both peers. No LAN discovery or reverse sockets.
             if not remote:
                 self.servers.append(b.Roaming(st,host,peer))
@@ -108,7 +116,7 @@ class Hub:
     def handle(self,body,version):
         with LOCK:
             action=body.get('action','status')
-            if action=='start':self.start(body.get('host',''))
+            if action in ('start','dual'):self.start(body.get('host',''),action=='dual')
             elif action=='usb':self.usb()
             elif action=='stop':self.stop()
             elif action=='pin':
@@ -126,7 +134,7 @@ class Hub:
             pending=BASE/'数据/U盘备份/待备份.json'
             choices=options()
             remote=next((addr for addr,_ in choices if b.overlay_ip(addr)),'')
-            return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
+            return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
                         pin=st.code if seconds else '',seconds=seconds,last=st.last if st and st.last_seen else '',
                         recent=bool(st and time.monotonic()-st.last_seen<65 and st.last_seen),
                         running=bool(self.process),progress=self.progress,result=self.result,

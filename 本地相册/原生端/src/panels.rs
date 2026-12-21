@@ -744,6 +744,7 @@ impl App {
             res.clicked()
         };
         if !self.dialog.usb_tab {
+            if u.ctx().screen_rect().height() < 690. { u.spacing_mut().item_spacing.y = 7.; }
             let tailscale = st(&h["tailscale"]);
             let local = arr(&h["choices"]).iter().map(|c| st(&c[0])).find(|ip| ip != &tailscale);
             let mut remote = if active { flag(&h["remote"]) } else { !tailscale.is_empty() && self.host == tailscale };
@@ -759,6 +760,14 @@ impl App {
                     }
                 });
             }
+            let dual = st(&h["dual"]);
+            if !dual.is_empty() {
+                u.label(format!("局域网  {}    ·    Tailscale  {}", self.host, dual));
+            } else if !active && !remote && !tailscale.is_empty() && local.is_some() {
+                if primary(u, "同时开启局域网和 Tailscale", true) {
+                    command = "dual";
+                }
+            }
             let unavailable = remote && self.host != tailscale;
             if remote {
                 u.horizontal(|u| {
@@ -771,6 +780,14 @@ impl App {
             }
             u.label(if usb {
                 "正在使用数据线浏览。切换到无线前，请先停止当前连接。"
+            } else if !dual.is_empty() {
+                if dual != tailscale || !arr(&h["choices"]).iter().any(|c| c[0] == self.host) {
+                    "网络地址已变化，请停止后重新开启双网。"
+                } else if paired {
+                    "双网只读已开启。手机优先连接局域网，无法连接时尝试 Tailscale。"
+                } else {
+                    "首次连接时，手机填写上方任一可达地址和配对码。"
+                }
             } else if unavailable {
                 "Tailscale 地址已变或已离线，请停止连接后重新选择。"
             } else if remote && paired {
@@ -788,6 +805,8 @@ impl App {
                     "停止连接"
                 } else if remote {
                     "开启异地只读连接"
+                } else if !tailscale.is_empty() {
+                    "仅开启局域网"
                 } else {
                     "开启只读连接"
                 },
@@ -826,7 +845,9 @@ impl App {
                         command = "pin"
                     }
                 }
-                u.label(if remote {
+                u.label(if !dual.is_empty() {
+                    "停止连接会同时关闭两个地址。"
+                } else if remote {
                     "仅在此地址提供只读浏览。保持电脑唤醒，使用完点「停止连接」。"
                 } else if tailscale.is_empty() {
                     "异地浏览时，先让两台设备接入同一 Tailscale 网络。"

@@ -762,6 +762,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  <section id="wifiPane">
   <p id="wifiNote"></p>
   <button id="switchNetwork" hidden>使用 Tailscale 异地连接</button>
+  <button id="dualBtn" class="mainLink" hidden>同时开启局域网和 Tailscale</button>
   <button id="shareBtn" class="mainLink">开启只读连接</button>
   <div id="pairBox" hidden><span id="pairAddress"></span><strong id="pairDigits"></strong><span id="pairTime"></span></div>
   <details id="linkMore"><summary>配对与网络设置</summary>
@@ -1091,6 +1092,13 @@ function drawHub(s){
  const remote=s.active?s.remote:!!s.tailscale&&nic.value===s.tailscale
  const local=s.choices.find(([ip])=>ip!==s.tailscale)
  const switcher=$('#switchNetwork')
+ $('#dualBtn').hidden=s.active||!s.tailscale||!local||remote
+ if(!$('#dualBtn').hidden)$('#shareBtn').textContent='仅开启局域网'
+ if(s.active&&s.dual){
+  $('#wifiNote').textContent=s.dual!==s.tailscale||!s.choices.some(([ip])=>ip===s.host)?'网络地址已变化，请停止后重新开启双网。':
+   '双网只读 · 局域网 '+s.host+' · Tailscale '+s.dual+'。手机优先连接局域网，失败后自动尝试 Tailscale。'
+  $('#shareBtn').textContent='同时停止两个连接'
+ }
  switcher.hidden=s.active||!s.tailscale||!local
  switcher.textContent=remote?'切回局域网':'使用 Tailscale 异地连接'
  switcher.onclick=()=>{nic.value=remote?local[0]:s.tailscale;drawHub(s)}
@@ -1131,6 +1139,7 @@ $('#hubClose').onclick=()=>$('#hub').close()
 $('#hub').onclose=()=>{$('#linkMore').open=false;if(!hubState.active&&!hubState.running)clearTimeout(linkTimer)}
 $('#wifiTab').onclick=()=>{pane(false);if(hubState.choices)drawHub(hubState)}
 $('#usbTab').onclick=()=>{pane(true);if(hubState.choices)drawHub(hubState)}
+$('#dualBtn').onclick=()=>phoneCommand('dual')
 $('#shareBtn').onclick=()=>phoneCommand(hubState.active?'stop':'start')
 $('#newPin').onclick=()=>phoneCommand('pin')
 $('#forgetPair').onclick=()=>{if(confirm('解除所有手机配对并停止连接？离线预览会保留。'))phoneCommand('forget')}

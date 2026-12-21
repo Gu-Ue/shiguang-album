@@ -77,6 +77,35 @@ class PhoneRoutes(unittest.TestCase):
             tcp.return_value.server_close.assert_called_once()
             self.assertFalse(hub.state)
 
+    def test_dual_shares_auth_and_closes_both_addresses(self):
+        hub, b = self.control.Hub(), self.bridge
+        local, remote = "192.168.1.2", "100.77.0.2"
+        with patch.object(b, "addresses", return_value=[local+"  Wi-Fi", remote+"  Tailscale"]), \
+                patch.object(b, "identity"), patch.object(b.State, "refresh"), \
+                patch.object(b, "Server") as tcp, patch.object(b, "Roaming") as roam:
+            hub.start(local, True)
+            self.assertEqual([call.args for call in tcp.call_args_list],
+                             [((ip, b.PORT), hub.state) for ip in (local, remote)])
+            self.assertEqual(hub.state.routes, {"local": local, "tailscale": remote})
+            roam.assert_called_once_with(hub.state, local, "")
+            hub.stop()
+            self.assertEqual(tcp.return_value.server_close.call_count, 2)
+            roam.return_value.server_close.assert_called_once()
+
+    def test_dual_rolls_back_when_second_bind_fails(self):
+        hub, b = self.control.Hub(), self.bridge
+        with patch.object(b, "addresses", return_value=["192.168.1.2  Wi-Fi", "100.77.0.2  Tailscale"]), \
+                patch.object(b, "identity"), patch.object(b.State, "refresh"), \
+                patch.object(b, "Server") as tcp, patch.object(b, "Roaming") as roam:
+            first = tcp.return_value
+            tcp.side_effect = [first, OSError()]
+            with self.assertRaises(ValueError):
+                hub.start("192.168.1.2", True)
+            first.server_close.assert_called_once()
+            self.assertEqual(hub.servers, [])
+            self.assertIsNone(hub.state)
+            roam.assert_not_called()
+
     def test_lan_keeps_discovery(self):
         hub, b = self.control.Hub(), self.bridge
         with patch.object(b, "addresses", return_value=["192.168.1.2  Wi-Fi"]), \

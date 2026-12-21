@@ -190,7 +190,10 @@ class Handler(BaseHTTPRequestHandler):
             try:return self.reply(st.search(text))
             except Exception:return self.reply(status=503)
         if self.path=='/catalog':return self.reply(rows)
-        if self.path=='/ping':return self.reply({'count':len(rows)})
+        if self.path=='/ping':
+            data={'count':len(rows)}
+            if getattr(st,'routes',None):data['routes']=st.routes
+            return self.reply(data)
         if self.path.startswith('/batch/'):
             ids=self.path[7:].split(',')
             if len(ids)>48 or not all(catalog_row(tags,k) for k in ids):return self.reply(status=400)

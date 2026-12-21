@@ -237,9 +237,8 @@ final class Vault {
   List<String> recent=recentAddresses();
   recent.remove(host);recent.add(0,host);
   if(recent.size()>6)recent.remove(6);
-  String old=address();
   SharedPreferences.Editor change=pref.edit();
-  if(!old.isEmpty())change.putString(Tunnel.overlay(old)?"host.remote":"host.local",old);
+  if(!address().isEmpty()&&!pref.contains(Tunnel.overlay(address())?"host.remote":"host.local"))change.putString(Tunnel.overlay(address())?"host.remote":"host.local",address());
   change.putString(Tunnel.overlay(host)?"host.remote":"host.local",host);
   change.putString("host.recent",String.join(",",recent));
   change.putString("host",host).putString("token",key).commit();
@@ -255,7 +254,7 @@ final class Vault {
   if(Tunnel.overlay(host))return;
   try{
    String ip=Tunnel.wifi();
-   if(ip.isEmpty()||host.isEmpty()||key.isEmpty()||host.startsWith("127.")||!host.equals(address())||!key.equals(token()))return;
+   if(ip.isEmpty()||host.isEmpty()||key.isEmpty()||host.startsWith("127.")||(!host.equals(address())&&!host.equals(savedAddress(false)))||!key.equals(token()))return;
    long now=SystemClock.elapsedRealtime();
    if(ip.equals(lastIp)&&now-lastSignal<4500)return;
    lastIp=ip;lastSignal=now;
@@ -333,7 +332,7 @@ final class Vault {
  HttpsURLConnection request(String host,String path,String key,String code,long start,long end)throws Exception{
   if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":"))throw new IOException("请填写电脑的 IPv4 地址");
   // A paired, certificate-pinned loopback bridge can be supplied over USB.
-  if(!key.isEmpty()&&code==null){
+  if(!key.isEmpty()&&code==null&&!path.equals("ping")){
    try(Socket test=new Socket()){
     test.connect(new InetSocketAddress("127.0.0.1",18768),120);
     return send("127.0.0.1:18768",path,key,null,start,end);
@@ -347,7 +346,8 @@ final class Vault {
   if(start<=0)announce(host,key);
   boolean reverse=host.equals(tunnel.host)&&(!tunnel.pool.isEmpty()||!tunnel.active.isEmpty());
   if(!reverse&&host.equals(tunnel.host)&&!host.equals(directHost)){
-   for(int n=0;n<22&&tunnel.pool.isEmpty();n++)Thread.sleep(100);
+   int waits=path.equals("ping")&&!savedAddress(true).isEmpty()?3:22;
+   for(int n=0;n<waits&&tunnel.pool.isEmpty();n++)Thread.sleep(100);
    reverse=!tunnel.pool.isEmpty();
   }
   String route=reverse?"127.0.0.1:"+tunnel.loop.getLocalPort():host+":18765";
@@ -368,7 +368,8 @@ final class Vault {
   c.setSSLSocketFactory(tls);
   c.setHostnameVerifier((h,s)->{try{return valid(s.getPeerCertificates()[0]);}catch(Exception e){return false;}});
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-  c.setConnectTimeout(4500);c.setReadTimeout(25000);
+  boolean quick=path.equals("ping")&&!savedAddress(true).isEmpty()&&!host.startsWith("127.")&&!Tunnel.overlay(host.split(":")[0]);
+  c.setConnectTimeout(quick?1200:4500);c.setReadTimeout(quick?1800:25000);
   c.setRequestProperty("Accept-Encoding","identity");
   if(!key.isEmpty())c.setRequestProperty("Authorization","Bearer "+key);
   if(start>=0)c.setRequestProperty("Range","bytes="+start+"-"+end);
@@ -395,6 +396,43 @@ final class Vault {
    return bytes;
   }
  }
+ interface RouteCheck {void check(String host)throws Exception;}
+ static String chooseRoute(String local,String remote,RouteCheck probe)throws Exception{
+  if(!local.isEmpty()){
+   try{probe.check(local);return local;}
+   catch(IOException failed){if(remote.isEmpty())throw failed;}
+  }
+  if(remote.isEmpty())throw new IOException("请先填写电脑地址");
+  probe.check(remote);
+  return remote;
+ }
+ // Learn the other interface only from an authenticated, certificate-pinned ping.
+ void acceptPing(String host,String key,byte[] response)throws Exception{
+  JSONObject routes=new JSONObject(new String(response,"UTF-8")).optJSONObject("routes");
+  if(routes!=null){
+   String local=routes.optString("local",""),remote=routes.optString("tailscale","");
+   if((host.equals(local)||host.equals(remote))&&Tunnel.overlay(remote)
+      &&android.util.Patterns.IP_ADDRESS.matcher(local).matches()&&!local.contains(":")
+      &&InetAddress.getByName(local).isSiteLocalAddress()){
+    pref.edit().putString("host.local",local).putString("host.remote",remote).apply();
+   }
+  }
+  if(!host.equals(address())||!key.equals(token()))rememberConnection(host,key);
+ }
+ String autoConnect()throws Exception{
+  String key=token();
+  if(key.isEmpty())throw new IOException("请先配对");
+  try(Socket test=new Socket()){
+   test.connect(new InetSocketAddress("127.0.0.1",18768),120);
+   read(send("127.0.0.1:18768","ping",key,null,-1,-1).getInputStream(),4000);
+   return "USB";
+  }catch(IOException ignored){}
+  String result=chooseRoute(savedAddress(false),savedAddress(true),host->{
+   byte[] body=read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
+   acceptPing(host,key,body);
+  });
+  return Tunnel.overlay(result)?"Tailscale":"局域网";
+ }
  void connect(String host,String code)throws Exception{
   String key=token();
   if(code.length()>0){
@@ -404,11 +442,8 @@ final class Vault {
   }
   if(key.isEmpty())throw new IOException("首次连接需输入电脑上的 8 位配对码");
   // An explicit network check must reach the entered address, even with USB attached.
-  if(Tunnel.overlay(host)){
-   read(send(host+":18765","ping",key,null,-1,-1).getInputStream(),4000);
-   tunnel.stop();
-  }else read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
-  rememberConnection(host,key);
+  byte[] response=read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
+  acceptPing(host,key,response);
  }
  interface Progress{void report(int done,int total);}
  static void save(File f,byte[] b)throws IOException{
