@@ -220,11 +220,28 @@ final class Vault {
   String current=address();
   return !current.isEmpty()&&Tunnel.overlay(current)==remote?current:pref.getString(remote?"host.remote":"host.local","");
  }
+ // Successful endpoints only. Seed older installations from the two saved routes.
+ List<String> recentAddresses(){
+  LinkedHashSet<String> seen=new LinkedHashSet<>();
+  seen.add(address());
+  for(String value:pref.getString("host.recent","").split(","))seen.add(value);
+  seen.add(savedAddress(true));seen.add(savedAddress(false));
+  ArrayList<String> out=new ArrayList<>();
+  for(String value:seen){
+   if(!value.contains(":")&&!value.startsWith("127.")&&android.util.Patterns.IP_ADDRESS.matcher(value).matches())out.add(value);
+   if(out.size()==6)break;
+  }
+  return out;
+ }
  void rememberConnection(String host,String key){
+  List<String> recent=recentAddresses();
+  recent.remove(host);recent.add(0,host);
+  if(recent.size()>6)recent.remove(6);
   String old=address();
   SharedPreferences.Editor change=pref.edit();
   if(!old.isEmpty())change.putString(Tunnel.overlay(old)?"host.remote":"host.local",old);
   change.putString(Tunnel.overlay(host)?"host.remote":"host.local",host);
+  change.putString("host.recent",String.join(",",recent));
   change.putString("host",host).putString("token",key).commit();
  }
  long lastSignal;

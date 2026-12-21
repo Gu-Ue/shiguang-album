@@ -1851,6 +1851,15 @@ public class Main extends Activity {
   hero.addView(state);hero.addView(hint);
   LinearLayout.LayoutParams heroSpace=new LinearLayout.LayoutParams(-1,-2);
   heroSpace.topMargin=dp(12);body.addView(hero,heroSpace);
+  TextView recent=button("最近连接  ›",false,()->{});
+  Runnable refreshRecent=()->{
+   String last=vault.address();
+   recent.setVisibility(vault.token().isEmpty()||vault.recentAddresses().isEmpty()?View.GONE:View.VISIBLE);
+   recent.setText("最近连接  ·  "+(Tunnel.overlay(last)?"Tailscale":"局域网")+"  ›");
+  };
+  refreshRecent.run();
+  LinearLayout.LayoutParams recentSpace=new LinearLayout.LayoutParams(-1,lineHeight(48,15,20));
+  recentSpace.topMargin=dp(10);body.addView(recent,recentSpace);
   LinearLayout settings=row(true);
   TextView more=button(paired?"更换电脑或网络  ›":"填写配对信息",false,()->{});
   LinearLayout form=section(settings,"电脑网络");
@@ -1889,6 +1898,21 @@ public class Main extends Activity {
   LinearLayout actions=row(true);actions.setPadding(0,dp(16),0,0);body.addView(actions);
   TextView main=button(paired?"更新离线预览":"配对并同步",true,()->{});
   TextView retry=button(online?"检查连接":"重新连接",false,()->{});
+  recent.setOnClickListener(view->{
+   if(busy)return;
+   List<String> hosts=vault.recentAddresses();
+   String[] labels=new String[hosts.size()];
+   for(int i=0;i<hosts.size();i++){
+    String value=hosts.get(i);
+    labels[i]=(Tunnel.overlay(value)?"Tailscale":"局域网")+"   "+value;
+   }
+   new AlertDialog.Builder(this).setTitle("最近连接").setSingleChoiceItems(labels,hosts.indexOf(vault.address()),(dialog,index)->{
+    dialog.dismiss();
+    if(busy||!d.isShowing())return;
+    ip.setText(hosts.get(index));pin.setText("");
+    retry.performClick();
+   }).setNegativeButton("取消",null).show();
+  });
   int actionHeight=lineHeight(52,15,22);
   for(TextView task:new TextView[]{main,retry,more}){
    LinearLayout.LayoutParams actionSpace=new LinearLayout.LayoutParams(-1,actionHeight);
@@ -1913,7 +1937,7 @@ public class Main extends Activity {
     if((vault.token().isEmpty()||!code.isEmpty())&&code.length()!=8){pin.setError("请输入 8 位配对码");return;}
     busy=true;state.setText("正在连接…");hint.setText("请保持电脑相册开启。");
     main.setEnabled(false);retry.setEnabled(false);more.setEnabled(false);
-    ip.setEnabled(false);pin.setEnabled(false);route.setEnabled(false);
+    ip.setEnabled(false);pin.setEnabled(false);route.setEnabled(false);recent.setEnabled(false);
     jobs.execute(()->{
      boolean connected=false;
      try{
@@ -1930,10 +1954,12 @@ public class Main extends Activity {
      }catch(Exception e){
       final boolean linked=connected;
       boolean routeFailed=Tunnel.overlay(host)&&(e instanceof SocketTimeoutException||e instanceof SocketException);
-      ui(()->{online=linked;state.setText(linked?"预览同步未完成":"暂时连不上电脑");
+      ui(()->{
+       if(!linked&&settings.getVisibility()!=View.VISIBLE)ip.setText(vault.address());
+       online=linked;state.setText(linked?"预览同步未完成":"暂时连不上电脑");
        hint.setText(routeFailed?"请确认两端的 Tailscale 已连接，电脑已开启异地只读连接，并核对地址。":reason(e));});
      }finally{ui(()->{busy=false;main.setEnabled(true);retry.setEnabled(true);more.setEnabled(true);
-      ip.setEnabled(true);pin.setEnabled(true);route.setEnabled(true);if(!foreground)vault.tunnel.stop();});}
+      ip.setEnabled(true);pin.setEnabled(true);route.setEnabled(true);recent.setEnabled(true);refreshRecent.run();if(!foreground)vault.tunnel.stop();});}
     });
    });
   }
