@@ -9,13 +9,19 @@ LOCK=threading.RLock()
 windows=0x08000000
 def options():
     found=[]
+    remote=[]
     for choice in b.addresses():
         addr,name=choice.split(None,1)
         ip=ipaddress.ip_address(addr)
-        if ip.is_private and not ip.is_loopback and not ip.is_link_local:found.append([addr,name])
+        if b.tailscale_adapter(addr,name):
+            remote.append([addr,'Tailscale · 异地只读'])
+        elif ip.is_private and not ip.is_unspecified and not ip.is_loopback and not ip.is_link_local and not b.overlay_ip(addr):
+            found.append([addr,name])
     last=b.STATE/'last-local.txt'
-    if last.exists():found.sort(key=lambda pair:pair[0]!=last.read_text().strip())
-    return found
+    if last.exists():
+        preferred=last.read_text().strip()
+        found.sort(key=lambda pair:pair[0]!=preferred)
+    return found+remote
 
 def adb(*args):
     p=subprocess.run([os.environ.get('ALBUM_ADB','adb.exe'),'-s',os.environ.get('ALBUM_DEVICE',''),*args],capture_output=True,creationflags=windows,timeout=8)
@@ -56,15 +62,17 @@ class Hub:
     def start(self,host):
         if self.state:return
         addrs=options()
-        if not addrs:raise ValueError('未找到可用的局域网，请检查网线或 Wi-Fi')
-        host=host or addrs[0][0]
+        if not addrs:raise ValueError('没有可用网络，请检查网线、Wi-Fi 或 Tailscale')
+        host=host or next((addr for addr,_ in addrs if not b.overlay_ip(addr)),'')
+        if not host:raise ValueError('请先选择 Tailscale 异地连接')
         if host not in [i[0] for i in addrs]:raise ValueError('网络地址已变，请重新选择')
         b.identity()
         st=b.State();st.refresh();st.engine=self.search_engine
         if st.tokens:st.code=''
         st.last_seen=0
+        remote=b.overlay_ip(host)
         peerfile=b.STATE/'peer.txt'
-        peer=peerfile.read_text().strip() if peerfile.exists() and st.tokens else ''
+        peer=peerfile.read_text().strip() if not remote and peerfile.exists() and st.tokens else ''
         try:
             if peer and not ipaddress.IPv4Address(peer).is_private:peer=''
         except ValueError:peer=''
@@ -72,9 +80,11 @@ class Hub:
             tcp=b.Server((host,b.PORT),st)
             threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
             self.servers.append(tcp)
-            self.servers.append(b.Roaming(st,host,peer))
+            # Tailscale already routes both peers. No LAN discovery or reverse sockets.
+            if not remote:
+                self.servers.append(b.Roaming(st,host,peer))
+                (b.STATE/'last-local.txt').write_text(host)
             self.state=st;self.host=host
-            (b.STATE/'last-local.txt').write_text(host)
         except Exception:
             self.stop()
             raise ValueError('连接端口不可用，请关闭旧版手机连接窗口后重试')
@@ -114,7 +124,9 @@ class Hub:
             seconds=max(0,int(st.until-time.time())) if st and st.code and st.tries<8 else 0
             receipt=BASE/'数据/手机导入/上次同步.txt'
             pending=BASE/'数据/U盘备份/待备份.json'
-            return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=options(),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
+            choices=options()
+            remote=next((addr for addr,_ in choices if b.overlay_ip(addr)),'')
+            return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
                         pin=st.code if seconds else '',seconds=seconds,last=st.last if st and st.last_seen else '',
                         recent=bool(st and time.monotonic()-st.last_seen<65 and st.last_seen),
                         running=bool(self.process),progress=self.progress,result=self.result,

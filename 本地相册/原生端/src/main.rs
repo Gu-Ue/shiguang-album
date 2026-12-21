@@ -627,7 +627,9 @@ impl App {
         if !flag(&v["ready"]) {
             return;
         }
-        self.root = st(&v["root"]);
+        let root = st(&v["root"]);
+        let same_album = !root.is_empty() && self.root == root;
+        self.root = root;
         self.revision = v["revision"].clone();
         self.ready = true;
         self.guide_video = flag(&v["guideVideo"]);
@@ -664,7 +666,7 @@ impl App {
                 }
             })
         }
-        self.images.flush_grid();
+        self.images.refresh_grid(same_album);
         self.rebuild();
     }
     fn order(&self) -> usize {
@@ -842,8 +844,11 @@ impl App {
                         self.say("同步结束，请查看同步结果");
                         self.revision = Value::Null
                     }
-                    if self.host.is_empty() {
-                        self.host = st(&v["choices"][0][0])
+                    let choices = arr(&v["choices"]);
+                    if flag(&v["active"]) && !flag(&v["usb"]) {
+                        self.host = st(&v["host"]);
+                    } else if !choices.iter().any(|item| item[0] == self.host) {
+                        self.host = choices.first().map(|item| st(&item[0])).unwrap_or_default();
                     }
                     self.phone = v
                 }

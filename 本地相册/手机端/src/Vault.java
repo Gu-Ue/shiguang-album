@@ -176,15 +176,17 @@ final class Vault {
    Scratch s=scratch.get();
    byte[] bytes=previewBytes(item,s);
    BitmapFactory.Options opts=new BitmapFactory.Options();
-   opts.inSampleSize=sample;
    if(s.packed||item.key().length()!=65||s.length>131072){
+    // Android can report already sampled bounds. Read the source size first,
+    // then choose a single sample for the actual pixel decode.
+    opts.inSampleSize=1;
     opts.inJustDecodeBounds=true;
     BitmapFactory.decodeByteArray(bytes,0,s.length,opts);
     int edge=Math.max(opts.outHeight,opts.outWidth);
     if(edge<=0||edge>32768)return null;
-    opts.inJustDecodeBounds=false;opts.inSampleSize=1;
-    while(edge/opts.inSampleSize>384/sample)opts.inSampleSize*=2;
-   }
+    opts.inJustDecodeBounds=false;
+    while(edge>(384/sample)*opts.inSampleSize)opts.inSampleSize*=2;
+   }else opts.inSampleSize=sample;
    if(sample>1)opts.inPreferredConfig=Bitmap.Config.RGB_565;
    return BitmapFactory.decodeByteArray(bytes,0,s.length,opts);
   }catch(Exception ignored){return null;}
@@ -214,6 +216,17 @@ final class Vault {
  }
  String address(){return pref.getString("host","");}
  String token(){return pref.getString("token","");}
+ String savedAddress(boolean remote){
+  String current=address();
+  return !current.isEmpty()&&Tunnel.overlay(current)==remote?current:pref.getString(remote?"host.remote":"host.local","");
+ }
+ void rememberConnection(String host,String key){
+  String old=address();
+  SharedPreferences.Editor change=pref.edit();
+  if(!old.isEmpty())change.putString(Tunnel.overlay(old)?"host.remote":"host.local",old);
+  change.putString(Tunnel.overlay(host)?"host.remote":"host.local",host);
+  change.putString("host",host).putString("token",key).commit();
+ }
  long lastSignal;
  String lastIp="";
  static String hex(byte[] b){
@@ -222,6 +235,7 @@ final class Vault {
   return s.toString();
  }
  synchronized void announce(String host,String key){
+  if(Tunnel.overlay(host))return;
   try{
    String ip=Tunnel.wifi();
    if(ip.isEmpty()||host.isEmpty()||key.isEmpty()||host.startsWith("127.")||!host.equals(address())||!key.equals(token()))return;
@@ -308,6 +322,10 @@ final class Vault {
     return send("127.0.0.1:18768",path,key,null,start,end);
    }catch(IOException ignored){}
   }
+  if(Tunnel.overlay(host)){
+   if(!tunnel.host.isEmpty())tunnel.stop();
+   return send(host+":18765",path,key,code,start,end);
+  }
   try{tunnel.start(host);}catch(Exception ignored){}
   if(start<=0)announce(host,key);
   boolean reverse=host.equals(tunnel.host)&&(!tunnel.pool.isEmpty()||!tunnel.active.isEmpty());
@@ -368,8 +386,12 @@ final class Vault {
    key=new JSONObject(new String(b,"UTF-8")).getString("token");
   }
   if(key.isEmpty())throw new IOException("首次连接需输入电脑上的 8 位配对码");
-  read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
-  pref.edit().putString("host",host).putString("token",key).commit();
+  // An explicit network check must reach the entered address, even with USB attached.
+  if(Tunnel.overlay(host)){
+   read(send(host+":18765","ping",key,null,-1,-1).getInputStream(),4000);
+   tunnel.stop();
+  }else read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
+  rememberConnection(host,key);
  }
  interface Progress{void report(int done,int total);}
  static void save(File f,byte[] b)throws IOException{

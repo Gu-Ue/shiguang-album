@@ -1388,7 +1388,7 @@ public class Main extends Activity {
       if(Math.max(b.getWidth(),b.getHeight())<=48)microTiles.put(key,b);
       else if(Math.max(b.getWidth(),b.getHeight())<=96)tiles.put(key,b);
       if(job.tile.token==job.token&&job.tile.getTag()==job.item){
-       job.tile.image=b;job.tile.invalidate();
+       job.tile.image=b;job.tile.repaint();
       }
      }
      requestTiny();
@@ -1399,6 +1399,26 @@ public class Main extends Activity {
  // All tiles are drawn on the UI thread, so one set of drawing tools suffices.
  final Paint tilePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
  final Rect tileSource=new Rect(),tileDest=new Rect();
+ // Dense grids can fit hundreds of tiles on screen. Record one display list
+ // per row, keeping real child views for taps, drag selection and accessibility.
+ class MiniStrip extends LinearLayout{
+  MiniStrip(){
+   super(Main.this);setOrientation(HORIZONTAL);setGravity(Gravity.CENTER_VERTICAL);
+   setBaselineAligned(false);
+  }
+  @Override protected void dispatchDraw(Canvas canvas){
+   int origin=canvas.save();
+   int x=0,y=0;
+   for(int i=0;i<getChildCount();i++){
+    MiniTile tile=(MiniTile)getChildAt(i);
+    if(tile.getVisibility()!=VISIBLE||tile.getAlpha()==0)continue;
+    canvas.translate(tile.getLeft()-x,tile.getTop()-y);
+    x=tile.getLeft();y=tile.getTop();
+    tile.paintTile(canvas);
+   }
+   canvas.restoreToCount(origin);
+  }
+ }
  class MiniTile extends View{
   Bitmap image;
   boolean star,movie,protectedItem;
@@ -1422,12 +1442,13 @@ public class Main extends Activity {
   void bind(int i){
    index=i;Vault.Item item=shown.get(i);setTag(item);setAlpha(1f);
    token++;tinyPending.remove(this);
-   image=tiles.get(item.key());
-   if(image==null)image=cache.get(item.key());
-   if(image==null&&cols>=16)image=microTiles.get(item.key());
+   String key=item.key();
+   image=tiles.get(key);
+   if(image==null&&cols>=16)image=microTiles.get(key);
+   if(image==null)image=cache.get(key);
    needsLoad=image==null;
    if(needsLoad){
-    image=microTiles.get(item.key());
+    if(cols<16)image=microTiles.get(key);
     tinyPending.add(this);requestTiny();
    }
    mark();
@@ -1436,7 +1457,11 @@ public class Main extends Activity {
    Vault.Item item=(Vault.Item)getTag();
    star=favorite(item);movie=item.video;protectedItem=kept(item);
    wasSelecting=selection.active;setSelected(selection.active&&selection.has(item.tag));
-   invalidate();
+   repaint();
+  }
+  void repaint(){
+   if(getParent() instanceof MiniStrip)((MiniStrip)getParent()).invalidate();
+   else invalidate();
   }
   @Override public CharSequence getContentDescription(){
    if(!(getTag() instanceof Vault.Item))return super.getContentDescription();
@@ -1459,15 +1484,17 @@ public class Main extends Activity {
   protected void onDetachedFromWindow(){
    token++;tinyPending.remove(this);image=null;needsLoad=true;super.onDetachedFromWindow();
   }
-  protected void onDraw(Canvas c){
+  protected void onDraw(Canvas c){paintTile(c);}
+  void paintTile(Canvas c){
    Paint pen=tilePaint;
    Rect from=tileSource,to=tileDest;
    int n=getWidth();to.set(0,0,n,getHeight());
-   if(image==null)c.drawColor(placeholder);
-   else{
+   pen.setStyle(Paint.Style.FILL);
+   if(image==null||fitTiles){pen.setColor(placeholder);c.drawRect(to,pen);}
+   if(image!=null){
     int w=image.getWidth(),h=image.getHeight(),side=Math.min(w,h);
     if(fitTiles){
-     c.drawColor(placeholder);from.set(0,0,w,h);
+     from.set(0,0,w,h);
      int dw=Math.max(1,n*w/Math.max(w,h)),dh=Math.max(1,n*h/Math.max(w,h));
      to.set((n-dw)/2,(n-dh)/2,(n-dw)/2+dw,(n-dh)/2+dh);
     }else from.set((w-side)/2,(h-side)/2,(w-side)/2+side,(h-side)/2+side);
@@ -1477,7 +1504,7 @@ public class Main extends Activity {
    float r=Math.min(dp(4),n*.135f);
    pen.setStyle(Paint.Style.FILL);
    if(isSelected()){
-    c.drawColor(0x7704433b);pen.setColor(white);pen.setStrokeCap(Paint.Cap.ROUND);
+    pen.setColor(0x7704433b);c.drawRect(0,0,n,getHeight(),pen);pen.setColor(white);pen.setStrokeCap(Paint.Cap.ROUND);
     pen.setStrokeWidth(Math.max(2,r*.75f));
     c.drawLine(n*.26f,n*.5f,n*.44f,n*.68f,pen);c.drawLine(n*.44f,n*.68f,n*.76f,n*.32f,pen);
    }else{
@@ -1573,23 +1600,34 @@ public class Main extends Activity {
     date.setContentDescription(zoom?periodLabel(r.day)+(cols>=16?"，轻点按月显示":"，轻点按日显示"):r.day);
     line.setLayoutParams(new AbsListView.LayoutParams(-1,-2));return line;
    }
-   if(line!=null&&line.getChildCount()>0&&(line.getChildAt(0) instanceof MiniTile)!=GridScale.compact(cols))line=null;
-   if(line==null)line=row(false);
+   boolean compact=GridScale.compact(cols);
+   if(line==null||compact!=(line instanceof MiniStrip))line=compact?new MiniStrip():row(false);
    int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
    int gap=gap(cols),available=width-grid.getPaddingLeft()-grid.getPaddingRight();
    int size=GridScale.cell(available,gap,cols),spare=available-size*cols-gap*(cols-1);
-   line.setLayoutParams(new AbsListView.LayoutParams(-1,size+gap));
+   if(line.getLayoutParams()==null||line.getLayoutParams().height!=size+gap)
+    line.setLayoutParams(new AbsListView.LayoutParams(-1,size+gap));
    int count=r.end-r.start;
    if(line.getChildCount()>count)line.removeViews(count,line.getChildCount()-count);
    for(int k=0;k<count;k++){
     int i=r.start+k;
-    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);
-    lp.leftMargin=k==0?0:gap+(k*spare/Math.max(1,cols-1)-(k-1)*spare/Math.max(1,cols-1));
-    if(GridScale.compact(cols)){
+    int margin=k==0?0:gap+(k*spare/Math.max(1,cols-1)-(k-1)*spare/Math.max(1,cols-1));
+    if(compact){
      MiniTile tile=(MiniTile)line.getChildAt(k);
-     if(tile==null){tile=new MiniTile();line.addView(tile,lp);}else tile.setLayoutParams(lp);
+     if(tile==null){
+      tile=new MiniTile();
+      LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);lp.leftMargin=margin;
+      line.addView(tile,lp);
+     }else{
+      LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)tile.getLayoutParams();
+      if(lp.width!=size||lp.height!=size||lp.leftMargin!=margin){
+       lp.width=lp.height=size;lp.leftMargin=margin;tile.setLayoutParams(lp);
+      }
+     }
      tile.bind(i);continue;
     }
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);
+    lp.leftMargin=margin;
     FrameLayout c=bindCell(i,(FrameLayout)line.getChildAt(k),size);
     if(c.getParent()==null)line.addView(c,lp);else c.setLayoutParams(lp);
     String key=shown.get(i).tag;
@@ -1824,8 +1862,29 @@ public class Main extends Activity {
   pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});styleInput(pin,paired?"配对码（可留空）":"8 位配对码");
   LinearLayout.LayoutParams codeSpace=new LinearLayout.LayoutParams(-1,-2);
   codeSpace.topMargin=dp(10);form.addView(pin,codeSpace);
-  TextView wifi=text(Tunnel.wifi().isEmpty()?"请检查 Wi-Fi 连接":"本机地址  "+Tunnel.wifi(),15,muted,false);
+  String localIp=Tunnel.wifi();
+  TextView wifi=text("",15,muted,false);
+  TextView route=button("",false,()->{});
+  Runnable addressHint=()->{
+   boolean remote=Tunnel.overlay(ip.getText().toString().trim());
+   String other=vault.savedAddress(!remote);
+   route.setText(remote?"切回局域网":"使用上次的 Tailscale 地址");
+   route.setVisibility(other.isEmpty()?View.GONE:View.VISIBLE);
+   wifi.setText(remote?"Tailscale 异地浏览 · 两端需接入同一网络。查看原图和更新预览会消耗流量。":
+    (localIp.isEmpty()?"局域网浏览请连接 Wi-Fi。":"本机地址  "+localIp+"\n")+"异地浏览请填电脑的 Tailscale 地址。");
+  };
+  route.setOnClickListener(v->{
+   String other=vault.savedAddress(!Tunnel.overlay(ip.getText().toString().trim()));
+   if(!other.isEmpty()){ip.setText(other);ip.setSelection(other.length());pin.setText("");}
+  });
+  ip.addTextChangedListener(new android.text.TextWatcher(){
+   public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+   public void onTextChanged(CharSequence s,int start,int before,int count){}
+   public void afterTextChanged(android.text.Editable s){addressHint.run();}
+  });
+  addressHint.run();
   wifi.setPadding(dp(4),dp(12),0,dp(6));form.addView(wifi);
+  form.addView(route,new LinearLayout.LayoutParams(-1,lineHeight(48,15,20)));
   settings.setVisibility(paired?View.GONE:View.VISIBLE);body.addView(settings);
   LinearLayout actions=row(true);actions.setPadding(0,dp(16),0,0);body.addView(actions);
   TextView main=button(paired?"更新离线预览":"配对并同步",true,()->{});
@@ -1840,6 +1899,7 @@ public class Main extends Activity {
    boolean open=settings.getVisibility()!=View.VISIBLE;
    settings.setVisibility(open?View.VISIBLE:View.GONE);more.setText(open?"收起设置":"更换电脑或网络  ›");
    if(!open){ip.setText(vault.address());pin.setText("");}
+   else addressHint.run();
   });
   LinearLayout help=section(body,"导入手机原件");
   TextView tips=text("接上数据线，在电脑「连接手机 → 数据线同步」开始。手机中的原件会保留。",16,fg,false);
@@ -1853,6 +1913,7 @@ public class Main extends Activity {
     if((vault.token().isEmpty()||!code.isEmpty())&&code.length()!=8){pin.setError("请输入 8 位配对码");return;}
     busy=true;state.setText("正在连接…");hint.setText("请保持电脑相册开启。");
     main.setEnabled(false);retry.setEnabled(false);more.setEnabled(false);
+    ip.setEnabled(false);pin.setEnabled(false);route.setEnabled(false);
     jobs.execute(()->{
      boolean connected=false;
      try{
@@ -1868,8 +1929,11 @@ public class Main extends Activity {
       }
      }catch(Exception e){
       final boolean linked=connected;
-      ui(()->{online=linked;state.setText(linked?"预览同步未完成":"暂时连不上电脑");hint.setText(reason(e));});
-     }finally{ui(()->{busy=false;main.setEnabled(true);retry.setEnabled(true);more.setEnabled(true);if(!foreground)vault.tunnel.stop();});}
+      boolean routeFailed=Tunnel.overlay(host)&&(e instanceof SocketTimeoutException||e instanceof SocketException);
+      ui(()->{online=linked;state.setText(linked?"预览同步未完成":"暂时连不上电脑");
+       hint.setText(routeFailed?"请确认两端的 Tailscale 已连接，电脑已开启异地只读连接，并核对地址。":reason(e));});
+     }finally{ui(()->{busy=false;main.setEnabled(true);retry.setEnabled(true);more.setEnabled(true);
+      ip.setEnabled(true);pin.setEnabled(true);route.setEnabled(true);if(!foreground)vault.tunnel.stop();});}
     });
    });
   }
@@ -1965,7 +2029,7 @@ public class Main extends Activity {
   // of the same image appearing in the destination during the gesture.
   if(reveal>0&&returningTile==null){
    returningTile=gridCell();
-   if(returningTile!=null)returningTile.setAlpha(0);
+   if(returningTile!=null){returningTile.setAlpha(0);if(returningTile instanceof MiniTile)((MiniTile)returningTile).repaint();}
   }else if(reveal==0)restoreTile();
   // Let the controls disappear before the dates underneath become legible.
   viewerBackdrop.setAlpha(Math.round(255*(1-reveal*reveal)));
@@ -1973,7 +2037,7 @@ public class Main extends Activity {
   viewerTop.setAlpha(alpha);viewerBottom.setAlpha(alpha);
  }
  void restoreTile(){
-  if(returningTile!=null){returningTile.setAlpha(1);returningTile=null;}
+  if(returningTile!=null){returningTile.setAlpha(1);if(returningTile instanceof MiniTile)((MiniTile)returningTile).repaint();returningTile=null;}
  }
  void chrome(boolean hide,boolean animate){
   chromeHidden=hide;
@@ -2735,7 +2799,7 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","电脑点「连接手机」开启只读连接。首次在这里填地址和配对码，以后自动重连。导入原件用电脑「数据线同步」，不会删除手机原件。",()->filters.getChildAt(4)),
+   new Tip("相册管理","电脑点「连接手机」开启只读连接，首次填地址和配对码。异地时两端接入同一 Tailscale 网络。数据线同步会保留手机原件。",()->filters.getChildAt(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","在「相册」里按原文件夹浏览。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),

@@ -744,8 +744,39 @@ impl App {
             res.clicked()
         };
         if !self.dialog.usb_tab {
+            let tailscale = st(&h["tailscale"]);
+            let local = arr(&h["choices"]).iter().map(|c| st(&c[0])).find(|ip| ip != &tailscale);
+            let mut remote = if active { flag(&h["remote"]) } else { !tailscale.is_empty() && self.host == tailscale };
+            if !active && !tailscale.is_empty() && local.is_some() {
+                u.horizontal(|u| {
+                    if u.selectable_label(!remote, "局域网").clicked() && remote {
+                        self.host = local.clone().unwrap_or_default();
+                        remote = false;
+                    }
+                    if u.selectable_label(remote, "Tailscale 异地连接").clicked() {
+                        self.host = tailscale.clone();
+                        remote = true;
+                    }
+                });
+            }
+            let unavailable = remote && self.host != tailscale;
+            if remote {
+                u.horizontal(|u| {
+                    u.strong("Tailscale");
+                    u.monospace(&self.host);
+                    if u.small_button("复制地址").clicked() {
+                        u.ctx().copy_text(self.host.clone());
+                    }
+                });
+            }
             u.label(if usb {
                 "正在使用数据线浏览。切换到无线前，请先停止当前连接。"
+            } else if unavailable {
+                "Tailscale 地址已变或已离线，请停止连接后重新选择。"
+            } else if remote && paired {
+                "手机接入同一 Tailscale 网络，在「更换电脑或网络」填写上方地址，配对码留空。"
+            } else if remote {
+                "手机接入同一 Tailscale 网络，在「管理 → 连接电脑」填写上方地址和配对码。"
             } else if paired {
                 "手机与电脑网络互通时，可直接查看原图、播放视频。"
             } else {
@@ -755,6 +786,8 @@ impl App {
                 u,
                 if active {
                     "停止连接"
+                } else if remote {
+                    "开启异地只读连接"
                 } else {
                     "开启只读连接"
                 },
@@ -764,7 +797,7 @@ impl App {
             }
             if active && !usb && !st(&h["pin"]).is_empty() {
                 u.horizontal_wrapped(|u| {
-                    u.strong(st(&h["host"]));
+                    if !remote { u.strong(st(&h["host"])); }
                     u.heading(st(&h["pin"]));
                     u.label(format!("剩余 {} 秒", n(&h["seconds"])));
                 });
@@ -788,12 +821,18 @@ impl App {
                             }
                         });
                 } else if !usb {
-                    u.label(format!("电脑地址    {}", st(&h["host"])));
+                    if !remote { u.label(format!("电脑地址    {}", st(&h["host"]))); }
                     if u.button("更新配对码").clicked() {
                         command = "pin"
                     }
                 }
-                u.label("校园网可能隔离设备，连不上时可改用热点或数据线。");
+                u.label(if remote {
+                    "仅在此地址提供只读浏览。保持电脑唤醒，使用完点「停止连接」。"
+                } else if tailscale.is_empty() {
+                    "异地浏览时，先让两台设备接入同一 Tailscale 网络。"
+                } else {
+                    "切换网络前先停止连接。校园网隔离设备时也可以选择 Tailscale。"
+                });
                 if active && paired && u.button("解除所有配对…").clicked() {
                     self.dialog.confirm = true
                 }

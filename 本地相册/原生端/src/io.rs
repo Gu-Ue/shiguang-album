@@ -141,6 +141,7 @@ pub struct Images {
     pub versions: HashMap<String, String>,
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
+    check_budget: bool,
     fail: HashSet<String>,
     pending: HashMap<String, u64>,
     stopped: Arc<AtomicBool>,
@@ -192,6 +193,7 @@ impl Images {
             gif: None,
             versions: HashMap::new(),
             cache: HashMap::new(),
+            check_budget: false,
             queue,
             workers,
             stopped,
@@ -212,6 +214,7 @@ impl Images {
                 continue;
             }
             if let Some(im) = im {
+                self.check_budget |= p.starts_with("/thumb/");
                 self.cache.insert(
                     p,
                     (
@@ -242,14 +245,41 @@ impl Images {
                 w.unpark();
             }
         }
-        // Limit the recent, offscreen working set by actual RGBA bytes.
-        if self.cache.len() > 40 {
-            let bytes: usize = self.cache.iter().filter(|(p,_)| p.starts_with("/thumb/"))
-                .map(|(_, (t,_))| t.byte_size()).sum();
-            if bytes > 40 * 1024 * 1024 || self.cache.len() > 110 {
-                self.cache.retain(|p, (_, f)| *f == self.frame || p == &self.full || p == &self.other);
+        if self.check_budget {
+            self.trim_thumbnails();
+        }
+    }
+    // Keep nearby rows for a quick scroll back. Only inspect GPU sizes on
+    // arrivals, or while the visible set alone exceeds the soft budget.
+    fn trim_thumbnails(&mut self) {
+        const BYTES: usize = 40 * 1024 * 1024;
+        const COUNT: usize = 110;
+        let mut count = 0;
+        let mut bytes = 0;
+        let mut older = Vec::new();
+        for (path, (texture, stamp)) in &self.cache {
+            if !path.starts_with("/thumb/") { continue; }
+            count += 1;
+            let size = texture.byte_size();
+            bytes += size;
+            if *stamp != self.frame {
+                older.push((*stamp, path, size));
             }
         }
+        self.check_budget = count > COUNT || bytes > BYTES;
+        if !self.check_budget { return; }
+        older.sort_unstable();
+        let mut evict = Vec::new();
+        for (_, path, size) in older {
+            evict.push(path.clone());
+            count -= 1;
+            bytes -= size;
+            if count <= COUNT && bytes <= BYTES { break; }
+        }
+        for path in evict {
+            self.cache.remove(&path);
+        }
+        self.check_budget = count > COUNT || bytes > BYTES;
     }
     pub fn set_pair(&mut self, left: &str, right: &str) {
         if self.full == left && self.other == right { return; }
@@ -368,8 +398,18 @@ impl Images {
     pub fn failed(&self, p: &str) -> bool {
         self.fail.contains(p)
     }
-    pub fn flush_grid(&mut self) {
-        self.cache.clear();
+    pub fn refresh_grid(&mut self, same_album: bool) {
+        let versions = &self.versions;
+        self.cache.retain(|path, _| {
+            if !same_album { return false; }
+            let Some((key, stamp)) = path.strip_prefix("/thumb/").and_then(|s| s.split_once("?v=")) else {
+                return false;
+            };
+            !stamp.is_empty() && stamp != "unknown" && !key.starts_with("review-")
+                && versions.get(key).is_some_and(|current| current == stamp)
+        });
+        self.pending.clear();
+        self.queue.lock().unwrap().clear();
         self.retry();
     }
     pub fn retry(&mut self) {
@@ -390,6 +430,65 @@ impl Drop for Images {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn cache_keeps_visible_and_recent_thumbnails_by_count() {
+        let c = Context::default();
+        let mut images = Images::with_workers(c.clone(), 0);
+        let t = c.load_texture("test", ColorImage::new([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+        images.frame = 200;
+        for i in 0..120 {
+            images.cache.insert(format!("/thumb/{i}?v=1"), (t.clone(), i));
+        }
+        images.cache.insert("/photo/x".into(), (t, 0));
+        images.image("/thumb/0?v=1".into());
+        images.check_budget = true;
+        images.finish_frame();
+        assert_eq!(images.cache.len(), 111);
+        for key in ["/thumb/0?v=1", "/thumb/11?v=1", "/thumb/119?v=1", "/photo/x"] {
+            assert!(images.cache.contains_key(key));
+        }
+        assert!(!images.cache.contains_key("/thumb/10?v=1"));
+        assert!(!images.check_budget);
+    }
+
+    #[test]
+    fn cache_rechecks_visible_overflow_when_scrolling() {
+        let c = Context::default();
+        let mut images = Images::with_workers(c.clone(), 0);
+        let t = c.load_texture("test", ColorImage::new([1024, 1024], Color32::WHITE), TextureOptions::LINEAR);
+        for i in 0..11 {
+            images.cache.insert(format!("/thumb/{i}?v=1"), (t.clone(), 0));
+        }
+        images.check_budget = true;
+        images.finish_frame();
+        assert_eq!(images.cache.len(), 11);
+        assert!(images.check_budget);
+        images.frame += 1;
+        images.image("/thumb/0?v=1".into());
+        images.finish_frame();
+        assert_eq!(images.cache.len(), 10);
+        assert!(images.cache.contains_key("/thumb/0?v=1"));
+        assert!(!images.check_budget);
+    }
+
+    #[test]
+    fn refresh_requires_same_album_and_exact_known_version() {
+        let c = Context::default();
+        let mut images = Images::with_workers(c.clone(), 0);
+        let t = c.load_texture("test", ColorImage::new([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+        images.versions.insert("a".into(), "2".into());
+        images.versions.insert("x".into(), "unknown".into());
+        for p in ["/thumb/a?v=1", "/thumb/a?v=2", "/thumb/review-a", "/thumb/x?v=unknown",
+                  "/thumb/removed?v=1", "/photo/a?v=2"] {
+            images.cache.insert(p.into(), (t.clone(), 0));
+        }
+        images.refresh_grid(true);
+        assert_eq!(images.cache.len(), 1);
+        assert!(images.cache.contains_key("/thumb/a?v=2"));
+        images.refresh_grid(false);
+        assert!(images.cache.is_empty());
+    }
     #[test]
     fn skip_stale_requests_and_keep_the_viewer_first() {
         let mut images = Images::with_workers(Context::default(), 0);

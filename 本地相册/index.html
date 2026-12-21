@@ -761,6 +761,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  <div class="linkTabs"><button id="wifiTab">无线看原图</button><button id="usbTab">数据线同步</button></div>
  <section id="wifiPane">
   <p id="wifiNote"></p>
+  <button id="switchNetwork" hidden>使用 Tailscale 异地连接</button>
   <button id="shareBtn" class="mainLink">开启只读连接</button>
   <div id="pairBox" hidden><span id="pairAddress"></span><strong id="pairDigits"></strong><span id="pairTime"></span></div>
   <details id="linkMore"><summary>配对与网络设置</summary>
@@ -1079,10 +1080,28 @@ function drawHub(s){
  $('#pairDigits').textContent=s.pin.replace(/(....)(....)/,'$1 $2')
  $('#pairTime').textContent='配对码剩余 '+s.seconds+' 秒'
  const nic=$('#nic'),choices=JSON.stringify(s.choices)
- if(nic.dataset.list!==choices){nic.replaceChildren(...s.choices.map(([ip,name])=>new Option(name+' · '+ip,ip)));nic.dataset.list=choices}
+ if(nic.dataset.list!==choices){
+  const previous=nic.value
+  nic.replaceChildren(...s.choices.map(([ip,name])=>new Option(name+' · '+ip,ip)))
+  if(s.choices.some(([ip])=>ip===previous))nic.value=previous
+  nic.dataset.list=choices
+ }
  if(s.host)nic.value=s.host
  nic.disabled=s.active
- $('#networkHint').textContent=s.choices.length?'更换网络前先停止连接。校园网若隔离设备，请改用个人热点或数据线同步。':'未检测到可用局域网，请检查网线或 Wi-Fi。'
+ const remote=s.active?s.remote:!!s.tailscale&&nic.value===s.tailscale
+ const local=s.choices.find(([ip])=>ip!==s.tailscale)
+ const switcher=$('#switchNetwork')
+ switcher.hidden=s.active||!s.tailscale||!local
+ switcher.textContent=remote?'切回局域网':'使用 Tailscale 异地连接'
+ switcher.onclick=()=>{nic.value=remote?local[0]:s.tailscale;drawHub(s)}
+ nic.onchange=()=>drawHub(s)
+ if(remote){
+  const address=s.active?s.host:nic.value
+  $('#wifiNote').textContent=address!==s.tailscale?'Tailscale 地址已变或已离线，请停止连接后重新选择。':
+   'Tailscale · '+address+'　手机接入同一 Tailscale 网络，在「管理 → 连接电脑」填写此地址。'+(s.paired?'已配对可留空配对码。':'首次连接还需填写 8 位配对码。')
+  if(!s.active)$('#shareBtn').textContent='开启异地只读连接'
+ }
+ $('#networkHint').textContent=remote?'电脑需保持唤醒。使用完点「停止无线连接」。':s.tailscale?'切换网络前先停止连接。':'如需异地连接，请让两台设备接入同一 Tailscale 网络。'
  $('#newPin').disabled=!s.active||s.usb;$('#forgetPair').disabled=!s.paired||!s.active
  $('#syncNow').textContent=s.running?'正在同步，请勿拔线':'开始同步'
  $('#syncNow').disabled=s.running

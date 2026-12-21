@@ -10,11 +10,22 @@ final class Tunnel {
  final BlockingQueue<Socket> pool=new ArrayBlockingQueue<>(3);
  final Set<Socket> active=Collections.synchronizedSet(new HashSet<Socket>());
  volatile String host="";
+ // A routing hint only. Certificate and pairing checks still apply to every request.
+ static boolean overlay(String remote){
+  if(remote==null||!remote.startsWith("100."))return false;
+  int end=remote.indexOf('.',4);
+  if(end<6||end>7)return false;
+  try{
+   int second=Integer.parseInt(remote.substring(4,end));
+   return second>=64&&second<=127&&android.util.Patterns.IP_ADDRESS.matcher(remote).matches();
+  }catch(NumberFormatException invalid){return false;}
+ }
  static String wifi(){
   try{NetworkInterface n=NetworkInterface.getByName("wlan0");if(n!=null)for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address)return a.getHostAddress();}catch(Exception ignored){}
   return "";
  }
  synchronized void start(String remote)throws Exception{
+  if(overlay(remote)){stop();return;}
   if(remote.equals(host)&&loop!=null&&!loop.isClosed()&&incoming!=null&&incoming.getInetAddress().getHostAddress().equals(wifi()))return;
   stop();
   String ip=wifi();

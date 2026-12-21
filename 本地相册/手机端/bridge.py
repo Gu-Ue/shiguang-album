@@ -2,7 +2,7 @@ from compact import *
 from audit import Audit
 from documents import hints
 import places
-import ssl,secrets,datetime,socket,threading,subprocess,re,psutil
+import ssl,secrets,datetime,socket,threading,subprocess,re,psutil,ipaddress
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
@@ -14,6 +14,16 @@ CERT=STATE/'server.pem'
 KEY=STATE/'server.key'
 AUTH=STATE/'devices.json'
 PORT=18765
+TAILSCALE_NET=ipaddress.IPv4Network('100.64.0.0/10')
+
+def overlay_ip(address):
+    try:return ipaddress.IPv4Address(address) in TAILSCALE_NET
+    except (ValueError,TypeError):return False
+
+def tailscale_adapter(address,name):
+    # Shared address space alone does not identify a Tailscale interface.
+    return name.strip().casefold()=='tailscale' and overlay_ip(address)
+
 def identity():
     if not CERT.exists() and not KEY.exists():
         key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
@@ -80,6 +90,8 @@ class Server(ThreadingHTTPServer):
         ctx.load_cert_chain(CERT,KEY)
         self.ctx=ctx
         super().__init__(addr,Handler)
+    def verify_request(self,request,client_address):
+        return not overlay_ip(self.server_address[0]) or overlay_ip(client_address[0])
     def get_request(self):
         s,a=super().get_request()
         s.settimeout(25)
@@ -205,12 +217,17 @@ class Handler(BaseHTTPRequestHandler):
         app.Handler.serve_file(self,p)
 def addresses():
     result=[]
+    stats=psutil.net_if_stats()
     for name,addrs in psutil.net_if_addrs().items():
-        if not psutil.net_if_stats()[name].isup:continue
+        interface=stats.get(name)
+        if not interface or not interface.isup:continue
         for a in addrs:
             if a.family==socket.AF_INET and not a.address.startswith(('127.','169.254.')):
+                if not (tailscale_adapter(a.address,name) or
+                        (ipaddress.IPv4Address(a.address).is_private and not overlay_ip(a.address)
+                         and name.strip().casefold()!='tailscale' and a.address!='0.0.0.0')):continue
                 result.append(f'{a.address}    {name}')
-    return sorted(result,key=lambda s:('本地连接' in s or 'ZeroTier' in s,'以太网' not in s)) + ['127.0.0.1    USB 调试连接']
+    return sorted(result,key=lambda s:(overlay_ip(s.split()[0]),'本地连接' in s or 'ZeroTier' in s,'以太网' not in s)) + ['127.0.0.1    USB 调试连接']
 def reverse_run(server,ip,stop):
     while not stop.is_set():
         try:
@@ -348,7 +365,8 @@ def main():
                 if not adb.exists():adb=HERE/'tools'/'platform-tools'/'adb.exe'
                 subprocess.run([str(adb),'-s',os.environ.get('ALBUM_DEVICE',''),'reverse','tcp:18765','tcp:18765'],creationflags=0x08000000,check=True,timeout=10)
                 peer=''
-            if peer or ('--discover' in sys.argv and local!='127.0.0.1'):
+            if picker.get() not in addresses():return messagebox.showinfo('连接','网络地址已变，请重新打开连接窗口')
+            if not overlay_ip(local) and (peer or ('--discover' in sys.argv and local!='127.0.0.1')):
                 server=Roaming(state,local,'' if '--discover' in sys.argv else peer)
                 if peer and '--discover' not in sys.argv:saved.write_text(peer)
             else:
