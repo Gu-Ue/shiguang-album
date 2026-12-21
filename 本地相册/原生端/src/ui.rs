@@ -162,12 +162,23 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
     }
     click
 }
+fn nav_gap(height: f32) -> f32 {
+    if height < 600. { 1.5 } else if height < 725. { 3. } else { 5. }
+}
+fn nav_height(height: f32) -> f32 {
+    let overhead = if height < 600. { 166. } else if height < 725. { 190. } else { 211. };
+    ((height - overhead) / 15. - nav_gap(height)).clamp(23., 42.)
+}
+fn nav_space(height: f32, available: f32, gap: f32) -> f32 {
+    // Three fixed actions, their gaps, and the separator are outside the scroller.
+    (available - 3. * nav_height(height) - gap * 5. - 12.).max(1.)
+}
 fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
     let (icon, label) = s.split_once("     ").unwrap_or(("", s));
     nav_row(ui, icon, label, active, None)
 }
 fn nav_row(ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usize>) -> Response {
-    let height = ((ui.ctx().screen_rect().height() - 255.) / 11.).clamp(27., 42.);
+    let height = nav_height(ui.ctx().screen_rect().height());
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let p = ui.painter();
     let color = if active {
@@ -340,22 +351,21 @@ impl App {
                     })
                     .resizable(false)
                     .frame(Frame::new().fill(panel).inner_margin(Margin {
-                        top: top_padding,
+                        top: if c.screen_rect().height() < 600. { 9 } else { top_padding },
                         ..Margin::same(15)
                     }))
                     .show(c, |u| {
+                        u.spacing_mut().item_spacing.y=nav_gap(c.screen_rect().height());
                         toolbar(u, |u| {
                             u.add_space(6.);
                             u.image((self.brand.id(), vec2(34., 34.)));
                             title(u, "时光相册")
                         });
-                        u.add_space(11.);
-                        let h = (u.available_height()
-                            - ((c.screen_rect().height() - 255.) / 11.).clamp(27., 42.) * 3.
-                            - 44.)
-                            .max(178.);
+                        u.add_space(if c.screen_rect().height() < 600. {4.} else {11.});
+                        let h=nav_space(c.screen_rect().height(),u.available_height(),u.spacing().item_spacing.y);
                         ScrollArea::vertical()
                             .id_salt(("navigation", self.tour > 0))
+                            .min_scrolled_height(1.)
                             .max_height(h)
                             .auto_shrink([false, false])
                             .show(u, |ui| {
@@ -371,6 +381,7 @@ impl App {
                                         ui,
                                         &format!("{i}     {t}"),
                                         (self.mode == m
+                                            && self.work.scope.is_empty()
                                             && self.folder.is_empty()
                                             && self.album.is_empty())
                                             || (m == Albums && !self.album.is_empty()),
@@ -384,6 +395,13 @@ impl App {
                                     if nav.clicked() {
                                         self.go(m)
                                     }
+                                }
+                                ui.separator();
+                                for (label,icon) in [("资料库","\u{e8a5}"),("重复与连拍","\u{e8c8}"),("日期修复","\u{e787}"),("精选回忆","\u{e734}")] {
+                                    let r=nav_row(ui,icon,label,self.work.scope==label,None);
+                                    self.mark(label,r.rect);
+                                    if r.clicked(){self.work_open(label);}
+                                    if self.focus_rect==Some(r.rect) && !ui.clip_rect().contains_rect(r.rect){r.scroll_to_me(Some(Align::Center));}
                                 }
                                 ui.separator();
                                 let mut folder = None;
@@ -407,6 +425,9 @@ impl App {
                                     muted(ui),
                                 );
                                 self.mark("文件夹", fbutton.rect);
+                                if self.bench.is_some(){
+                                    ui.ctx().data_mut(|d|d.insert_temp(Id::new("folder-visible"),ui.clip_rect().contains_rect(fbutton.rect)));
+                                }
                                 if self.tour == guide::NEWS + 3 {
                                     fbutton.scroll_to_me(Some(Align::Center));
                                 }
@@ -428,16 +449,16 @@ impl App {
                         u.separator();
                         for (name, ic) in [
                             ("连接手机", "\u{e8ea}"),
-                            ("整理中心", "\u{e8f1}"),
                             ("相册管理", "\u{e713}"),
                             ("使用教程", "\u{e897}"),
                         ] {
                             let btn = chip(u, &format!("{ic}     {name}"), false);
+                            if name=="使用教程" && self.bench.is_some(){
+                                u.ctx().data_mut(|d|d.insert_temp(Id::new("help-rect"),btn.rect));
+                            }
                             self.mark(name, btn.rect);
                             if btn.clicked() {
-                                if name == "整理中心" {
-                                    self.post("organize",json!({"ids":self.selection}));
-                                } else if name == "使用教程" {
+                                if name == "使用教程" {
                                     self.begin_guide();
                                     c.request_repaint()
                                 } else {
@@ -531,7 +552,9 @@ impl App {
     }
     fn header(&mut self, u: &mut Ui) {
         let list = self.photo_list();
-        let name = if !self.person.is_empty() {
+        let name = if !self.work.scope.is_empty() {
+            self.work.scope.clone()
+        } else if !self.person.is_empty() {
             let t = self.group().map(|v| st(&v["name"])).unwrap_or_default();
             if t.is_empty() {
                 "未命名人物".into()
@@ -559,7 +582,7 @@ impl App {
             let count = if list {
                 Some(format!("{} 项", self.filtered.len()))
             } else if self.mode == Albums && self.search.is_empty() {
-                Some(format!("{} 个相册", self.album_cards.len()))
+                Some(format!("{} 个文件夹", self.album_cards.len()))
             } else {
                 None
             };
@@ -694,6 +717,7 @@ impl App {
         } else {
             12.
         });
+        self.work_header(u);
         if self.searching {
             u.horizontal(|u| {
                 let hint = if self.mode == People && self.person.is_empty() {
@@ -733,6 +757,7 @@ impl App {
                     ui.spacing_mut().button_padding = vec2(if compact { 8. } else { 11. }, 6.);
                     ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().extreme_bg_color;
                     ui.visuals_mut().selection.stroke.color = accent(ui);
+                    if ui.button("保存智能相册").clicked(){self.dialog("保存智能相册");}
                     for word in ["仅照片","仅视频","仅截屏","已收藏","未收藏","有地点","大文件","近7天","近30天"] {
                         if (self.mode == Videos && filter_group(word) == 1)
                             || (self.mode == Favorites && filter_group(word) == 2) { continue; }
@@ -756,6 +781,7 @@ impl App {
         }
         if self.mode == Visual {
             u.horizontal_wrapped(|ui| {
+                if ui.button("图片文字").on_hover_text("识别和搜索截图、票据和文档").clicked(){self.work_open("资料库");}
                 let r = search_field(ui, &mut self.visual, "例如 猫、海边、合照", 228.);
                 self.mark("描述", r.rect + Margin::from(ui.spacing().button_padding));
                 if (ui.button("画面搜索").clicked()
@@ -836,8 +862,8 @@ impl App {
                 if !self.selection.is_empty() {
                     let free = !ui.ctx().wants_keyboard_input() && self.dialog.kind.is_empty()
                         && self.tour == 0 && !ui.ctx().memory(|m| m.any_popup_open());
-                    if ui.button("整理 / 导出").clicked() {
-                        self.post("organize",json!({"ids":self.selection}));
+                    for label in ["加入相册","标签与备注","改日期","导出"] {
+                        if ui.button(label).clicked(){self.work_open(label);}
                     }
                     let saved = self.selection.iter().all(|k| self.favorites.contains(k));
                     let star = ui.add_enabled(self.busy.is_empty(), Button::new(if saved {
@@ -1445,5 +1471,16 @@ impl App {
         if let Some(i) = open {
             self.open(i, false)
         }
+    }
+}
+
+#[test]
+fn navigation_reserves_footer_and_folder() {
+    for h in [540.,550.,600.,660.,700.,725.,825.,900.,1080.] {
+        let gap = nav_gap(h);
+        let avail = h - if h<600. { 105. } else { 133. };
+        let top = nav_space(h,avail,gap);
+        assert!(top >= 12.*nav_height(h) + 11.*gap + 3.*(6.+gap) + 4., "height {h}");
+        assert!(top + 3.*nav_height(h) + 4.*gap + 6. < avail);
     }
 }

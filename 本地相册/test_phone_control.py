@@ -77,6 +77,34 @@ class PhoneRoutes(unittest.TestCase):
             tcp.return_value.server_close.assert_called_once()
             self.assertFalse(hub.state)
 
+    def test_wireless_controls_are_independent_and_scoped(self):
+        import wireless
+        hub,b=self.control.Hub(),self.bridge
+        local,peer="192.168.1.11","192.168.1.22"
+        with patch.object(b,"addresses",return_value=[local+"  Wi-Fi"]), patch.object(b,"identity"), \
+                patch.object(b.State,"refresh"),patch.object(b,"Server"),patch.object(b,"Roaming"), \
+                patch("catalog.pending_count",return_value=0):
+            def click(action):
+                return hub.handle(dict(action=action,host=local),1)
+            with self.assertRaises(ValueError):click("receive")
+            self.assertFalse(hub.state)
+            b.AUTH.write_text('["paired"]')
+            result=click("receive")
+            self.assertGreater(result["receive"],1790)
+            self.assertFalse(result["albumSync"])
+            st=hub.state
+            self.assertTrue(wireless.permitted(st,local,peer))
+            self.assertFalse(wireless.book_access(st,local,peer))
+            self.assertTrue(click("albums")["albumSync"])
+            self.assertTrue(wireless.book_access(st,local,peer))
+            self.assertFalse(wireless.book_access(st,local,"100.80.1.2"))
+            self.assertEqual(click("pause")["receive"],0)
+            self.assertFalse(wireless.permitted(st,local,peer))
+            self.assertTrue(wireless.book_access(st,local,peer))
+            self.assertFalse(click("noalbums")["albumSync"])
+            click("stop")
+            self.assertFalse(wireless.book_access(st,local,peer))
+
     def test_dual_shares_auth_and_closes_both_addresses(self):
         hub, b = self.control.Hub(), self.bridge
         local, remote = "192.168.1.2", "100.77.0.2"

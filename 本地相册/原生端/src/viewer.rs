@@ -131,7 +131,12 @@ impl App {
         let id = p.id.clone();
         let video = p.video;
         let name = p.name.clone();
-        let date = p.date.clone();
+        let date = format!("{}   ·   {}",p.date,p.source);
+        let photo_id=p.id.clone();
+        let rating=if n(&p.notes["rating"])>0{format!("{} 星",n(&p.notes["rating"]))}else{String::new()};
+        let album_names=arr(&p.notes["albums"]).iter().map(st).collect::<Vec<_>>().join(" · ");
+        let tags=arr(&p.notes["tags"]).iter().map(st).collect::<Vec<_>>().join(" · ");
+        let note=st(&p.notes["note"]);
         let place = p.place.clone();
         let size = fmt_size(p.size);
         let path = PathBuf::from(&self.root)
@@ -356,11 +361,22 @@ impl App {
                         .max_height((u.available_height() - reserved).max(40.))
                         .auto_shrink([false, true])
                         .show(u, |u| {
+                            u.horizontal_wrapped(|u|{
+                                for label in ["加入相册","标签与备注","改日期","导出"] {
+                                    if u.button(label).clicked(){self.work_open(label);}
+                                }
+                                if u.button("校验信息").clicked(){self.dialog("校验信息");self.work_call(json!({"action":"fileInfo","ids":[photo_id]}));}
+                            });
                             u.add_space(6.);
                             for (label, value) in [
                                 ("日期", &date),
                                 ("地点", &place),
+                                ("所在相册",&album_names),
+                                ("标签",&tags),
+                                ("评分",&rating),
+                                ("备注",&note),
                                 ("大小", &size),
+                                ("永久 ID",&photo_id),
                                 ("路径", &path),
                             ] {
                                 if value.trim().is_empty() {
@@ -409,7 +425,7 @@ impl App {
                         }
                         if u.button("移动").clicked() {
                             self.details = false;
-                            self.dialog("移动到相册");
+                            self.dialog("移动到文件夹");
                         }
                         let danger = if dark {
                             Color32::from_rgb(255, 180, 168)

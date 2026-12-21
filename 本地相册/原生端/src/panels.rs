@@ -421,7 +421,7 @@ impl App {
                 .any(|id| self.index.get(id).is_some_and(|&i| !self.photos[i].video))
         };
         let names = if self.person.is_empty() {
-            vec!["添加到人物", "移动到相册", "移入回收站"]
+            vec!["添加到人物", "移动到文件夹", "移入回收站"]
         } else {
             vec!["移出人物", "归到其他人物"]
         };
@@ -454,6 +454,9 @@ impl App {
         self.dialog = Dialog {
             kind: k.into(),
             ids,
+            option: if k=="保存智能相册" {crate::work::ratings().iter().position(|s|self.work.rule["rating"]==*s).unwrap_or(0)}else{0},
+            choice: if k=="保存智能相册" {st(&self.work.rule["tag"])}else{String::new()},
+            extra: if k=="保存智能相册" {self.search.clone()} else {String::new()},
             ..Default::default()
         };
     }
@@ -654,7 +657,11 @@ impl App {
         let paired = flag(&h["paired"]);
         let running = flag(&h["running"]);
         let mut command = "";
-        let status = if running {
+        let remaining=n(&h["receive"]);
+        let can_sync=flag(&h["albumSync"]);
+        let status = if remaining>0 {
+            "Wi-Fi 接收已开启"
+        } else if running {
             "正在同步"
         } else if usb {
             "数据线浏览已开启"
@@ -667,7 +674,13 @@ impl App {
         } else {
             "首次使用请先配对"
         };
-        let hint = if running {
+        let hint = if remaining>0 {
+            "仅配对手机可上传，原图保留"
+        } else if can_sync {
+            "允许配对手机同步虚拟相册"
+        } else if self.dialog.phone_tab==1 && paired && !active {
+            "局域网不通时，可用电脑移动热点"
+        } else if running {
             "同步期间请保持连接"
         } else if active {
             "只读浏览 · 原件保存在电脑上"
@@ -718,10 +731,10 @@ impl App {
             });
         if let Some(tab) = crate::ui::segments(
             u,
-            &["无线看原图", "数据线同步"],
-            self.dialog.usb_tab as usize,
+            &["无线看原图", "Wi-Fi 备份", "数据线同步"],
+            self.dialog.phone_tab,
         ) {
-            self.dialog.usb_tab = tab == 1;
+            self.dialog.phone_tab = tab;
             self.dialog.confirm = false;
         }
         let primary = |u: &mut Ui, label: &str, enabled: bool| {
@@ -743,7 +756,42 @@ impl App {
             }
             res.clicked()
         };
-        if !self.dialog.usb_tab {
+        if self.dialog.phone_tab==1 {
+            u.spacing_mut().item_spacing.y=if u.ctx().screen_rect().height()<630.{5.}else{9.};
+            let blocked=usb || running || flag(&h["remote"]);
+            if blocked {
+                u.label("请先停止数据线或异地连接，再用局域网备份。");
+                if active && u.button("停止连接").clicked(){command="stop";}
+            } else {
+                if !active {
+                    let mut addresses=arr(&h["choices"]).iter().filter(|it| it[0]!=h["tailscale"]);
+                    if self.host.is_empty() || self.host==st(&h["tailscale"]){self.host=addresses.next().map(|it|st(&it[0])).unwrap_or_default();}
+                    let selected=arr(&h["choices"]).iter().find(|it|it[0]==self.host).map(|it|format!("{}   {}",st(&it[1]),self.host)).unwrap_or_else(||"请选择可互通的局域网".into());
+                    ComboBox::from_id_salt("backup_addr").width(440.).selected_text(selected).show_ui(u,|ui|{
+                        for it in arr(&h["choices"]).iter().filter(|it|it[0]!=h["tailscale"]){
+                            ui.selectable_value(&mut self.host,st(&it[0]),format!("{}   {}",st(&it[1]),st(&it[0])));
+                        }
+                    });
+                } else {
+                    u.label(format!("局域网  {}  ·  {}",self.host,if flag(&h["recent"]){"手机已连接"}else{"等待连接"}));
+                }
+                if !paired {u.label("请先到「无线看原图」开启连接，用手机输入配对码。");}
+                if remaining>0 {
+                    u.strong(format!("剩余 {:02}:{:02}   {}",remaining/60,remaining%60,st(&h["receiving"])));
+                    if primary(u,"暂停接收",true){command="pause";}
+                } else {
+                    if primary(u,"开启 Wi-Fi 接收 · 30 分钟",paired && !self.host.is_empty()){command="receive";}
+                    if !st(&h["receiving"]).is_empty(){u.weak(st(&h["receiving"]));}
+                }
+                u.label("手机「管理 → Wi-Fi 增量备份 → 立即上传」。中断后可续传。");
+                u.separator();
+                let mut enabled=can_sync;
+                if u.add_enabled(paired && !self.host.is_empty(),Checkbox::new(&mut enabled,"允许手机同步虚拟相册")).changed(){command=if enabled{"albums"}else{"noalbums"};}
+                let stamp=st(&h["bookTime"]);
+                u.weak(if stamp.is_empty(){"重连或点「同步相册」时更新。断开后权限关闭。".to_string()}else{format!("上次收到手机相册  {stamp}")});
+                if active && u.button("停止连接").clicked(){command="stop";}
+            }
+        } else if self.dialog.phone_tab==0 {
             if u.ctx().screen_rect().height() < 690. { u.spacing_mut().item_spacing.y = 7.; }
             let tailscale = st(&h["tailscale"]);
             let local = arr(&h["choices"]).iter().map(|c| st(&c[0])).find(|ip| ip != &tailscale);
@@ -778,7 +826,9 @@ impl App {
                     }
                 });
             }
-            u.label(if usb {
+            u.label(if remaining>0 {"局域网正在接收手机原件。到「Wi-Fi 备份」查看进度。"}
+                else if can_sync {"已允许同步虚拟相册。异地连接保持只读。"}
+                else if usb {
                 "正在使用数据线浏览。切换到无线前，请先停止当前连接。"
             } else if !dual.is_empty() {
                 if dual != tailscale || !arr(&h["choices"]).iter().any(|c| c[0] == self.host) {
@@ -935,11 +985,12 @@ impl App {
  u.set_width(480.);u.spacing_mut().item_spacing.y=13.;
  toolbar(u,|u|{title(u,&k);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}});});
  u.separator();
- let scroll = matches!(k.as_str(),"连接手机"|"照片信息"|"相册管理"|"跨设备删除同步");
- u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.usb_tab;let mut body=|u:&mut Ui|{
+ let scroll = crate::work::panel(&k) || matches!(k.as_str(),"连接手机"|"照片信息"|"相册管理"|"跨设备删除同步");
+ u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.phone_tab;let mut body=|u:&mut Ui|{
  u.set_width(if scroll { 464. } else { 480. });
  let count=self.dialog.ids.len();
  match k.as_str(){
+ name if crate::work::panel(name)=>{self.work_panel(u,name);},
  "跨设备删除同步"=>{
  toolbar(u, |ui| {
      ui.label(RichText::new("手机原件").font(crate::ui::heading(17.)));
@@ -1008,6 +1059,9 @@ impl App {
  if u.button("相册回收站").clicked(){self.go(Trash);close=true}
  if u.button("跨设备删除同步  ›").clicked(){self.dialog("跨设备删除同步");self.post("cross-review",json!({"action":"scan"}));}
  });
+ u.separator();
+ u.horizontal_wrapped(|u|{for label in ["备份与恢复","索引与组件","日期修复"]{if u.button(label).clicked(){self.work_open(label);}}});
+ self.work_undo(u);
  u.separator();u.strong("U 盘备份");
  let b=&self.backup;
  if b.is_null(){u.horizontal(|ui| {ui.spinner();ui.label("正在读取备份记录…");});}else if n(&b["total"])>0{u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
@@ -1016,11 +1070,15 @@ impl App {
  "连接手机"=>self.hub(u),
  "照片信息"=>{if let Some(j)=self.view{let p=&self.photos[self.filtered[j]];
  u.strong(&p.name);u.label(format!("{}   {}    {}",p.date,p.place,p.source));u.label(fmt_size(p.size));let path=PathBuf::from(&self.root).join(&p.path).display().to_string();u.label(&path);
+ u.label(format!("照片 ID   {}",p.id));
+ let id=p.id.clone();
  if u.button("复制路径").clicked(){c.copy_text(path)}
+ u.horizontal_wrapped(|u|{for label in ["加入相册","标签与备注","改日期","导出"]{if u.button(label).clicked(){self.work_open(label);}}
+ if u.button("校验信息").clicked(){self.dialog("校验信息");self.work_call(json!({"action":"fileInfo","ids":[id]}));}});
  }},
  "移入回收站"=>{u.label(format!("将把电脑上选中的 {count} 项移入本地回收站，保留 30 天后自动永久删除。手机和 U 盘保留原件。同步时跳过相同内容，恢复后取消对应记录。"));if action(u,"确认移入回收站"){self.post("delete",json!({"ids":self.dialog.ids}))}},
  "恢复文件"=>{u.label("恢复到原始目录，已有同名文件时不覆盖。");if action(u,"确认恢复"){self.post("restore",json!({"ids":self.dialog.ids}))}},
- "移动到相册"=>{u.label(format!("移动 {count} 个电脑原文件，同名文件不会覆盖。"));
+ "移动到文件夹"=>{u.label(format!("移动 {count} 个电脑原文件，同名文件不会覆盖。"));
  ComboBox::from_id_salt("dest").width(u.available_width()).height(210.).truncate().selected_text(if self.dialog.text.is_empty(){"选择已有目录"}else{&self.dialog.text}).show_ui(u,|u|{for a in self.albums.keys(){if u.add_sized([426.,34.],Button::new(a).truncate().selected(self.dialog.text==*a)).on_hover_text(a).clicked(){self.dialog.text=a.clone();u.close_menu();}}});
  u.add(line_field(u, &mut self.dialog.text, "或输入新目录，例如 杭州/旅行", u.available_width()));
  if u.add_enabled_ui(!self.dialog.text.trim().is_empty(),|u|action(u,"确认移动")).inner{self.post("move",json!({"ids":self.dialog.ids,"album":self.dialog.text.trim()}))}
@@ -1044,6 +1102,9 @@ impl App {
  });
 
  });
+        if self.bench.is_some(){
+            c.data_mut(|d|d.insert_temp(Id::new("tool-rect"),result.response.rect));
+        }
         if self.busy.is_empty() && (close || result.should_close()) {
             self.dialog = Default::default()
         }

@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_POST(self):
-        if self.path.startswith('/upload/') or self.path.startswith('/sync/') and self.path.endswith('/marks'):
+        if self.path=='/books' or self.path.startswith('/upload/') or self.path.startswith('/sync/') and self.path.endswith(('/marks','/books')):
             import wireless
             return wireless.post(self,app)
         if getattr(self.server.state,'sync_job',None) or self.path!='/pair' or self.headers.get('Origin') or self.headers.get('Content-Length')!='8':
@@ -147,9 +147,13 @@ class Handler(BaseHTTPRequestHandler):
             p=app.DATA/'手机标记.json'
             saved=json.loads(p.read_text('utf8')) if p.exists() else {}
             return self.reply({x['tag']:saved[x['id']] for x in rows if x['id'] in saved})
-        if self.path=='/upload-status' and not getattr(st,'sync_job',None):
-            import wireless
-            return self.reply(dict(enabled=wireless.permitted(st,self.server.server_address[0],self.client_address[0])))
+        if self.path in ('/books','/upload-status') and not getattr(st,'sync_job',None):
+            import wireless,books
+            local=getattr(self.server,'local_ip','') or self.server.server_address[0]
+            peer=self.client_address[0]
+            if self.path=='/books':
+                return self.reply(dict(books=books.snapshot(app),writable=wireless.book_access(st,local,peer)))
+            return self.reply(dict(enabled=wireless.permitted(st,local,peer)))
         if getattr(st,'sync_job',None):
             prefix='/sync/'+st.sync_job+'/'
             st.last_request=time.monotonic()
@@ -171,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(status=404)
             if self.path.startswith(prefix):
                 result=self.path[len(prefix):]
+                if result=='books':
+                    import books
+                    return self.reply(dict(books=books.snapshot(app),writable=True))
                 if result=='start':st.started=True
                 elif result=='failed' or re.fullmatch(r'done/'+str(len(rows))+r'/[0-9]+',result):st.receipt=result
                 else:return self.reply(status=400)

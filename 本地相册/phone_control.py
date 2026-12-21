@@ -35,7 +35,10 @@ class Hub:
         self.usb_port=''
         self.process=None;self.progress='';self.result=None
     def stop(self):
-        if self.state:self.state.tokens=[];self.state.code=''
+        if self.state:
+            self.state.tokens=[];self.state.code=''
+            self.state.upload_until=0
+            self.state.books_allowed=False
         if self.usb_port:
             try:
                 if 'tcp:18768 '+self.usb_port in adb('reverse','--list'):adb('reverse','--remove','tcp:18768')
@@ -117,6 +120,24 @@ class Hub:
         with LOCK:
             action=body.get('action','status')
             if action in ('start','dual'):self.start(body.get('host',''),action=='dual')
+            elif action in ('receive','albums'):
+                host=body.get('host','')
+                if self.usb_port or self.process or b.overlay_ip(self.host or host):
+                    raise ValueError('请先停止异地连接或数据线任务，再选择局域网')
+                paired=self.state.tokens if self.state else b.AUTH.exists() and json.loads(b.AUTH.read_text())
+                if not paired:raise ValueError('请先在「无线看原图」完成配对')
+                if not self.state:self.start(host)
+                if not self.host or b.overlay_ip(self.host):raise ValueError('请选择局域网')
+                if action=='receive':
+                    if getattr(self.state,'upload_until',0)<=time.monotonic():
+                        self.state.progress='等待手机发送清单'
+                        self.state.received=0
+                    self.state.upload_until=time.monotonic()+1800
+                else:self.state.books_allowed=True
+            elif action=='pause':
+                if self.state:self.state.upload_until=0
+            elif action=='noalbums':
+                if self.state:self.state.books_allowed=False
             elif action=='usb':self.usb()
             elif action=='stop':self.stop()
             elif action=='pin':
@@ -125,7 +146,9 @@ class Hub:
             elif action=='forget':
                 if not self.state:raise ValueError('请先开启连接')
                 self.state.forget();self.stop()
-            elif action=='sync':self.sync()
+            elif action=='sync':
+                if getattr(self.state,'upload_until',0)>time.monotonic():raise ValueError('请先暂停 Wi-Fi 接收')
+                self.sync()
             elif action!='status':raise ValueError('操作无效')
             st=self.state
             if st and self.revision!=version:st.refresh();self.revision=version
@@ -135,7 +158,9 @@ class Hub:
             pending=catalog.pending_count(b.app.DATA,b.app.INDEX)
             choices=options()
             remote=next((addr for addr,_ in choices if b.overlay_ip(addr)),'')
-            return dict(usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
+            return dict(receive=max(0,int(getattr(st,'upload_until',0)-time.monotonic()+.99)),
+                        receiving=getattr(st,'progress',''),albumSync=getattr(st,'books_allowed',False),
+                        bookTime=getattr(st,'book_time',''),usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
                         pin=st.code if seconds else '',seconds=seconds,last=st.last if st and st.last_seen else '',
                         recent=bool(st and time.monotonic()-st.last_seen<65 and st.last_seen),
                         running=bool(self.process),progress=self.progress,result=self.result,

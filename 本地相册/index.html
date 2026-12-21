@@ -709,6 +709,44 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  #smartFilters button{padding-inline:2px;min-height:30px;font-size:13px}
  #slideBar #slideCount{font-size:14px}
 }
+.navFoot{flex:none}
+#guide{margin-bottom:0}
+@media(min-width:681px) and (max-height:960px){
+ aside{padding-block:13px}.brand{margin-bottom:10px}.navBreak{margin:7px}
+ .navFoot{margin-top:6px;padding-top:6px}
+ .nav,#folders summary,#guide{min-height:clamp(24px,calc((100vh - 160px)/15),48px);padding-block:1px;margin:1px 0;line-height:1.25}
+}
+@media(max-height:610px) and (min-width:681px){
+ aside{padding-block:6px}.brand{margin-bottom:4px}.navBreak{margin:4px}
+ .nav,#folders summary,#guide{margin:0;font-size:14px}
+}
+#hub #uploadPane select{max-width:100%;padding:7px;border-radius:9px;background:var(--panel);color:var(--ink)}
+#hub #uploadPane label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#hub #allowBooks{width:18px;height:18px;accent-color:var(--green)}
+#wifiProgress{overflow-wrap:anywhere}
+#selectionbar{max-height:40vh;overflow:auto}
+#workBar:not([hidden]),.workRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 15px}
+#workBar button,.workRow button{max-width:100%;overflow-wrap:anywhere}
+#workBar .books{display:flex;gap:8px;overflow-x:auto;width:100%;padding-bottom:6px}
+#workBar .books button{flex-shrink:0}
+#workBar button[aria-pressed=true]{background:var(--green);color:var(--bg)}
+#workDialog,#workForm{width:min(94vw,540px);max-height:88vh;overflow:auto;padding:19px;border-radius:20px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+#workDialog.wide{width:min(94vw,890px)}
+#workDialog h2,#workForm h2{margin:3px 0 12px;font-size:21px}
+#workDialog #workBody,#workFields{line-height:1.6;overflow-wrap:anywhere}
+#workDialog .sub,#workForm .sub{color:var(--muted)}
+#workDialog section{padding:14px 0;border-top:1px solid var(--line)}
+#workDialog .group,#workDialog .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:9px}
+#workDialog .group img{width:64px;height:64px;border-radius:12px;object-fit:cover}
+#workDialog .strip{display:flex;gap:11px;overflow:auto;padding:4px 0 10px}
+#workDialog .strip button{padding:0;overflow:hidden;max-width:165px}
+#workDialog .strip img{width:165px;height:130px;display:block;object-fit:contain}
+#workDialog .strip label{display:block;margin:5px 0}
+#workDialog button.danger{color:#dc6046}
+#workForm label{display:block;margin:8px 0}
+#workForm :is(input:not([type=checkbox]),textarea,select){display:block;margin:5px 0 12px;padding:10px 12px;width:100%;border-radius:9px;color:var(--ink);border:1px solid var(--line);background:var(--bg);font:inherit}
+#workForm footer{display:flex;justify-content:flex-end;gap:8px}
+#workForm::backdrop,#workDialog::backdrop{background:#08121577}
 </style>
 
 <body class="starting">
@@ -741,11 +779,15 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
   <div class="navBreak"></div>
   <button class="nav" id="people"><i data-symbol="people"></i>人物</button>
   <button class="nav" id="visual"><i data-symbol="find"></i>画面搜索</button>
+  <div class="navBreak"></div>
+  <button class="nav" data-scope="资料库"><i data-symbol="docs"></i>资料库</button>
+  <button class="nav" data-tool="重复与连拍"><i data-symbol="albums"></i>重复与连拍</button>
+  <button class="nav" data-scope="日期修复"><i data-symbol="scan"></i>日期修复</button>
+  <button class="nav" data-tool="精选回忆"><i data-symbol="favorites"></i>精选回忆</button>
   <details id="folders"><summary><i data-symbol="folder"></i>文件夹 <span>⌄</span></summary><nav id="sources"></nav></details>
  </div>
  <div class="navFoot">
   <button class="nav" id="phoneHub" title="连接手机"><i data-symbol="phone"></i>连接手机</button>
-  <button class="nav" id="studioNav"><i data-symbol="album"></i>整理中心</button>
   <button class="nav" id="manage"><i data-symbol="settings"></i>相册管理</button>
   <button id="guide" class="nav"><i data-symbol="help"></i>使用教程</button>
  </div>
@@ -759,7 +801,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
   </svg>
   <div><strong id="linkTitle">检查连接状态…</strong><div id="linkNote"></div></div>
  </section>
- <div class="linkTabs"><button id="wifiTab">无线看原图</button><button id="usbTab">数据线同步</button></div>
+ <div class="linkTabs"><button id="wifiTab">无线看原图</button><button id="uploadTab">Wi-Fi 备份</button><button id="usbTab">数据线同步</button></div>
  <section id="wifiPane">
   <p id="wifiNote"></p>
   <button id="switchNetwork" hidden>使用 Tailscale 异地连接</button>
@@ -771,6 +813,16 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
    <div id="networkHint"></div>
    <button id="newPin">配对新手机</button><button id="forgetPair">解除所有配对</button>
   </details>
+ </section>
+ <section id="uploadPane" hidden>
+  <p>让手机和电脑接入互通的局域网。校园网不通时，可用电脑移动热点。首次使用请先在「无线看原图」配对。</p>
+  <label>接收地址　<select id="uploadNic"></select></label>
+  <button id="acceptWifi" class="mainLink" disabled>开启 Wi-Fi 接收 · 30 分钟</button>
+  <div id="wifiProgress" role="status"></div>
+  <p>手机打开「管理 → Wi-Fi 增量备份」，点「立即上传」或开启自动上传。只补缺失原件，中断后可续传，保留手机原图。</p>
+  <label><input type="checkbox" id="allowBooks" disabled> 允许手机同步虚拟相册</label>
+  <p id="bookSync"></p>
+  <button id="stopWifi" hidden>停止连接</button>
  </section>
  <section id="usbPane" hidden>
   <p>解锁已授权的 OPPO，接上数据线。电脑会校验原件并补齐手机预览，接入指定 U 盘时也会备份。</p>
@@ -797,6 +849,8 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  <button id="refresh" class="tool"><i data-symbol="scan"></i>扫描新增文件<span>↻</span></button>
  <button id="trashnav" class="tool"><i data-symbol="bin"></i>相册回收站<span>›</span></button>
  <button id="crossOpen" class="tool"><i data-symbol="bin"></i>跨设备删除同步<span>›</span></button>
+ <button data-tool="备份与恢复" class="tool"><i data-symbol="disk"></i>备份与恢复<span>›</span></button>
+ <button data-tool="索引与组件" class="tool" id="componentInfo"><i data-symbol="settings"></i>索引与组件<span>›</span></button>
  <button id="usbStatus" class="tool"><i data-symbol="disk"></i>U 盘备份<span>›</span></button>
  <section hidden id="usbReport"><strong id="usbTitle"></strong><progress id="usbProgress" max="1"></progress><p id="usbText"></p></section>
 </dialog>
@@ -853,10 +907,11 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  </div>
  <form id="visualForm" hidden><div><input type="search" id="visualQuery" maxlength="150" autocomplete="off" aria-label="描述要找的照片" placeholder="例如，海边日落、多人合照"><button class="primary" id="runSearch">搜索画面</button><button type="button" id="resetVisual">重置</button></div><span id="visualStatus" role="status"></span></form>
  <div class="toolbar"><button hidden id="peopleBack">‹ 所有人物</button><button hidden id="namePerson">设置名字</button><button hidden id="undoPerson">撤销上次修正</button><button hidden id="singles">显示单张分组</button><button hidden id="findHere">在此搜画面</button><button hidden id="timeline">时间线</button></div>
+ <div id="workBar" hidden></div>
  <div id="content"></div>
 </main><div hidden id="calendarRail" tabindex="0" role="slider" aria-label="按月份跳转" aria-orientation="vertical" aria-valuemin="0"><div id="marks"></div><div id="pin"></div><output id="monthBubble"></output></div>
-<div class="selectionbar" id="selectionbar" hidden><b id="selectedCount" role="status"></b><button id="studioBatch">整理 / 导出</button><button id="batchHeart" title="按 F 切换">收藏</button><button id="batchPair" title="按 C 比较多张照片">并排比较</button><button hidden id="batchAdd">添加到人物</button><button hidden id="assignPerson">归到其他人物</button><button hidden id="removePerson">移出此人物</button><button id="move">移动到相册</button><button id="delete" class="danger">移入回收站</button><button id="cancelSelect">取消</button></div><div class="toast" id="toast" role="status"></div>
-<dialog id="moveDialog"><h2>移动到相册</h2><p>文件会移动到选定目录。原始文件名不变，遇到同名文件时不会覆盖。</p><input id="findAlbum" type="search" placeholder="搜索已有相册" aria-label="搜索已有相册" autocomplete="off" autofocus><div id="albumSelect" role="group" aria-label="已有相册"></div><label>或输入新相册目录<input id="newAlbum" placeholder="例如：杭州/旅行"></label><footer><button onclick="document.querySelector('#moveDialog').close()">取消</button><button class="primary" id="confirmMove" disabled>移动</button></footer></dialog>
+<div class="selectionbar" id="selectionbar" hidden><b id="selectedCount" role="status"></b><button data-tool="加入相册">加入相册</button><button data-tool="标签与备注">标签与备注</button><button data-tool="改日期">改日期</button><button data-tool="导出">导出</button><button id="batchHeart" title="按 F 切换">收藏</button><button id="batchPair" title="按 C 比较多张照片">并排比较</button><button hidden id="batchAdd">添加到人物</button><button hidden id="assignPerson">归到其他人物</button><button hidden id="removePerson">移出此人物</button><button id="move">移动到文件夹</button><button id="delete" class="danger">移入回收站</button><button id="cancelSelect">取消</button></div><div class="toast" id="toast" role="status"></div>
+<dialog id="moveDialog"><h2>移动到文件夹</h2><p>文件会移动到选定目录。原始文件名不变，遇到同名文件时不会覆盖。</p><input id="findAlbum" type="search" placeholder="搜索已有相册" aria-label="搜索已有相册" autocomplete="off" autofocus><div id="albumSelect" role="group" aria-label="已有相册"></div><label>或输入新相册目录<input id="newAlbum" placeholder="例如：杭州/旅行"></label><footer><button onclick="document.querySelector('#moveDialog').close()">取消</button><button class="primary" id="confirmMove" disabled>移动</button></footer></dialog>
 <dialog id="deleteDialog"><h2>移入相册回收站？</h2><p id="deleteText"></p><footer><button onclick="document.querySelector('#deleteDialog').close()">取消</button><button class="primary" id="confirmDelete">移入回收站</button></footer></dialog>
 <dialog id="slideshow" aria-label="幻灯片">
  <div id="slideStage"></div>
@@ -874,7 +929,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  <div class="pairRows"><section class="pairPane"><header><b></b><button>收藏</button></header><div></div></section><section class="pairPane"><header><b></b><button>收藏</button></header><div></div></section></div>
  <div class="pairHelp">左侧固定　← → 换右图　滚轮或双击缩放　拖动同步查看　1 / 2 收藏　Esc 返回</div>
 </dialog>
-<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><div class="viewerTools"><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button></div><button id="viewerHeart" aria-label="加入个人收藏">♡</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button id="similarPhoto">查找相似照片</button><button id="copyPath">复制路径</button><button id="viewerMove">移动</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
+<dialog id="correction" aria-labelledby="correctionTitle"><h2 id="correctionTitle"></h2><p id="correctionHint"></p><input type="search" id="targetSearch" placeholder="搜索人物名字，或直接选择头像"><div id="targetFaces"></div><div id="correctionError" role="alert"></div><footer><button onclick="this.closest('dialog').close()">取消</button><button id="applyCorrection" class="primary"></button></footer></dialog><dialog id="nameDialog"><h2>设置人物名字</h2><p>可用昵称查找人物。同名分组会合并，留空可清除名字。原文件不变。</p><input id="personName" maxlength="40" placeholder="输入名字或昵称"><footer><button onclick="this.closest('dialog').close()">取消</button><button id="saveName" class="primary">保存</button></footer></dialog><dialog class="viewer" id="viewer"><div class="viewerbar"><span class="filename" id="filename"></span><span id="position"></span><div class="viewerTools"><button id="reveal">打开并选中文件</button><button id="native" hidden>本机播放</button><button id="compat" hidden>兼容播放</button><button hidden id="newFace">框选人脸</button><button hidden id="sampleResult">查看人物</button><button hidden id="viewerAdd">添加到人物</button><button hidden id="viewerAssign">归到其他人物</button><button hidden id="viewerRemove">移出此人物</button></div><button id="viewerHeart" aria-label="加入个人收藏">♡</button><button id="moreFile" aria-expanded="false">详情</button><div id="fileMenu" hidden><div id="fileFacts"></div><button data-tool="加入相册">加入相册</button><button data-tool="标签与备注">标签与备注</button><button data-tool="改日期">改日期</button><button data-tool="导出">导出</button><button data-tool="校验信息">永久 ID 和校验信息</button><button id="similarPhoto">查找相似照片</button><button id="copyPath">复制路径</button><button id="viewerMove">移动到文件夹</button><button id="viewerDelete">删除</button></div><button id="closeViewer" aria-label="关闭预览">✕</button></div><div class="stage" id="stage"></div><div id="sampleTools" hidden><div id="sampleNote" role="status"></div><input id="sampleName" placeholder="输入人物名字或昵称" maxlength="40" autocomplete="off"><button id="cancelSample">取消</button><button id="saveSample">保存并匹配</button></div><div class="details" id="details"></div></dialog>
 <dialog id="tutorial" aria-labelledby="guideTitle" aria-describedby="guideText">
 <div id="spotlight"></div><section id="guideCard"><header><span id="guideStep"></span><button id="guideChapter">看基础</button><button id="guideFilm" hidden>播放演示</button><button id="guideSkip">退出 ×</button></header>
 <div id="guideTrack"><div id="guideProgress"></div></div>
@@ -912,14 +967,16 @@ const newGuideSteps=[
  ['#memory','重温往年的今天','点「搜索」再点「往年今日」，或输入这四个字，找往年同月同日的照片。还可以加空格和文件夹名缩小范围。','memoryHelp'],
  ['#guide','在手机上接着学','打开手机「管理 → 使用教程」。大图上双指往里捏，先还原，再捏小松手回网格。上滑看详情，按住底片条左右拖动可快速翻片。'],
  ['#smartFilters','把搜索条件叠起来','点「搜索」，输入地点，再点「仅照片」「已收藏」或「近7天」等条件。再点移除。试试「格式：jpg」或「2025-07-01..2025-07-15」。大文件从 10 MB 起算。','memoryHelp'],
- ['#slideStart','为一段回忆按下播放','点「幻灯片」或按 F5 播放当前结果。也可以点「选择」再点「选这天」，只播放勾选的照片。自动跳过视频和疑似证件。空格暂停，方向键切换，Esc 返回。']
+ ['#slideStart','为一段回忆按下播放','点「幻灯片」或按 F5 播放当前结果。也可以点「选择」再点「选这天」，只播放勾选的照片。自动跳过视频和疑似证件。空格暂停，方向键切换，Esc 返回。'],
+ ['#phoneHub','Wi-Fi 备份与相册同步','先在「无线看原图」配对。进入「Wi-Fi 备份」选择局域网并开启接收，在手机「管理」里上传。允许同步虚拟相册后，手机离线添加的相册可并入电脑。'],
+ ['#nav','相册和资料整理','在「我的相册」中新建虚拟相册。选片后可加入多本相册、打标签、改日期或导出。「资料库」可识别截图文字。'],
 ]
 const guideSteps=[
  ...newGuideSteps,
  ['[data-nav="all"]','你的本地相册','照片和视频都在原来的文件夹里。接下来会直接演示怎么找照片、看视频和定位文件。左上角菜单可折叠侧栏。鼠标侧键可后退和前进，教程中用于切换步骤。演示不会修改原件。'],
- ['[data-nav="albums"]','按原目录浏览','「我的相册」按文件所在的目录分组。把鼠标停在封面上可看完整目录，点封面进入。Ctrl 加滚轮或在「视图」中调整每行封面数量。','albums'],
+ ['[data-nav="albums"]','按原目录浏览','点「新建相册」创建虚拟相册，下方按原文件夹分组。把鼠标停在封面上可看完整目录，点封面进入。Ctrl 加滚轮或在「视图」中调整每行封面数量。','albums'],
  ['#display','调整视图','外观可选跟随系统、亮色或暗色。按文件名时，右侧只列出当前结果里有的开头，点击跳转。窗口较矮时可在字母上滚动。选时间顺序恢复日期和地点。在照片列表按住 Ctrl 滚动，或直接在缩略图大小区域滚动或拖动滑杆。'],
- ['#phoneHub','连接手机','无线看原图时点「开启只读连接」，已配对手机打开 App 就会重连。导入新照片请选择「数据线同步」，同步会保留手机原件。'],
+ ['#phoneHub','连接手机','无线看原图时点「开启只读连接」，已配对手机打开 App 就会重连。导入新照片请选择「Wi-Fi 备份」或「数据线同步」，都会保留手机原件。'],
  ['#manage','相册管理','在「跨设备删除同步」分别核对手机和 U 盘。手机长按预览，U 盘确认后永久删除。'],
  ['#sources','只看一个文件夹','这里可以打开手机、杭州、长隆等目录，包含下面的子文件夹。以后在相册目录下新建文件夹并放入照片，也会自动出现。'],
  ['[data-nav="all"]','沿时间线回看','日期和地点随滚动固定在顶部，到下一天时自动替换。地点汇总当天有定位的照片。上下拖动右侧滑块，松开跳到该月。按文件名或相似度排序时隐藏时间轴。','all'],
@@ -1054,7 +1111,7 @@ $('#tutorial').onkeydown=e=>{
 window.addEventListener('resize',placeGuide)
 
 
-let favorites=new Set(),documentIds=new Set();const labels={favorites:'个人收藏',docs:'疑似证件',people:'人物相册',visual:'画面搜索',all:'全部照片',albums:'我的相册',dates:'时间线',videos:'视频',trash:'相册回收站'};
+let favorites=new Set(),documentIds=new Set();const labels={work:'我的相册',favorites:'个人收藏',docs:'疑似证件',people:'人物相册',visual:'画面搜索',all:'全部照片',albums:'我的相册',dates:'时间线',videos:'视频',trash:'相册回收站'};
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(1)+' MB':Math.round(n/1e3)+' KB';
 const desktopMode=navigator.userAgent.includes('ShiguangDesktop/')
@@ -1063,9 +1120,10 @@ playerChoice.value=desktopMode?'native':'page'
 try{const preferred=localStorage.getItem('video-player');if(['native','page'].includes(preferred))playerChoice.value=preferred}catch{}
 playerChoice.onchange=()=>{try{localStorage.setItem('video-player',playerChoice.value)}catch{}}
 let hubState={},linkTimer,linkBusy=false
-function pane(usb){
- $('#wifiPane').hidden=usb;$('#usbPane').hidden=!usb
- $('#wifiTab').setAttribute('aria-pressed',String(!usb));$('#usbTab').setAttribute('aria-pressed',String(usb))
+function pane(usb,upload=false){
+ $('#wifiPane').hidden=usb||upload;$('#usbPane').hidden=!usb;$('#uploadPane').hidden=!upload
+ $('#uploadTab').setAttribute('aria-pressed',String(upload))
+ $('#wifiTab').setAttribute('aria-pressed',String(!usb&&!upload));$('#usbTab').setAttribute('aria-pressed',String(usb))
 }
 function drawHub(s){
  const usb=!$('#usbPane').hidden
@@ -1092,6 +1150,27 @@ function drawHub(s){
  nic.disabled=s.active
  const remote=s.active?s.remote:!!s.tailscale&&nic.value===s.tailscale
  const local=s.choices.find(([ip])=>ip!==s.tailscale)
+ const receiver=$('#uploadNic')
+ if(receiver.dataset.list!==choices){
+  const prev=receiver.value
+  receiver.replaceChildren(...s.choices.filter(([ip])=>ip!==s.tailscale).map(([ip,name])=>new Option(name+' · '+ip,ip)))
+  if([...receiver.options].some(o=>o.value===prev))receiver.value=prev
+  receiver.dataset.list=choices
+ }
+ if(s.active&&s.host&&!s.remote)receiver.value=s.host
+ receiver.disabled=s.active
+ const blocked=s.running||s.usb||s.remote||!s.paired||!receiver.value
+ $('#acceptWifi').disabled=!!blocked&&!s.receive
+ $('#acceptWifi').textContent=s.receive?'暂停接收 · 剩余 '+Math.ceil(s.receive/60)+' 分钟':'开启 Wi-Fi 接收 · 30 分钟'
+ $('#allowBooks').disabled=!!blocked&&!s.albumSync
+ $('#allowBooks').checked=!!s.albumSync
+ $('#bookSync').textContent=(s.albumSync?'本次连接允许写入，手机可点「相册 → 同步相册」。':'手机可读取相册。离线新增会在允许同步后合并。')+(s.bookTime?' 上次同步 '+s.bookTime:'')
+ $('#wifiProgress').textContent=s.running||s.usb||s.remote?'请先停止数据线或异地连接，再选择局域网。':s.receiving||''
+ $('#stopWifi').hidden=!s.active
+ if(!$('#uploadPane').hidden){
+  $('#linkTitle').textContent=s.receive?'正在接收手机备份':s.active?'已连接 · 暂未接收原件':'Wi-Fi 增量备份'
+  $('#linkNote').textContent=s.paired?'已配对 · 传完校验原件':'请先在「无线看原图」配对'
+ }
  const switcher=$('#switchNetwork')
  $('#dualBtn').hidden=s.active||!s.tailscale||!local||remote
  if(!$('#dualBtn').hidden)$('#shareBtn').textContent='仅开启局域网'
@@ -1123,7 +1202,7 @@ async function phoneCommand(action='status'){
  linkBusy=true;clearTimeout(linkTimer)
  try{
   const old=hubState
-  hubState=await api('/api/phone',{action,host:$('#nic').value})
+  hubState=await api('/api/phone',{action,host:$('#uploadPane').hidden?$('#nic').value:$('#uploadNic').value})
   drawHub(hubState)
   if(old.running&&!hubState.running)await load()
  }catch(e){$('#linkError').textContent=e.message}
@@ -1139,6 +1218,10 @@ $('#phoneHub').onclick=openHub
 $('#hubClose').onclick=()=>$('#hub').close()
 $('#hub').onclose=()=>{$('#linkMore').open=false;if(!hubState.active&&!hubState.running)clearTimeout(linkTimer)}
 $('#wifiTab').onclick=()=>{pane(false);if(hubState.choices)drawHub(hubState)}
+$('#uploadTab').onclick=()=>{pane(false,true);if(hubState.choices)drawHub(hubState)}
+$('#acceptWifi').onclick=()=>phoneCommand(hubState.receive?'pause':'receive')
+$('#allowBooks').onchange=e=>phoneCommand(e.target.checked?'albums':'noalbums')
+$('#stopWifi').onclick=()=>phoneCommand('stop')
 $('#usbTab').onclick=()=>{pane(true);if(hubState.choices)drawHub(hubState)}
 $('#dualBtn').onclick=()=>phoneCommand('dual')
 $('#shareBtn').onclick=()=>phoneCommand(hubState.active?'stop':'start')
@@ -1224,7 +1307,7 @@ function emptyResults(){
  }
 }
 let libraryPending=0,loadTimer
-async function load(){
+async function load(afterEdit=false){
  clearTimeout(loadTimer)
  libraryPending++
  const retryFocused=document.activeElement?.id==='retryLibrary'
@@ -1247,10 +1330,21 @@ async function load(){
    return
   }
   // A late rescan must never retarget an open selection, viewer or confirmation.
-  if(revision>=0&&(selecting||selected.size||document.querySelector('dialog[open]')))return
+  const context=d.missing?await api('/api/studio',{action:'overview'}).catch(()=>null):null
+  if(revision>=0&&(selecting||selected.size||document.querySelector('dialog[open]'))&&afterEdit!==true)return
+  if(afterEdit===true){
+   const verified=new Set(d.items.filter(x=>x.version&&x.version===fileVersions.get(x.id)).map(x=>x.id))
+   selected=new Set([...selected].filter(k=>verified.has(k)))
+  }
+  if(context){organizer.info=context;searchText=new WeakMap()}
   document.body.classList.remove('starting')
   revision=d.revision
-  if(d.missing?.length){$('#studioNav').title='缺少或版本不符 · '+d.missing.join('、');$('#studioNav').lastChild.textContent='整理中心 · 缺少组件'}
+  if(d.missing?.length){
+   $('#componentInfo').title='缺少或版本不符 · '+d.missing.join('、')
+   $('#componentInfo span').textContent='缺少 '+d.missing.length+' 项'
+   $('#manage').title='相册管理 · '+$('#componentInfo').title
+   if(!library.length)toast('部分离线组件缺失，请在相册管理查看清单')
+  }
   library=d.items
   fileVersions=new Map(library.map(x=>[x.id,x.version]))
   ordered.clear();albumCache=sourceCache=null
@@ -1539,7 +1633,7 @@ function playMode(v,x,compat){
 
 const albumTrail={back:[],forward:[],restoring:false}
 function currentPage(){
- return {mode,album,source,who:person?.id,query,ranking,visualText,input:$('#visualQuery').value,sort:$('#sort').value,limit,showSingles,y:scrollY,side:$('.navScroll').scrollTop,folders:$('#folders').open,searching:!$('.search').hidden,media:$('#viewer').open?filtered[viewIndex]?.id:null}
+ return {scope:organizer.scope,mode,album,source,who:person?.id,query,ranking,visualText,input:$('#visualQuery').value,sort:$('#sort').value,limit,showSingles,y:scrollY,side:$('.navScroll').scrollTop,folders:$('#folders').open,searching:!$('.search').hidden,media:$('#viewer').open?filtered[viewIndex]?.id:null}
 }
 function rememberPage(){
  if(touring||albumTrail.restoring||!library.length)return
@@ -1567,6 +1661,7 @@ window.albumNavigate=async forward=>{
   if($('#viewer').open)closeViewer()
   resetVisual()
   ;({mode,album,source,query,ranking,visualText,limit,showSingles}=dest)
+  organizer.scope=dest.scope||{}
   person=peopleData?.groups?.find(g=>g.id===dest.who)||null
   $('#search').value=query;$('#visualQuery').value=dest.input;$('#sort').value=dest.sort
   if(mode==='trash')await loadTrash();else render()
@@ -1600,7 +1695,7 @@ function orderedFiles(sort){
  return ordered.get(sort)
 }
 // A refreshed library supplies new objects. Old search text can be collected with them.
-const searchText=new WeakMap()
+let searchText=new WeakMap()
 function photoList(){
  return mode!=='albums'&&mode!=='trash'&&(mode!=='people'||!!person)&&(mode!=='visual'||!!ranking)
 }
@@ -1648,6 +1743,8 @@ function parseSearch(value,now=new Date()){
  return value.trim().toLowerCase().split(/\s+/).filter(Boolean).map(word=>{
   if(word==='仅照片'||word==='仅视频')return x=>!!x.video===(word==='仅视频')
   if(word==='仅截屏')return isScreenshot
+  if(word==='微信图片')return x=>/微信|wechat|mmexport|weixin/i.test(x.path)
+  if(word==='未整理'||word==='待删')return x=>organizer.matches(x,{mode:word})
   if(word==='已收藏'||word==='未收藏')return x=>favorites.has(x.id)===(word==='已收藏')
   if(word==='有地点')return x=>!!x.place?.trim()
   if(word==='大文件')return x=>x.size>=10000000
@@ -1672,6 +1769,7 @@ function parseSearch(value,now=new Date()){
  })
 }
 function matching(x){
+ if(mode==='work'&&!organizer.matches(x))return false
  if(mode==='favorites'&&!favorites.has(x.id))return false
  if(mode==='docs'&&!documentIds.has(x.id))return false
  if(matchIds&&!matchIds.has(x.id))return false
@@ -1683,7 +1781,7 @@ function searchableText(x){
  let words=searchText.get(x)
  if(words===undefined){
   words=(x.path.replace(/^手机\/导入\//,'手机/')+' '+x.date+' '+(x.place||'')+' '+(x.video?'视频':'照片 图片')+' '+(x.album.endsWith('/Camera')?'相机':'')+' '+albumTitle(x.album)).toLowerCase()
-  words+=' '+[x.category,...(x.notes?.tags||[]),...(x.notes?.albums||[]),x.notes?.note].join(' ').toLowerCase()
+  words+=' '+[organizer.info.stats?.[x.id]?.ocr,x.category,...(x.notes?.tags||[]),...(x.notes?.albums||[]),x.notes?.note].join(' ').toLowerCase()
   searchText.set(x,words)
  }
  return words
@@ -1739,7 +1837,7 @@ function renderNav(){
  $('#people').classList.toggle('active',mode==='people')
  $('#peopleBack').hidden=$('#namePerson').hidden=!person
  $('#singles').hidden=mode!=='people'||!!person
- $('#search').placeholder='文件名、相册、地点、日期或视频'
+ $('#search').placeholder='文件名、地点、标签、备注或图片文字'
  sources()
  $('#visual').classList.toggle('active',mode==='visual')
  $('#visualForm').hidden=mode!=='visual'
@@ -1806,7 +1904,7 @@ function tile(x){
 function render(){
  matchIds=person?new Set(person.ids):null
  terms=parseSearch(query)
- nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(mode==='visual'&& (album||source)?albumTitle(album||source)+' · 画面搜索':album?albumTitle(album):source||labels[mode]);$('#sort option[value="name"]').disabled=mode==='dates'
+ nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(mode==='visual'&& (album||source)?albumTitle(album||source)+' · 画面搜索':album?albumTitle(album):source||(mode==='work'?organizer.scope.title:labels[mode]));$('#sort option[value="name"]').disabled=mode==='dates'
 
  $('#sort').hidden=!!ranking||mode==='albums'||mode==='trash';$('#select').hidden=mode==='trash';selectionUI();$('#search').disabled=mode==='trash';if(mode==='trash')return;
  if(mode==='people'&&!person)return showPeople()
@@ -1815,7 +1913,7 @@ function render(){
   const aa=albums().map(([a,items])=>[a,items.filter(matching)]).filter(([,items])=>items.length)
   filtered=aa.flatMap(([,items])=>items)
   statusText('#subtitle','')
-  statusText('#count',aa.length+' 个相册')
+  statusText('#count',aa.length+' 个文件夹')
   if(!aa.length)return emptyResults()
   $('#content').innerHTML='<div class="albums">'+aa.map(([a,items])=>{const cover=items.reduce((a,b)=>Boolean(a.video)!==Boolean(b.video)?(a.video?b:a):b.date>a.date?b:a);const videos=items.filter(x=>x.video).length;return `<button class="album" aria-pressed="${selected.has(items[0].id)}" title="${esc(a)}" data-album="${esc(a)}"><div class="cover">${documentIds.has(cover.id)||/卡证|证件|卡包|钱包/.test(albumTitle(a))?'<span class="doc-cover"><svg width="50" height="50" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4" fill="none"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8" cy="10" r="2"/><path d="M5 16q3-5 6 0M14 10h5m-5 4h4"/></svg></span>':thumb(cover)}</div><h3>${esc(albumTitle(a))}</h3><p>${items.length} 项${videos?' · '+videos+' 个视频':''}</p></button>`}).join('')+'</div>';return}
  if(mode==='visual'&&!ranking){
@@ -1990,7 +2088,7 @@ function updateSheet(resizing=true){
   }
  }
  s.viewportHeight=innerHeight
- const buffer=Math.min(420,Math.max(240,pitch*1.4))
+ const buffer=Math.min(500,Math.max(310,pitch*1.85))
  const start=rowAt(s.rows,y-buffer),end=rowAt(s.rows,y+innerHeight+buffer)
  const keep=new Set()
  let next=null
@@ -2810,7 +2908,7 @@ async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!alb
 document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
  if(card){rememberPage();person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
  const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return selecting||e.ctrlKey||e.metaKey?pickAlbum(a,e):navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id,e)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
-$('#search').addEventListener('input',e=>{pickAnchor=null;selected.clear();query=e.target.value;limit=PAGE;render()});$('#clear').onclick=()=>{pickAnchor=null;selected.clear();$('#search').value='';query='';render()};$('#sort').onchange=()=>{limit=PAGE;render();scrollTo(0,0)};$('#select').onclick=()=>{selecting=!selecting;if(!selecting)selected.clear();refreshSelection()};$('#all').onclick=()=>{for(const x of filtered)selected.add(x.id);refreshSelection()};$('#cancelSelect').onclick=()=>{selected.clear();selecting=false;refreshSelection()};$('#move').onclick=moveDialog;$('#delete').onclick=deleteDialog;$('#confirmMove').onclick=()=>mutate('/api/move',{ids:[...selected],album:$('#newAlbum').value.trim()||$('#albumSelect').value},'#moveDialog');$('#confirmDelete').onclick=()=>mutate('/api/delete',{ids:[...selected]},'#deleteDialog');$('#trashnav').onclick=()=>navigate('trash');$('#refresh').onclick=async()=>{try{await api('/api/rescan',{});toast('正在扫描新增文件…');setTimeout(load,1000)}catch(e){toast(e.message)}};$('#closeViewer').onclick=closeViewer;$('#viewer').addEventListener('cancel',e=>{e.preventDefault();if(!$('#fileMenu').hidden){fileMenu(false);return}if(!sampleBusy){if($('#boxLayer'))exitSample();else closeViewer()}});$('#viewerMove').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();moveDialog()};$('#viewerDelete').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();deleteDialog()};document.addEventListener('keydown',e=>{if(touring||$('#boxLayer')||$('#correction').open||!$('#viewer').open)return;if(e.key==='ArrowLeft')openViewer(viewIndex-1);if(e.key==='ArrowRight')openViewer(viewIndex+1)});
+$('#search').addEventListener('input',e=>{pickAnchor=null;selected.clear();query=e.target.value;limit=PAGE;render()});$('#clear').onclick=()=>{pickAnchor=null;selected.clear();$('#search').value='';query='';render()};$('#sort').onchange=()=>{limit=PAGE;render();scrollTo(0,0)};$('#select').onclick=()=>{selecting=!selecting;if(!selecting)selected.clear();refreshSelection()};$('#all').onclick=()=>{for(const x of filtered)selected.add(x.id);refreshSelection()};$('#cancelSelect').onclick=()=>{selected.clear();selecting=false;refreshSelection()};$('#move').onclick=moveDialog;$('#delete').onclick=deleteDialog;$('#confirmMove').onclick=()=>mutate('/api/move',{ids:[...selected],album:$('#newAlbum').value.trim()||$('#albumSelect').value},'#moveDialog');$('#confirmDelete').onclick=()=>mutate('/api/delete',{ids:[...selected]},'#deleteDialog');$('#trashnav').onclick=()=>navigate('trash');$('#refresh').onclick=async()=>{try{await api('/api/rescan',{});toast('正在扫描新增文件…');setTimeout(load,1000)}catch(e){toast(e.message)}};$('#closeViewer').onclick=closeViewer;$('#viewer').addEventListener('cancel',e=>{e.preventDefault();if(!$('#fileMenu').hidden){fileMenu(false);return}if(!sampleBusy){if($('#boxLayer'))exitSample();else closeViewer()}});$('#viewerMove').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();moveDialog()};$('#viewerDelete').onclick=()=>{selected=new Set([filtered[viewIndex].id]);closeViewer();selecting=true;render();deleteDialog()};document.addEventListener('keydown',e=>{if(touring||$('#boxLayer')||$('#correction').open||document.querySelector('#workForm[open],#workDialog[open]')||!$('#viewer').open)return;if(e.key==='ArrowLeft')openViewer(viewIndex-1);if(e.key==='ArrowRight')openViewer(viewIndex+1)});
 const art={
  slides:'M4 3h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2 M10 7l6 4-6 4z M8 22h8',
  favorites:'M12 21C9 18 3 14 3 8.5C3 3.7 8.5 1.7 12 6C15.5 1.7 21 3.7 21 8.5C21 14 15 18 12 21Z',
@@ -2834,6 +2932,7 @@ function icons(root=document){
 function searchBar(open,focus=false){
  $('.search').hidden=!open;$('#showSearch').setAttribute('aria-expanded',String(open))
  syncFilters()
+ organizer?.bar()
  if(open&&focus)$('#search').focus()
 }
 function fitDisplayPanel(){
@@ -2942,11 +3041,6 @@ $('#density').oninput=e=>{
  try{localStorage.setItem(k+'-density',e.target.value)}catch{}
  if(k==='photo')followScroll()
 }
-function openStudio(){
- sessionStorage.setItem('studioSelection',JSON.stringify([...selected].map(k=>[k,fileVersions.get(k)])))
- location.href='/studio?from=album'
-}
-$('#studioNav').onclick=$('#studioBatch').onclick=openStudio
 $('#manage').onclick=()=>$('#deskTools').showModal()
 const reviewPanel=$('#crossPanel')
 function updateReview(){
@@ -3011,6 +3105,284 @@ async function backupStatus(){
 $('#usbStatus').onclick=()=>{$('#usbReport').hidden=!$('#usbReport').hidden;backupStatus()}
 $('#deskTools').onclose=()=>{clearTimeout(usbTimer);$('#usbReport').hidden=true}
 
+// Reuse the visible gallery, its versioned selection and its existing navigation history.
+var organizer=(()=>{
+ const state={scope:{},info:{},bar,matches}
+ const E=s=>esc(String(s??'')),hint=s=>'<p class="sub">'+E(s)+'</p>'
+ const button=(label,tool=label,value='',on=false)=>'<button data-tool="'+E(tool)+'" data-value="'+E(value)+'" aria-pressed="'+on+'">'+E(label)+'</button>'
+ const opts=(items,v)=>items.map(t=>'<option '+(v===t?'selected':'')+'>'+E(t)+'</option>').join('')
+ const input=(name,v='',placeholder='')=>'<input name="'+name+'" value="'+E(v)+'" placeholder="'+E(placeholder)+'" maxlength="64" required>'
+ const call=(action,data={})=>api('/api/studio',{...data,action,client:'desktop'})
+ const payload=ids=>({ids,versions:Object.fromEntries(ids.map(k=>[k,fileVersions.get(k)]))})
+ const unique=field=>[...new Set([...(field==='albums'?state.info.bookNames||[]:[]),...library.flatMap(x=>x.notes?.[field]||[])])].sort()
+ const kinds=['截屏','文档','票据','表情','证件']
+ let dialog,form,body,groups=[],people=[],pairs=[],peopleRev='',inspect=[],page=0,writing=false,job='',timer
+ function matches(x,f=state.scope.rule||{}){
+  const n=x.notes||{},d=x.date.slice(0,10)
+  if(f.album&&!n.albums?.includes(f.album)||f.tag&&!n.tags?.includes(f.tag)||f.folder&&x.album!==f.folder||
+     f.start&&d<f.start||f.end&&d>f.end||f.category&&x.category!==f.category||(n.rating||0)<(parseInt(f.rating)||0)||
+     f.chat&&!/微信|qq|wechat|mmexport|weixin/i.test(x.path))return false
+  switch(f.mode){
+   case '资料库':return !!x.category
+   case '日期修复':case '日期待核对':return !x.video&&['文件名日期','文件修改时间'].includes(x.dateSource)
+   case '个人收藏':return favorites.has(x.id)
+   case '仅视频':return !!x.video
+   case '未整理':return !(n.albums?.length||n.tags?.length||n.rating||n.note)
+   case '待删':return !!n.reject
+   case '查看分组':return f.ids.has(x.id)
+   default:return true
+  }
+ }
+ function openScope(title,rule,smart=false){
+  rememberPage();searchBar(false);resetVisual()
+  person=null;mode='work';album=source='';query=rule.query||'';$('#search').value=query
+  state.scope={title,rule,smart};selected.clear();selecting=false;limit=PAGE
+  render();window.scrollTo(0,0)
+ }
+ function bar(){
+  const root=$('#workBar'),s=state.scope,f=mode==='work'?s.rule||{}:{},info=state.info
+  let html=''
+  for(const b of document.querySelectorAll('[data-scope]'))b.classList.toggle('active',b.dataset.scope===f.mode)
+  if(mode==='albums'){
+   html+=button('＋ 新建相册','新建相册')+button('新建智能相册','保存智能相册')+button('未整理')+button('待删')
+   const books=unique('albums').map(t=>button(t,'打开相册',t)).join('')+Object.keys(info.smart||{}).map(t=>button('智能 · '+t,'打开规则',t)).join('')
+   if(books)html+='<div class="books">'+books+'</div>'
+   html+='<small>下面按原文件夹浏览。选片后点「加入相册」，可加入多本。</small>'
+  }
+  if(mode==='people')html+=button('人物修正与合并建议','人物修正')
+  if(mode==='work'){
+   if(f.mode==='资料库')html+=['全部资料',...kinds].map(t=>button(t,'资料分类',t,(f.category||'全部资料')===t)).join('')+button('识别图片文字','ocr')+button('搜索文字')
+   else if(['日期修复','日期待核对'].includes(f.mode))html+='<small>缺少拍摄时间 · 选片后可批量改日期</small>'+button('微信 / QQ','微信 / QQ','',!!f.chat)
+   else html+=button('‹ 我的相册','返回相册')
+   if(s.smart)html+=button('编辑规则','保存智能相册')+button('移除规则')
+  }
+  if((album||mode==='work'&&(s.smart||f.album)))html+=button('整本导出')
+  if(!$('.search').hidden&&photoList()&&!person&&!ranking&&!source&&mode!=='docs'&&f.mode!=='查看分组')html+=button('保存智能相册')
+  if(info.undo&&!['trash','visual'].includes(mode))html+=button('撤销 · '+info.undo,'撤销')
+  if(job)html+='<span id="workJob">'+E(job)+'</span>'
+  root.hidden=!html;root.innerHTML=html
+ }
+ async function mount(){
+  if(dialog)return
+  const r=await fetch('/tools',{cache:'no-store'})
+  if(!r.ok)throw Error('请重启相册以加载新版工具')
+  const fragment=document.createElement('template')
+  fragment.innerHTML=await r.text()
+  document.body.append(fragment.content)
+  dialog=$('#workDialog');form=$('#workForm');body=$('#workBody')
+  $('#workCancel').onclick=()=>form.close()
+  $('#workClose').onclick=()=>dialog.close()
+  for(const d of [form,dialog])d.onkeydown=e=>e.stopPropagation()
+ }
+ function panel(title,html,wide=false){
+  dialog.classList.toggle('wide',wide);$('#workTitle').textContent=title;body.innerHTML=html
+  if(!dialog.open)dialog.showModal()
+  dialog.scrollTop=0
+ }
+ function ask(title,fields,ok='确定'){
+  $('#workQuestion').textContent=title;$('#workFields').innerHTML=fields;$('#workSubmit').textContent=ok
+  form.returnValue='';form.querySelector('form').onsubmit=e=>{e.preventDefault();form.close('ok')}
+  form.showModal()
+  return new Promise(resolve=>form.onclose=()=>resolve(form.returnValue==='ok'?Object.fromEntries(new FormData(form.querySelector('form'))):null))
+ }
+ async function saved(message='已保存'){
+  const y=scrollY
+  if(dialog.open)dialog.close()
+  if($('#viewer').open)closeViewer()
+  await load(true)
+  if(mode==='people')fetchPeople()
+  if(selected.size){
+   const visible=new Set(filtered.map(x=>x.id))
+   selected=new Set([...selected].filter(k=>visible.has(k)));selecting=!!selected.size;refreshSelection()
+  }
+  window.scrollTo(0,y);toast(message)
+ }
+ async function edit(field,ids){
+  const x=library.find(x=>x.id===ids[0]),n=x?.notes||{}
+  let value,remove=false
+  if(!x)throw Error('请先选择照片')
+  if(field==='加入相册'||field==='标签'){
+   const book=field==='加入相册';field=book?'albums':'tags'
+   const names=unique(field)
+   const a=await ask(book?'加入相册':'批量标签','<input name="name" list="known" required maxlength="'+(book?64:300)+'" placeholder="'+(book?'选已有相册或输入新相册名':'多个标签用逗号分开')+'"><datalist id="known">'+opts(names)+'</datalist><select name="op"><option>添加</option><option>移除</option></select>'+hint(names.join(' · '))+hint(book?'同一张照片可以加入多本相册，不会移动原件。':'不会覆盖其他标签。'))
+   if(!a)return
+   remove=a.op==='移除';value=book?[a.name]:a.name.split(/[,，]/)
+   if(book&&!remove){await call('book',{name:a.name,...payload(ids)});return saved('已加入相册')}
+  }else if(field==='改日期'){
+   const a=await ask('修正 '+ids.length+' 项的日期',hint(x.date+' · '+x.dateSource)+'<input name="day" type="date" value="'+E(x.date.slice(0,10))+'" required><label><input name="reset" type="checkbox"> 恢复自动日期</label>'+hint('保留每张照片的时分秒，只修改相册显示，不改原件。'))
+   if(!a)return
+   field='date';value=a.reset?'':a.day
+  }else if(field==='备注'){
+   const a=await ask('写备注','<textarea rows="4" name="note" maxlength="1000">'+E(ids.length===1?n.note:'')+'</textarea>'+hint('覆盖所选照片的备注。留空可清除。'))
+   if(!a)return
+   field='note';value=a.note
+  }else{
+   const rating=field==='评分与标记'
+   const a=await ask(field,'<select name="mark">'+opts(rating?['5 星','4 星','3 星','2 星','1 星','0 清除评分','标记待删','取消待删','不进回忆','允许回忆']:['自动','生活照片',...kinds])+'</select>'+hint('待删只做标记。资料图不会出现在回忆和幻灯片中。'))
+   if(!a)return
+   value=a.mark
+   if(!rating){field='category';if(value==='生活照片')value=''}
+   else if(/^\d/.test(value)){field='rating';value=Number(value[0])}
+   else{field=value.includes('待删')?'reject':'hide';value=['标记待删','不进回忆'].includes(value)}
+  }
+  await call('edit',{...payload(ids),field,value,remove});await saved('已更新 '+ids.length+' 项，可撤销')
+ }
+ async function smart(){
+  const s=mode==='work'?state.scope:{},f={...s.rule,query}
+  if(mode==='favorites')f.mode='个人收藏'
+  if(mode==='videos')f.mode='仅视频'
+  if(album)f.folder=album
+  const a=await ask('保存智能相册',input('name',s.smart?s.title:'','相册名称')+'<label>搜索词和组合条件<input name="query" value="'+E(query)+'" placeholder="例如 微信图片、未整理、近30天 已收藏"></label><select name="tag">'+opts(['全部标签',...unique('tags')],f.tag)+'</select><select name="rating">'+opts(['全部评分','1 星以上','2 星以上','3 星以上','4 星以上','5 星'],f.rating)+'</select>'+hint('新照片符合条件时自动加入。同名规则会更新。'))
+  if(!a)return
+  f.tag=a.tag==='全部标签'?'':a.tag;f.rating=a.rating;f.query=a.query
+  await call('smart',{title:a.name,filter:f})
+  if(s.smart){state.scope={title:a.name,rule:f,smart:true};query=f.query;$('#search').value=query}
+  await saved('已保存到「我的相册」')
+ }
+ const row=k=>library.find(x=>x.id===k)
+ function image(k,label=''){
+  const x=row(k)
+  return x?'<button data-tool="看大图" data-value="'+E(k)+'"><img loading="lazy" src="/thumb/'+resource(k)+'" alt="'+E(x.name)+'">'+E(label)+'</button>':''
+ }
+ function more(){
+  for(let i=page*12;i<Math.min(groups.length,page*12+12);i++){
+   const g=groups[i],show=g.picks||g.ids,clean=!g.picks&&g.type!=='连续拍摄'
+   const strip=show.map((k,j)=>{
+    const m=state.info.stats?.[k],label=(clean&&!j?'建议保留 · ':'')+(m?.sharp!=null?'清晰度 '+Math.round(m.sharp):'查看大图')
+    return '<div>'+image(k,label)+(clean?'<label><input type="radio" name="keep'+i+'" value="'+E(k)+'" '+(!j?'checked':'')+'> 保留这张</label>':'')+'</div>'
+   }).join('')
+   $('#workCards').insertAdjacentHTML('beforeend','<section><div class="row"><b>'+E(g.name||row(show[0])?.date?.slice(0,10))+'</b>'+E(g.type)+' · '+g.ids.length+' 张</div><div class="strip">'+strip+'</div><div class="row">'+button('选中整组','选中整组',i)+(g.picks?button('精选成册','精选成册',i)+button('整组成册','整组成册',i):clean?button('检查并清理','检查并清理',i):'')+'</div></section>')
+  }
+  page++;body.querySelector('[data-tool="更多分组"]').hidden=page*12>=groups.length
+  if(!groups.length)$('#workCards').innerHTML=hint('暂无符合条件的分组')
+ }
+ async function suggestions(title){
+  const dup=title==='重复与连拍'
+  const data=await call(dup?'duplicates':'events')
+  groups=data.groups
+  panel(title+' · '+groups.length+' 组',button('分析清晰度和相似度','analyze')+hint(dup?'先检查原图。确认后合并收藏、相册和标签，移入电脑回收站。连拍只供挑选。':'按拍摄间隔和地点划分。重复场景优先选择收藏、有人脸和清晰的照片。')+(dup?'':button('排除时间段')+button('重置人物和时间排除'))+'<div id="workCards"></div>'+button('再看 12 组','更多分组'),true)
+  page=0;more()
+ }
+ async function persons(){
+  const d=await call('people');people=d.groups;pairs=d.pairs;peopleRev=d.revision
+  const who=k=>{const g=people.find(x=>x.id===k);return image(g.cover)+'<b>'+E(g.name||'未命名')+' · '+g.ids.length+' 张</b>'}
+  panel('人物修正',hint('人物页移出的脸会被记录。合并前请核对照片。')+'<section><h3>合并建议 · '+pairs.length+'</h3>'+pairs.map((p,i)=>'<div class="group">'+who(p.a)+who(p.b)+button('检查合并','检查合并',i)+'</div>').join('')+'</section><section><h3>人物与回忆</h3>'+people.map(g=>'<div class="group">'+who(g.id)+button('查看','查看人物',g.id)+button(state.info.prefs?.people?.includes(g.id)?'已隐藏':'隐藏人物','隐藏人物',g.id)+'</div>').join('')+button('重置人物和时间排除')+'</section>',true)
+ }
+ async function start(action,data={}){
+  await call(action,data)
+  if(dialog.open)dialog.close()
+  job='正在处理…';bar();clearTimeout(timer)
+  async function update(){
+   try{
+    const d=await call('status'),analysis=['ocr','analyze'].includes(action),s=analysis?d.job:d.task
+    if(s.running){job=analysis?s.kind+' '+s.done+' / '+s.total:'正在处理…';bar();timer=setTimeout(update,1200);return}
+    if(writing||document.querySelector('dialog[open]')){timer=setTimeout(update,1200);return}
+    job='';state.info=await call('overview');searchText=new WeakMap();render()
+    const message=analysis?(s.kind||'分析')+'结束 · 失败 '+(s.failed||0)+' '+(s.error||''):s.message
+    panel(s.error?'未完成':'处理结果',hint(message)+(action==='export'?button('打开导出目录','folder')+button('撤销临时分享','revoke'):''))
+   }catch(e){job='';bar();toast(e.message)}
+  }
+  timer=setTimeout(update,1000)
+ }
+ async function run(tool,v,ids){
+  const info=state.info
+  if(tool==='返回相册'){navigate('albums');return}
+  if(tool==='打开相册')return openScope(v,{album:v})
+  if(tool==='打开规则')return openScope(v,info.smart[v],true)
+  if(['资料库','日期修复','未整理','待删'].includes(tool))return openScope(tool,{mode:tool})
+  if(tool==='资料分类'||tool==='微信 / QQ'){
+   const scope=state.scope,rule={...scope.rule}
+   if(tool==='资料分类')rule.category=v==='全部资料'?'':v
+   else rule.chat=!rule.chat
+   state.scope={...scope,rule};selected.clear();render();return
+  }
+  if(tool==='搜索文字'){searchBar(true,true);return}
+  await mount()
+  if($('#deskTools').open)$('#deskTools').close()
+  if(['重复与连拍','精选回忆'].includes(tool))return suggestions(tool)
+  if(tool==='更多分组')return more()
+  if(tool==='人物修正')return persons()
+  if(tool==='新建相册'){
+   const a=await ask(tool,input('name','','相册名称')+hint('可以先建空相册。选片后点「加入相册」。手机连上电脑后可同步。'),'新建')
+   if(!a)return
+   if(unique('albums').includes(a.name.trim()))throw Error('已有同名相册')
+   await call('book',{name:a.name});return saved('已新建相册')
+  }
+  if(tool==='保存智能相册')return smart()
+  if(tool==='移除规则'){
+   if(!await ask(tool,hint(state.scope.title+' · 照片保留在原位置。')))return
+   await call('smart',{title:state.scope.title,remove:true});navigate('albums')
+  }else if(tool==='标签与备注'){
+   inspect=ids
+   const n=ids.length===1?row(ids[0])?.notes:null
+   return panel('标签与备注 · '+ids.length+' 项',(n?hint([...(n.tags||[]),n.note,n.rating?n.rating+' 星':'',n.reject?'待删':''].filter(Boolean).join(' · ')):'')+'<div class="workRow">'+['标签','评分与标记','备注','分类'].map(t=>button(t)).join('')+'</div>')
+  }else if(['标签','评分与标记','备注','分类'].includes(tool))return edit(tool,inspect)
+  else if(['加入相册','改日期'].includes(tool))return edit(tool,ids)
+  else if(tool==='校验信息'){
+   const d=await call('fileInfo',payload(ids))
+   return panel('永久 ID 和校验信息',hint('永久 ID　'+d.id)+hint(d.path)+hint('SHA-256　'+d.sha256))
+  }else if(tool==='撤销'){
+   if(!await ask('撤销上次操作？',hint(info.undo),'撤销'))return
+   await call('undo')
+  }else if(tool==='备份与恢复'){
+   return panel(tool,hint('原件保持原格式。整理记录和异地副本用恢复密钥加密，请先把密钥另存到安全的独立位置。')+'<div class="workRow">'+button('另存恢复密钥','key')+button('备份到登记的 U 盘','backup')+button('生成加密异地副本','offsite')+button('恢复至新目录','restore')+button('另存签名和配对身份','identity')+'</div>')
+  }else if(tool==='索引与组件'){
+   return panel(tool,hint('SQLite · 分页读取 '+info.indexed+' 项，已校验 '+info.hashed+' 项。新照片扫描时自动登记永久 ID。')+hint(info.missing?.length?'缺少或版本不符 · '+info.missing.join('、'):'已检查 '+info.models+' 个模型和数据文件')+hint('依赖版本和 GitHub Actions 测试记录见源码仓库。')+'<div class="workRow">'+button('更新文字索引','ocr')+button('分析画面','analyze')+button('打开导出目录','folder')+button('撤销临时分享','revoke')+'</div>')
+  }else if(['key','restore','offsite','identity','folder','revoke'].includes(tool)){
+   await call(tool);if(tool==='revoke')return panel('分享已撤销',hint('临时链接已失效。'));return
+  }else if(['backup','analyze','ocr'].includes(tool))return start(tool)
+  else if(tool==='导出'||tool==='整本导出'){
+   if(tool==='整本导出')ids=filtered.map(x=>x.id)
+   if(!ids.length)throw Error('请先选择照片')
+   const a=await ask('导出 '+ids.length+' 项','<select name="mode">'+opts(['去定位','微信','原图','证件'])+'</select><input name="watermark" placeholder="证件用途水印，仅证件版必填" maxlength="60"><label><input type="checkbox" name="share"> 生成 10 分钟临时下载链接</label>'+hint('原图可能带定位。其他预设导出静态 JPEG。分享需开启无线连接，链接仅供可访问局域网或 Tailscale 且信任本机证书的设备。'),'打包 ZIP')
+   if(!a)return
+   if($('#viewer').open)closeViewer()
+   return start('export',{...payload(ids),...a})
+  }else if(tool==='看大图'){
+   const x=row(v)
+   await ask(x.name,'<img style="width:100%;max-height:55vh;object-fit:contain" src="/fit/1800x1200/'+resource(v)+'">'+hint(x.date+' · '+x.dateSource+' · '+x.path),'关闭');return
+  }else if(tool==='选中整组'||tool==='查看人物'){
+   const keys=tool==='选中整组'?groups[v].ids:people.find(x=>x.id===v).ids
+   dialog.close();openScope('查看分组',{mode:'查看分组',ids:new Set(keys)})
+   selected=new Set(keys);selecting=true;refreshSelection();return
+  }else if(tool==='隐藏人物')await call('preferences',{person:v})
+  else if(tool==='重置人物和时间排除'){
+   if(!await ask(tool,hint('将恢复所有被隐藏的人物并清空回忆中的时间排除。')))return
+   await call('preferences',{reset:true})
+  }else if(tool==='检查合并'){
+   const pair=pairs[v]
+   const strip=[pair.a,pair.b].map(k=>'<div class="workRow">'+people.find(x=>x.id===k).ids.slice(0,6).map(id=>'<img width="64" src="/thumb/'+resource(id)+'">').join('')+'</div>').join('')
+   if(!await ask('确认是同一个人？',strip+hint('合并后可在人物页撤销。'),'确认合并'))return
+   await call('merge',{...pair,revision:peopleRev})
+  }else if(tool==='排除时间段'){
+   const a=await ask(tool,'从<input name="start" type="date" required>到<input name="end" type="date" required>')
+   if(!a)return
+   await call('preferences',a)
+  }else if(tool==='整组成册'||tool==='精选成册'){
+   const g=groups[v],items=tool==='整组成册'?g.ids:g.picks
+   const a=await ask('添加 '+items.length+' 张照片',input('name',g.name,'相册名'))
+   if(!a)return
+   await call('book',{name:a.name,...payload(items)})
+  }else if(tool==='检查并清理'){
+   const g=groups[v],keep=body.querySelector('input[name=keep'+v+']:checked').value
+   if(!await ask('确认移入电脑回收站？','<b>保留 '+E(row(keep).path)+'</b>'+g.ids.filter(k=>k!==keep).map(k=>hint('移入回收站 · '+row(k).path)).join('')+hint('合并收藏、虚拟相册和标签。回收站保留 30 天。不会删除手机和 U 盘上的文件。'),'确认清理'))return
+   await call('dedup',{keep,confirm:'TRASH_COPIES',...payload(g.ids)})
+  }else return
+  await saved()
+ }
+ document.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-tool],[data-scope]')
+  if(!b||writing||touring)return
+  const ids=b.closest('#fileMenu')?[filtered[viewIndex]?.id]:[...selected]
+  try{writing=true;await run(b.dataset.tool||b.dataset.scope,b.dataset.value,ids)}
+  catch(err){
+   if(dialog?.open)body.prepend(Object.assign(document.createElement('p'),{textContent:err.message,role:'alert'}))
+   else if($('#viewer').open)$('#details').textContent=err.message
+   else toast(err.message)
+  }finally{writing=false}
+ })
+ return state
+})()
+
 load();checkUpdates();
 </script></html>
-

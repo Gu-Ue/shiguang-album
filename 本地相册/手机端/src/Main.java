@@ -444,11 +444,12 @@ public class Main extends Activity {
   linkCard.setMinimumHeight(dp(54));
   LinearLayout.LayoutParams linkParams=new LinearLayout.LayoutParams(-1,-2);linkParams.topMargin=dp(14);
   body.addView(linkCard,linkParams);
+  TextView wifi=button("Wi-Fi 增量备份  ›",false,()->{d.dismiss();new Wireless(this).dialog();});
+  wifi.setMinimumHeight(dp(48));add(body,wifi,-1,-2,0,4);
   appearancePicker(body);
   LinearLayout safe=section(body,"手机空间");
   toolRow(safe,d,"手机保留",()->go(6));toolRow(safe,d,"疑似证件",()->go(5));toolRow(safe,d,"释放空间",this::spaceDialog);
   LinearLayout link=section(body,"离线浏览");
-  toolRow(link,d,"无线增量备份与恢复标记",()->new Wireless(this).dialog());
   toolRow(link,d,"导入离线包",this::pick);
   LinearLayout help=section(body,"使用帮助");
   toolRow(help,d,"使用教程",()->{root.post(this::tour);});
@@ -647,8 +648,14 @@ public class Main extends Activity {
   selectionBottom=row(false);selectionBottom.setBackgroundColor(surface);pad(selectionBottom,10,9);
   markSelected=icon(HEART,"加入个人收藏",this::selectFavorites);
   markSelected.setBackground(fill(pale,24));add(selectionBottom,markSelected,dp(48),dp(48),0,3);
-  removeKeep=button("取消保留",false,()->changeKeep(false));add(selectionBottom,removeKeep,0,dp(50),1,4);
-  addKeep=button("添加保留",true,()->changeKeep(true));add(selectionBottom,addKeep,0,dp(50),1,4);
+  TextView addBook=button("加入相册",false,()->new Books(this).add());
+  add(selectionBottom,addBook,0,dp(50),1,2);
+  removeKeep=button("取消保留",false,()->changeKeep(false));add(selectionBottom,removeKeep,0,dp(50),1,2);
+  addKeep=button("添加保留",true,()->changeKeep(true));add(selectionBottom,addKeep,0,dp(50),1,2);
+  for(TextView action:new TextView[]{addBook,removeKeep,addKeep}){
+   pad(action,2,2);action.setSingleLine();
+   action.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,TypedValue.COMPLEX_UNIT_SP);
+  }
   pad(removeKeep,3,6);pad(addKeep,3,6);
   selectionBottom.setVisibility(View.GONE);root.addView(selectionBottom);
   filter();
@@ -681,6 +688,7 @@ public class Main extends Activity {
     loadAreas(true);updateDocs(true);loadPeople(vault.people());
     Wireless wireless=new Wireless(this);
     wireless.send("127.0.0.1:18769","sync/"+id+"/marks",wireless.marks());
+    new Books(this).refresh(id);
     vault.get("sync/"+id+"/done/"+vault.list.size()+"/"+added,1024);
     ui(()->{clearPreviews();filter();note("");toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
    }catch(Exception e){
@@ -1142,18 +1150,24 @@ public class Main extends Activity {
   Dialog dlg=sectionDialog(4);
   LinearLayout body=row(true);pad(body,16,12);body.setBackgroundColor(bg);
   subHeader(body,dlg,"我的相册");
+  Books manager=new Books(this);
   Map<String,List<String>> books=new LinkedHashMap<>();
-  for(Vault.Item x:vault.list){
-   if(!x.category.isEmpty())books.computeIfAbsent("资料库 · "+x.category,k->new ArrayList<>()).add(x.id);
-   if(x.virtualAlbums!=null)for(int j=0;j<x.virtualAlbums.length();j++)
-    books.computeIfAbsent("相册 · "+x.virtualAlbums.optString(j),k->new ArrayList<>()).add(x.id);
+  for(Map.Entry<String,Set<String>> e:manager.all().entrySet())books.put("相册 · "+e.getKey(),new ArrayList<>(e.getValue()));
+  for(Vault.Item x:vault.list)if(!x.category.isEmpty())
+    books.computeIfAbsent("资料库 · "+x.category,k->new ArrayList<>()).add(x.id);
+  LinearLayout tools=row(false);
+  add(tools,button("＋ 新建相册",true,()->{dlg.dismiss();manager.create(Collections.emptyList());}),0,-2,1,3);
+  add(tools,button("同步相册",false,()->{dlg.dismiss();manager.request(true);}),0,-2,1,3);
+  body.addView(tools);
+  TextView status=text(manager.status(),13,muted,false);pad(status,6,4);body.addView(status);
+  if(!books.isEmpty()){
+   HorizontalScrollView bar=new HorizontalScrollView(this);LinearLayout names=row(false);bar.addView(names);
+   for(Map.Entry<String,List<String>> entry:books.entrySet()){
+    TextView item=button(entry.getKey()+"  "+entry.getValue().size(),false,()->{dlg.dismiss();setResults(4,entry.getKey(),entry.getValue());});
+    item.setSingleLine();item.setMaxWidth(dp(230));item.setEllipsize(TextUtils.TruncateAt.END);add(names,item,-2,-2,0,3);
+   }
+   body.addView(bar);
   }
-  if(!books.isEmpty())body.addView(button("虚拟相册和资料库  ›",false,()->{
-   String[] titles=books.keySet().toArray(new String[0]);
-   new AlertDialog.Builder(this).setTitle("虚拟相册和资料库").setItems(titles,(d,i)->{
-    dlg.dismiss();setResults(4,titles[i],books.get(titles[i]));
-   }).setNegativeButton("取消",null).show();
-  }));
   EditText input=new EditText(this);directorySearch(body,input,"搜索相册名或目录");
   ListView list=new ListView(this);list.setDivider(null);list.setSelector(new ColorDrawable(Color.TRANSPARENT));
   BaseAdapter items=new BaseAdapter(){
@@ -1850,6 +1864,7 @@ public class Main extends Activity {
    boolean good=false;
    try{vault.autoConnect();good=true;}catch(Exception ignored){}
    if(good)try{String old=docs.toString();updateDocs(true);if(!old.equals(docs.toString()))ui(()->{if(selection.active)refreshSelection();else if(tab>=5)filter();else adapter.updateVisible();});}catch(Exception ignored){}
+   if(good)new Books(this).refresh(null);
    if(good)try{loadAreas(true);}catch(Exception ignored){}
    if(good)try{loadPeople(vault.people());}catch(Exception ignored){}
    final boolean ok=good;
@@ -1974,6 +1989,7 @@ public class Main extends Activity {
       if(automatic)network=vault.autoConnect();
       else{vault.connect(host,code);network=Tunnel.overlay(host)?"Tailscale":"局域网";}
       connected=true;
+      new Books(this).refresh(null);
       ui(()->{online=true;ip.setText(vault.address());pin.setText("");state.setText("电脑已连接 · "+network);hint.setText(sync?"正在核对离线预览…":"现在可以查看原图和视频。");
        settings.setVisibility(View.GONE);more.setVisibility(View.VISIBLE);more.setText("更换电脑或网络  ›");main.setText("更新离线预览");retry.setText("检查连接");});
       if(sync){
@@ -2857,10 +2873,10 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","电脑点「连接手机」开启只读连接，首次填地址和配对码。异地时两端接入同一 Tailscale 网络。数据线同步会保留手机原件。",()->filters.getChildAt(4)),
+   new Tip("相册管理","电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->filters.getChildAt(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
-   new Tip("按目录浏览","在「相册」里按原文件夹浏览。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),
+   new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),
    new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑上操作。",()->filters.getChildAt(2)),
    new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
    new Tip("批量保留","长按照片后滑动连选，滑回可缩短范围，靠近上下边缘自动滚动。从已选照片起滑可取消一段。也可先点「选择」再横滑。",()->chooseButton),

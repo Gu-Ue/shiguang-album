@@ -78,4 +78,5 @@ devices.json
 !/.github/workflows/album.yml
 !/本地相册/studio.html
 !/本地相册/手机端/src/Wireless.java
+!/本地相册/手机端/src/Books.java
 !/本地相册/手机端/src/ShareFile.java

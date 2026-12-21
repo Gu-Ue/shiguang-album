@@ -17,6 +17,7 @@ mod compare;
 mod slides;
 mod panels;
 mod ui;
+mod work;
 mod viewer;
 mod video_host;
 mod media_foundation;
@@ -127,6 +128,8 @@ struct Photo {
     search: String,
     screen: bool,
     no_memory: bool,
+    notes: Value,
+    category: String,
 }
 fn is_screenshot(name: &str, album: &str) -> bool {
     let leaf = album.rsplit('/').next().unwrap_or("").to_lowercase();
@@ -159,6 +162,8 @@ impl Photo {
         )
         .to_lowercase();
         Self {
+            notes: v["notes"].clone(),
+            category: st(&v["category"]),
             no_memory: flag(&v["noMemory"]),
             screen: !video && is_screenshot(&name, v["album"].as_str().unwrap_or_default()),
             key: name.encode_utf16().chain([0]).collect(),
@@ -315,7 +320,10 @@ struct LayoutData {
 #[derive(Default)]
 struct Dialog {
     cross: Value,
-    usb_tab: bool,
+    phone_tab: usize,
+    option: usize,
+    choice: String,
+    extra: String,
     kind: String,
     text: String,
     filter: String,
@@ -368,6 +376,7 @@ struct App {
     theme: usize,
     inside: bool,
     dialog: Dialog,
+    work: work::Tools,
     msg: String,
     until: Instant,
     busy: String,
@@ -578,6 +587,7 @@ impl App {
             theme: n(&pref["theme"]).min(2),
             inside: flag(&pref["inside"]),
             dialog: Default::default(),
+            work: Default::default(),
             msg: empty(),
             until: now,
             busy: empty(),
@@ -637,7 +647,7 @@ impl App {
         self.guide_video = flag(&v["guideVideo"]);
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
         if !arr(&v["missing"]).is_empty() && !same_album {
-            self.say("部分离线模型缺失，请在整理中心查看清单");
+            self.say("部分离线模型缺失，请在相册管理查看清单");
         }
         self.favorites = arr(&v["favorites"]).iter().map(st).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
@@ -672,6 +682,7 @@ impl App {
             })
         }
         self.images.refresh_grid(same_album);
+        self.client.post("studio", json!({"action":"overview","client":"native"}));
         self.rebuild();
     }
     fn order(&self) -> usize {
@@ -706,7 +717,9 @@ impl App {
                 && (self.mode != Videos || p.video)
                 && (self.mode != Favorites || self.favorites.contains(&p.id))
                 && (self.mode != Docs || self.docs.contains(&p.id))
-                && terms.iter().all(|term| term.matches(p, &self.favorites))
+                && self.work.matches(p, &self.favorites)
+                && terms.iter().all(|term| term.matches(p, &self.favorites)
+                    || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s)))
         };
         self.filtered = if let Some(rank) = &self.rank {
             rank.iter()
@@ -714,7 +727,7 @@ impl App {
                 .filter(ok)
                 .take(60)
                 .collect()
-        } else if terms.is_empty() && self.folder.is_empty() && self.album.is_empty()
+        } else if self.work.scope.is_empty() && terms.is_empty() && self.folder.is_empty() && self.album.is_empty()
             && self.person.is_empty() && !matches!(self.mode, Videos | Docs | Favorites)
         {
             self.orders[self.order()].clone()
@@ -737,6 +750,7 @@ impl App {
         self.selecting = false;
     }
     fn go(&mut self, m: Mode) {
+        self.work.clear_scope();
         self.mode = m;
         self.searching = false;
         self.folder.clear();
@@ -766,7 +780,7 @@ impl App {
                 b["versions"] = row_versions(&self.trash, "trashId", "trashVersion");
             } else if k == "cross-review" && b["action"] == "remove" {
                 b["versions"] = row_versions(&self.dialog.cross["items"], "key", "version");
-            } else if matches!(k, "organize" | "favorites" | "move" | "delete" | "person-sample" | "person-correct") {
+            } else if matches!(k, "studio" | "favorites" | "move" | "delete" | "person-sample" | "person-correct") {
                 b["versions"] = selected_versions(&self.images.versions, &b);
             }
             if b["versions"].is_object() {
@@ -878,6 +892,7 @@ impl App {
                     self.say(if added {"已加入个人收藏"} else {"已取消收藏"});
                     self.until = Instant::now() + Duration::from_millis(1050);
                 }
+                "studio" => self.work_response(v),
                 "guide-video" => self.say("已打开演示视频"),
                 "similar" => self.show_similar(&v),
                 "visual" => {
@@ -938,6 +953,9 @@ impl App {
                     && n(&self.groups["done"]) < n(&self.groups["total"])
                 {
                     self.client.get("people")
+                }
+                if self.work.running && self.busy.is_empty() {
+                    self.client.post("studio",json!({"action":"status","client":"native"}));
                 }
                 if self.dialog.kind == "相册管理" {
                     self.client.get("backup-status")

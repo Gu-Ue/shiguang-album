@@ -54,6 +54,46 @@ class Library(unittest.TestCase):
         self.assertEqual(len(a.INDEX),2)
         self.assertEqual(a.favorite_ids(),[k])
 
+    def test_book_sync_and_restore(self):
+        import books,studio,shutil
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        before=self.src.read_bytes()
+        self.assertTrue(studio.handle(a,dict(action='book',name='空相册'))['ok'])
+        self.assertEqual(books.snapshot(a),{'空相册':[]})
+        self.assertEqual(books.add(a,{'手机':[k]},'局域网')['changed'],1)
+        self.assertEqual(books.add(a,{'手机':[k]},'局域网')['changed'],0)
+        self.assertTrue(studio.handle(a,dict(action='book',name='电脑',ids=[k],versions={k:r['version']}))['ok'])
+        with self.assertRaises(ValueError):books.add(a,{'未执行':[k],'失效':['absent']},'局域网')
+        self.assertEqual(books.snapshot(a),{'空相册':[],'手机':[k],'电脑':[k]})
+        self.assertEqual(studio.handle(a,dict(action='overview'))['bookSync']['source'],'局域网')
+        self.assertTrue(studio.handle(a,dict(action='undo'))['ok'])
+        self.assertEqual(books.snapshot(a),{'空相册':[],'手机':[k]})
+        self.assertEqual(self.src.read_bytes(),before)
+        shutil.copytree(self.root/'A',self.usb/'A')
+        f=recovery.save(self.data,self.usb,{r['path']:r['sha256']})
+        dest=self.base/'restored'
+        self.assertEqual(recovery.restore(f,recovery.key(self.data),dest),1)
+        self.assertEqual(books.snapshot(self.open(dest,dest/'本地相册/数据')),books.snapshot(a))
+
+    def test_desktop_actions_return_after_saving(self):
+        import studio
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        row=dict(ids=[k],versions={k:r['version']})
+        def send(action,**kw):
+            return studio.handle(a,dict(action=action,client='desktop',**kw))
+        self.assertEqual(send('fileInfo',**row)['sha256'],r['sha256'])
+        self.assertTrue(send('edit',field='tags',value=['旅行'],**row)['ok'])
+        self.assertTrue(send('edit',field='date',value='2021-02-14',**row)['ok'])
+        self.assertTrue(a.INDEX[k]['date'].startswith('2021-02-14'))
+        self.assertTrue(send('undo')['ok'])
+        self.assertEqual(a.INDEX[k]['date'],r['date'])
+        self.assertTrue(send('smart',title='资料',filter=dict(chat=True,query='图片'))['ok'])
+        self.assertTrue(send('overview')['smart']['资料']['chat'])
+        self.assertTrue(send('preferences',start='2021-02-13',end='2021-02-18')['ok'])
+        self.assertIn('groups',send('duplicates'))
+
     def test_recovery(self):
         import shutil
         a=self.app
@@ -141,7 +181,7 @@ class Library(unittest.TestCase):
         versions={k:v['version'] for k,v in a.INDEX.items()}
         studio.edit(a,dict(ids=[other],versions=versions,field='albums',value=['春天']))
         a.set_favorites(dict(ids=[other],versions=versions,value=True))
-        studio.dedup(a,dict(ids=list(a.INDEX),versions=versions,keep=k,confirm='TRASH_COPIES'))
+        self.assertTrue(studio.handle(a,dict(action='dedup',ids=list(a.INDEX),versions=versions,keep=k,confirm='TRASH_COPIES'))['ok'])
         self.assertEqual(list(a.INDEX),[k])
         self.assertEqual(a.favorite_ids(),[k])
         self.assertEqual(a.INDEX[k]['notes']['albums'],['春天'])
@@ -188,6 +228,8 @@ class Library(unittest.TestCase):
         body.update(offset=100)
         result=wireless.receive(a,st,'chunk',body,data[100:])
         self.assertEqual(result['verified'],h)
+        # A lost connection between the final chunk and /finish must not strand an unindexed file.
+        self.assertEqual(wireless.receive(a,st,'plan',[[h,n]])[h],n)
         wireless.receive(a,st,'finish',{})
         self.assertEqual(len(a.INDEX),2)
         self.assertEqual(wireless.receive(a,st,'plan',[[h,n]])[h],n)

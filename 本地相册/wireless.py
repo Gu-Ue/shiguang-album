@@ -23,6 +23,12 @@ def permitted(state,local,remote):
             and lan(local) and lan(remote))
 
 
+def book_access(state,local,remote):
+    from types import SimpleNamespace
+    return bool(getattr(state,'books_allowed',False) and not getattr(state,'sync_job',None)
+                and permitted(SimpleNamespace(upload_until=float('inf')),local,remote))
+
+
 def headers_ok(handler,state):
     token=handler.headers.get('Authorization','')
     return (not handler.headers.get('Origin') and not handler.headers.get('Transfer-Encoding')
@@ -69,11 +75,17 @@ def receive(app,state,action,body,raw=b''):
     folder.mkdir(exist_ok=True)
     if action=='finish':
         app.scan()
+        state.unsynced_files=False
         state.refresh()
         return dict(ok=True,count=len(app.INDEX))
     if action=='marks':return marks(app,body)
     if action=='plan':
         if not isinstance(body,list) or len(body)>1000:raise ValueError('清单过大')
+        # A session may have completed several files before losing the link.
+        # Publish them before returning offsets for another batch or retry.
+        if getattr(state,'unsynced_files',False):
+            app.scan()
+            state.unsynced_files=False
         existing={}
         for r in app.INDEX.values():existing.setdefault(r.get('sha256'),[]).append(r)
         return {confirm(app,h,n):offset(app,h,n,folder,existing) for h,n in body}
@@ -108,7 +120,11 @@ def receive(app,state,action,body,raw=b''):
         and not original.startswith('.') and Path(original).suffix.lower()==suffix
         and not re.search(r'[<>:"/\\|?*\x00-\x1f]',original)):
         name=original
-        if (dest/name).exists():name=Path(name).stem+'_'+h[:12]+suffix
+        current=dest/name
+        if current.exists():
+            if current.resolve()!=current or not current.is_file():raise ValueError('原件路径异常')
+            with current.open('rb') as f:same=hashlib.file_digest(f,'sha256').hexdigest()==h
+            if not same:name=Path(name).stem+'_'+h[:12]+suffix
     target=dest/name
     if target.resolve()!=target:raise ValueError('原件路径异常')
     if target.exists():
@@ -121,6 +137,7 @@ def receive(app,state,action,body,raw=b''):
             os.utime(tmp,(modified,modified))
         if any((app.DATA/'已删除指纹').glob(h+'.*.skip')):raise ValueError('已被删除，请重新核对')
         tmp.rename(target)
+    state.unsynced_files=True
     return dict(offset=end,verified=h)
 
 
@@ -129,20 +146,31 @@ def post(handler,app):
     if not headers_ok(handler,state):return handler.reply(status=401)
     path=handler.path
     sync=getattr(state,'sync_job','')
-    local=handler.server.server_address[0]
+    local=getattr(handler.server,'local_ip','') or handler.server.server_address[0]
     parts=path.split('/')
-    usb=bool(sync and local=='127.0.0.1' and path=='/sync/'+sync+'/marks' and not hasattr(state,'review'))
-    if not usb and not permitted(state,local,handler.client_address[0]):return handler.reply(status=403)
+    usb=bool(sync and local=='127.0.0.1' and path in ('/sync/'+sync+'/marks','/sync/'+sync+'/books') and not hasattr(state,'review'))
+    peer=handler.client_address[0]
+    def allowed():
+        if usb:return True
+        if path=='/books':return book_access(state,local,peer)
+        return permitted(state,local,peer)
+    if not allowed():return handler.reply(status=403)
     try:
         length=int(handler.headers['Content-Length'])
         if not 0<length<=MAX:raise ValueError()
         raw=handler.rfile.read(length)
         if len(raw)!=length:raise ValueError()
         with LOCK:
-            if usb:
-                state.last_request=time.monotonic()
-                return handler.reply(marks(app,json.loads(raw)))
-            if not permitted(state,local,handler.client_address[0]):return handler.reply(status=403)
+            if not allowed():return handler.reply(status=403)
+            if usb:state.last_request=time.monotonic()
+            if path=='/books' or usb and path.endswith('/books'):
+                import books
+                result=books.add(app,json.loads(raw),'数据线' if usb else '局域网')
+                state.refresh()
+                state.book_time=time.strftime('%H:%M')
+                return handler.reply(result)
+            if usb:return handler.reply(marks(app,json.loads(raw)))
+            state.last_seen=time.monotonic()
             if len(parts) in (8,9) and parts[2]=='chunk':
                 body=dict(hash=parts[3],size=int(parts[4]),offset=int(parts[5]),ext=parts[6],mtime=int(parts[7]))
                 if len(parts)==9:
@@ -150,7 +178,20 @@ def post(handler,app):
                     body['name']=unquote_plus(parts[8])
             elif len(parts)==3 and parts[2] in ('plan','marks','finish'):body=json.loads(raw)
             else:raise ValueError()
-            result=receive(app,state,parts[2],body,raw)
+            op=parts[2]
+            result=receive(app,state,op,body,raw)
+            if op=='plan':
+                need=sum(0<=result[h]<n for h,n in body)
+                state.progress=f'已比对本批 {len(body)} 项，需传 {need} 项'
+            elif op=='chunk':
+                pos=result['offset']
+                if result.get('verified'):
+                    state.received=getattr(state,'received',0)+1
+                    state.progress=f'已校验 {state.received} 项，等待下一项'
+                else:
+                    state.progress=f"正在接收 · 当前文件 {pos*100//body['size']}% · 已校验 {getattr(state,'received',0)} 项"
+            elif op=='finish':
+                state.progress='导入完成 · 本次接收已校验 '+str(getattr(state,'received',0))+' 项'
             return handler.reply(result)
     except (ValueError,KeyError,TypeError,OSError):
         return handler.reply(dict(error='本次传输未通过，请重新核对清单'),status=409)

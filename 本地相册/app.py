@@ -450,9 +450,9 @@ class Handler(BaseHTTPRequestHandler):
             path=address.path
             expected=urllib.parse.parse_qs(address.query,keep_blank_values=True).get('v',[None])[0]
             if path == '/api/session':return self.page_connection()
-            if path=='/studio':
+            if path=='/tools':
                 return self.serve_file(APP/'studio.html','text/html; charset=utf-8')
-            if path == '/':
+            if path in ('/','/studio'):
                 with LOCK:start_search()
                 return self.serve_file(APP/'index.html','text/html; charset=utf-8')
             if path == '/api/people' and ENGINE:
@@ -554,19 +554,14 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
-            if self.path in ('/api/studio','/api/organize'):
+            if self.path=='/api/studio':
                 import studio
                 with LOCK:
                     if not READY or SCANNING and body.get('action') not in ('status','overview'):
                         raise ValueError('正在扫描，请稍候')
-                    if self.path=='/api/organize':
-                        studio.selection=dict(body.get('versions',{}))
-                        if ROOT!=APP.parent or DATA!=APP/'数据':raise ValueError('请在正式相册打开整理中心')
-                        runner=os.environ.get('ALBUM_QT_PYTHON',sys.executable)
-                        args=[runner]+(['-I','-S'] if (APP/'桌面端/runtime/PySide6').is_dir() else [])
-                        subprocess.Popen(args+[str(APP/'桌面端/desktop.py'),'--studio'],creationflags=0x08000000)
-                        return self.send_json(dict(ok=True))
                     result=studio.handle(sys.modules[__name__],body)
+                    if body.get('client')=='native':
+                        result=dict(result,operation=body.get('action',''))
                 return self.send_json(result)
             if self.path=='/api/guide-video':
                 return self.send_json(play_guide())

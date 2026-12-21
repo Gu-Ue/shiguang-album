@@ -16,11 +16,11 @@ import sqlite3
 from PIL import Image, ImageOps, ImageDraw,ImageFont
 
 import catalog
+import books
 import insights
 import file_versions as fv
 import album_batch
 
-selection={}
 task={}
 task_lock=threading.Lock()
 
@@ -40,15 +40,18 @@ def overview(app):
     with catalog.connect(app.DATA) as db:
         cfg=catalog.setting(db,'preferences',{})
         smart=catalog.setting(db,'smart',{})
+        titles=catalog.setting(db,'books',[])
+        synced=catalog.setting(db,'lastBookSync',{})
         data={h:json.loads(b) for h,b in db.execute('SELECT digest,body FROM analysis')}
         undo=db.execute('SELECT kind FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
     protected=set(app.document_ids())
     stats={k:{name:value for name,value in data[x['sha256']].items()
               if name!='ocr' or k not in protected and x.get('category') in ('截屏','票据','文档')}
            for k,x in app.INDEX.items() if x.get('sha256') in data}
-    return dict(smart=smart,prefs=cfg,stats=stats,missing=insights.check(app.DATA),
+    return dict(smart=smart,prefs=cfg,stats=stats,bookNames=titles,bookSync=synced,
+                indexed=len(app.INDEX),hashed=sum(bool(x.get('sha256')) for x in app.INDEX.values()),
+                models=len(insights.MODELS),missing=insights.check(app.DATA),
                 undo=undo[0] if undo else '',job=insights.state,task=task,
-                selected=[k for k,v in selection.items() if app.INDEX.get(k,{}).get('version')==v],
                 uploads=bool(getattr(hubstate(),'upload_until',0)>time.monotonic()))
 
 
@@ -169,7 +172,7 @@ def undo(app):
             if not value['was'] and value['want']:
                 app.save_json(app.DATA/'个人收藏.json',sorted(stars-{value['fav']}))
         if 'notes' in value:assign(db,value['notes'])
-        for field in ('smart','preferences'):
+        for field in ('smart','preferences','books'):
             if field in value:catalog.put(db,field,value[field])
         db.execute('DELETE FROM undo WHERE seq=?',(r[0],))
     if value.get('restore'):app.scan()
@@ -186,7 +189,8 @@ def write_settings(app,body):
             if not title:raise ValueError('请填写相册名')
             if body.get('remove'):cfg.pop(title,None)
             else:
-                cfg[title]={k:clean(body['filter'].get(k,''),300) for k in ('query','mode','start','end','rating','album','tag')}
+                cfg[title]={k:clean(body['filter'].get(k,''),300) for k in ('query','mode','start','end','rating','album','tag','category','folder')}
+                cfg[title]['chat']=body['filter'].get('chat') is True
         elif body.get('reset'):
             cfg={}
         elif 'person' in body:
@@ -275,11 +279,35 @@ def handle(app,body):
     action=body.get('action')
     if action=='status':return dict(job=insights.state,task=task)
     if action=='overview':return overview(app)
+    if action=='book':
+        title=books.title(body['name'])
+        if body.get('ids'):rows(app,body)
+        return books.add(app,{title:body.get('ids',[])})
+    if action=='fileInfo':
+        selected=rows(app,body)
+        if len(selected)!=1:raise ValueError('请选择一项')
+        x=next(iter(selected.values()))
+        return dict(id=x['id'],sha256=x.get('sha256',''),path=x['path'])
     if action=='edit':edit(app,body)
     elif action=='undo':undo(app)
     elif action in ('smart','preferences'):write_settings(app,body)
     elif action=='dedup':dedup(app,body)
-    elif action=='duplicates':return dict(groups=insights.clusters(app.INDEX,overview(app)['stats'],app.favorite_ids()))
+    elif action=='duplicates':
+        groups=insights.clusters(app.INDEX,overview(app)['stats'],app.favorite_ids())
+        if body.get('client') in ('native','desktop'):
+            seen={k for g in groups for k in g['ids']}
+            latest={}
+            for x in sorted(app.INDEX.values(),key=lambda row:row['date'],reverse=True):
+                if x['id'] in seen or x['video'] or x.get('category') or x.get('dateSource')!='拍摄时间':continue
+                when=datetime.fromisoformat(x['date'])
+                last=latest.get(x['album'])
+                if last and (last[0]-when).total_seconds()<=5:
+                    group=last[1]
+                    if len(group['ids'])==1:groups.append(group)
+                    group['ids'].append(x['id'])
+                else:group=dict(type='连续拍摄',ids=[x['id']])
+                latest[x['album']]=(when,group)
+        return dict(groups=groups)
     elif action=='events':return dict(groups=insights.events(app.DATA,app.INDEX,overview(app)['stats'],app.favorite_ids()))
     elif action=='people':return app.people.suggestions(app.INDEX.copy())
     elif action=='merge':app.people.merge_suggestion(app.INDEX.copy(),body)
@@ -301,6 +329,6 @@ def handle(app,body):
         if not st:raise ValueError('请先在「连接手机」中开启局域网')
         import phone_control
         if not phone_control.hub.host or phone_control.b.overlay_ip(phone_control.hub.host):raise ValueError('导入只允许局域网')
-        st.upload_until=time.monotonic()+1800 if body.get('enable') else 0
+        phone_control.hub.handle(dict(action='receive' if body.get('enable') else 'pause'),app.REVISION)
     else:raise ValueError('不支持的操作')
     return dict(ok=True)
