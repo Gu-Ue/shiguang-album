@@ -19,6 +19,7 @@ mod panels;
 mod ui;
 mod work;
 mod aurora;
+mod motion;
 mod viewer;
 mod video_host;
 mod media_foundation;
@@ -386,6 +387,7 @@ struct App {
     last: Instant,
     phone_at: Instant,
     view: Option<usize>,
+    orientation: viewer::Orientation,
     zoom: f32,
     pan: Vec2,
     face: Option<Rect>,
@@ -522,6 +524,7 @@ impl App {
             last: now,
             phone_at: now,
             view: None,
+            orientation: Default::default(),
             zoom: 1.,
             pan: Vec2::ZERO,
             face: None,

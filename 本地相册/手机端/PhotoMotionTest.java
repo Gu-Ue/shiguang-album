@@ -6,6 +6,11 @@ public class PhotoMotionTest {
  static void near(float a,float b){check(Math.abs(a-b)<.001f);}
  public static void main(String[] args){
   PhotoMotion m=new PhotoMotion();
+  m.beginTwist(0,120);m.twist(30,120);check(m.quarterTurn(42)==0);
+  m.twist(89,112);check(m.quarterTurn(42)==1);
+  m.beginTwist(-170,120);m.twist(113,110);check(m.quarterTurn(42)==-1);
+  m.beginTwist(0,120);m.twist(60,72);m.twist(82,120);check(m.quarterTurn(42)==0);
+  m.beginTwist(0,20);m.twist(90,20);check(m.quarterTurn(42)==0);
   m.begin(120,50,-20);m.pinch(240,64,-30);
   near(m.scale,2);near(m.x,-36);near(m.y,10);
   m.pinch(120,50,-20);near(m.scale,1);near(m.x,0);near(m.y,0);

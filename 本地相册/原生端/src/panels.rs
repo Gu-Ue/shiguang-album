@@ -985,7 +985,9 @@ impl App {
         }
         let k = self.dialog.kind.clone();
         let mut close = false;
-        let result=Modal::new(Id::new(("panel",&k))).frame(Frame::window(&c.style()).inner_margin(22)).show(c,|u|{
+        let alpha=motion::enter(c,Id::new(("panel entrance",&k)));
+        let result=Modal::new(Id::new(("panel",&k))).frame(Frame::window(&c.style()).inner_margin(22).multiply_with_opacity(alpha)).show(c,|u|{
+            u.multiply_opacity(alpha);
  if matches!(k.as_str(),"添加到人物"|"归到其他人物") {
      close=self.choose_people(u,&k);
      return;

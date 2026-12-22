@@ -62,7 +62,7 @@ const STEPS:&[Step]=&[
 ("筛选","组合搜索","点击右上角「搜索」。输入文件名、日期、文件夹或类型，例如「长隆 视频」。空格分开的条件需要同时满足，点「清除」重置。"),
 ("画面搜索","按画面内容查找","打开「画面搜索」，可以用自然语言描述想找的内容。也可以先进入一个相册，点「在这里搜画面」缩小范围。"),
 ("描述","试试描述一张照片","输入「海边日落」「猫」或「多人合照」，按回车。结果按相似程度排列。新导入照片要等本机分析完成才能搜到。"),
-("预览","翻页、缩放和收藏","左右键翻页，滚轮放大后可拖动，点击底部百分比还原。按 F 或点爱心收藏照片。在视频播放时，F 用于切换全屏。"),
+("预览","翻页、缩放和收藏","左右键翻页，滚轮放大后可拖动，点底部「旋转」或「镜像」仅改变查看方向，点百分比还原。按 F 或点爱心收藏。在视频播放时，F 用于切换全屏。"),
 ("打开并选中文件","定位电脑原件","点击「打开并选中文件」，在资源管理器里定位到原件。打开「详情」还能看日期、大小和路径，也可复制路径。"),
 ("框选人脸","补上漏识别的人","点击「框选人脸」，拖动框住整张脸，再点「创建人物」输入名字。同名时留意合并提示。分组不会移动原文件。"),
 ("添加到人物","一张合照，多个人物","点「添加到人物」，按名字搜索或选择头像，可同时勾选多人，最后确认归组。已有的人物分组也会保留。"),
@@ -238,11 +238,13 @@ impl App {
         let size = c.memory(|m| m.area_rect(id)).map_or(vec2(468., 300.), |r| r.size());
         let offset = guide_position(screen, target, size) - screen.center();
         let mut go = i;
+        let alpha=motion::enter(c,id.with("entry"));
         let result = Modal::new(id)
             .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
-            .frame(Frame::window(&c.style()).inner_margin(22))
+            .frame(Frame::window(&c.style()).inner_margin(22).multiply_with_opacity(alpha))
             .backdrop_color(Color32::TRANSPARENT)
             .show(c, |u| {
+                u.multiply_opacity(alpha);
                 u.set_width(422.);
                 u.spacing_mut().item_spacing = vec2(7., 12.);
                 crate::ui::toolbar(u, |u| {

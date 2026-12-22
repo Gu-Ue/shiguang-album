@@ -29,7 +29,9 @@ pub(crate) fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerRe
     )
 }
 fn search_field(ui: &mut Ui, value: &mut String, hint: &str, outer_width: f32) -> Response {
-    ui.add(line_field(ui, value, hint, outer_width))
+    let r=ui.add(line_field(ui, value, hint, outer_width));
+    motion::focus(ui,&r);
+    r
 }
 pub(crate) fn line_field<'a>(ui: &Ui, value: &'a mut String, hint: &str, outer_width: f32) -> TextEdit<'a> {
     // The first control determines the row height. Match the adjacent buttons
@@ -74,8 +76,10 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
         16
     };
     p.rect_filled(r, round, ui.visuals().faint_bg_color);
-    let key = images.versioned(key);
-    if let Some((id, size)) = images.image(format!("/thumb/{key}")) {
+    let path=images.resource("/thumb/",key);
+    let pending=images.previews.active();
+    let preview_key=pending.then(||Id::new(&path));
+    if let Some((id, size)) = images.image(path) {
         let mut crop = r.size() * (size / r.size()).min_elem();
         let mut center = size * 0.5;
         if let Some(b) = face {
@@ -87,8 +91,11 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
         crop = crop.min(size);
         center = (center - crop * 0.5).max(Vec2::ZERO).min(size - crop) + crop * 0.5;
         let uv = Rect::from_center_size((center / size).to_pos2(), crop / size);
-        p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(id, uv));
-    } else if images.failed(&format!("/thumb/{key}")) {
+        let tint=preview_key.map_or(Color32::WHITE,|key|{
+            Color32::WHITE.gamma_multiply(images.previews.draw(ui,r,key,true))
+        });
+        p.add(egui::epaint::RectShape::filled(r, round, tint).with_texture(id, uv));
+    } else if images.failed(&images.resource("/thumb/",key)) {
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -96,6 +103,9 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
             FontId::proportional(13.),
             ui.visuals().weak_text_color(),
         );
+    } else {
+        let stamp=preview_key.unwrap_or_else(||Id::new(images.resource("/thumb/",key)));
+        images.previews.draw(ui,r,stamp,false);
     }
 }
 fn count_label(u: &mut Ui, label: String) {
@@ -113,6 +123,12 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
     let (r, _) = u.allocate_exact_size(vec2(u.available_width(), 42.), Sense::hover());
     u.painter().rect_filled(r, 11, u.visuals().extreme_bg_color);
     let w = (r.width() - 8.) / text.len() as f32;
+    let x=motion::slide(u.ctx(),u.id().with(("segment",text)),active as f32);
+    let moving=x!=active as f32;
+    if active<text.len(){
+        let pill=Rect::from_min_size(r.min+vec2(4.+w*x,4.),vec2(w,34.));
+        u.painter().rect_filled(pill,8,accent(u).gamma_multiply(if moving{0.32}else{1.}));
+    }
     let mut click = None;
     for (i, t) in text.iter().enumerate() {
         let b = Rect::from_min_size(r.min + vec2(4. + w * i as f32, 4.), vec2(w, 34.));
@@ -120,20 +136,15 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
             .interact(b, u.id().with(("opt", *t)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let on = active == i;
-        if on || resp.hovered() {
-            u.painter().rect_filled(
-                b,
-                8,
-                if resp.is_pointer_button_down_on() && !on {
-                    accent(u).gamma_multiply(0.3)
-                } else if on {
-                    accent(u)
-                } else {
-                    u.visuals().widgets.hovered.weak_bg_fill
-                },
-            );
+        if !on && !moving && resp.hovered() {
+            u.painter().rect_filled(b,8,if resp.is_pointer_button_down_on() {
+                accent(u).gamma_multiply(0.3)
+            }else{u.visuals().widgets.hovered.weak_bg_fill});
         }
-        let fg = if on {
+        if resp.has_focus() {
+            u.painter().rect_stroke(b.expand(2.),9,Stroke::new(1.5_f32,accent(u)),StrokeKind::Inside);
+        }
+        let fg = if on && !moving {
             if u.visuals().dark_mode {
                 u.visuals().extreme_bg_color
             } else {
@@ -215,6 +226,17 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
         ui.visuals().text_color()
     };
     let color=if !aurora && active {accent(ui)}else{color};
+    // Move the paint in scroll-local coordinates. Labels and hit boxes stay put.
+    let mut moving=p.clone();
+    let capsule=if active{
+        let y=r.top()-ui.max_rect().top();
+        let dy=motion::slide(ui.ctx(),Id::new("sidebar capsule"),y)-y;
+        if dy.abs()>0.5{moving.multiply_opacity(0.40)}
+        r.translate(vec2(0.,dy))
+    }else{r};
+    {
+    let p=&moving;
+    let r=capsule;
     if active && aurora {
         let palette=if ui.visuals().dark_mode {
             [Color32::from_rgb(26,96,145),Color32::from_rgb(72,70,169),Color32::from_rgb(117,63,173)]
@@ -239,6 +261,7 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
     }
     if active && !aurora {
         p.rect_filled(Rect::from_center_size(r.left_center()+vec2(3., 0.), vec2(3., 17.)), 2, accent(ui));
+    }
     }
     let text = p.with_clip_rect(r.intersect(ui.clip_rect()));
     if let Some(count) = count {
@@ -283,6 +306,7 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
 }
 impl App {
     pub fn draw(&mut self, c: &Context) {
+        self.images.previews.tick(c.cumulative_pass_nr());
         self.focus_rect = None;
         let dark = c.style().visuals.dark_mode;
         let bg = if dark {
@@ -713,6 +737,7 @@ impl App {
                     }
                 }
                 let menu = u.menu_button("\u{e9e9}  视图", |ui| {
+                    ui.multiply_opacity(motion::enter(ui.ctx(),Id::new("display motion")));
                     ui.set_width(312.);
                     ui.spacing_mut().item_spacing.y = 10.;
                     if list {
@@ -934,7 +959,11 @@ impl App {
             });
         }
         if self.selecting {
+            let t=motion::enter(u.ctx(),Id::new("selection rise"));
+            let layer=u.layer_id();
+            let start=(t<1.).then(||u.ctx().graphics_mut(|g|g.entry(layer).next_idx()));
             let row = u.horizontal_wrapped(|ui| {
+                ui.multiply_opacity(t);
                 let compact = ui.available_width() < 820.;
                 ui.spacing_mut().item_spacing.x = if compact { 5. } else { 8. };
                 ui.spacing_mut().button_padding = vec2(if compact { 7. } else { 12. }, 6.);
@@ -974,6 +1003,14 @@ impl App {
                     self.tools(ui, false)
                 }
             });
+            if let Some(first)=start {
+                let raw=1.-(1.-t).sqrt();
+                let shift=emath::TSTransform::from_translation(vec2(0.,(1.-motion::pop(raw))*12.));
+                u.ctx().graphics_mut(|g|{
+                    let paint=g.entry(layer);
+                    paint.transform_range(first,paint.next_idx(),shift);
+                });
+            }
             self.mark("批量", row.response.rect);
         }
     }
@@ -1139,6 +1176,8 @@ impl App {
         ui.vertical_centered(|u| {
             if show_icon {
                 let (r, _) = u.allocate_exact_size(Vec2::splat(56.), Sense::hover());
+                aurora::spark(u.painter(),r.right_top()+vec2(1.,6.),7.,accent(u));
+                aurora::spark(u.painter(),r.left_bottom()-vec2(0.,9.),4.,accent(u).gamma_multiply(0.6));
                 u.painter().circle_filled(r.center(), 28., accent(u).gamma_multiply(0.1));
                 u.painter().text(r.center(), Align2::CENTER_CENTER, icon, FontId::proportional(26.), accent(u));
                 u.add_space(4.);

@@ -150,6 +150,7 @@ struct Animation {
     texture: Option<TextureHandle>,
 }
 pub struct Images {
+    pub previews: motion::Previews,
     pub versions: HashMap<String, String>,
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
@@ -167,11 +168,18 @@ pub struct Images {
 }
 impl Images {
     pub fn versioned(&self, key: &str) -> String {
-        if key.starts_with("review-") {
-            return key.into();
-        }
-        let stamp = self.versions.get(key).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("unknown");
-        format!("{key}?v={stamp}")
+        self.resource("", key)
+    }
+    // Keep the hot thumbnail path to one allocation, even with a version suffix.
+    pub fn resource(&self, prefix: &str, key: &str) -> String {
+        let stamp = if key.starts_with("review-") { None } else {
+            Some(self.versions.get(key).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("unknown"))
+        };
+        let mut path=String::with_capacity(prefix.len()+key.len()+stamp.map_or(0, |s|s.len()+3));
+        path.push_str(prefix);
+        path.push_str(key);
+        if let Some(s)=stamp {path.push_str("?v=");path.push_str(s);}
+        path
     }
     pub fn new(ctx: Context) -> Self {
         Self::with_workers(ctx, 3)
@@ -212,6 +220,7 @@ impl Images {
             rx,
             pending: Default::default(),
             fail: Default::default(),
+            previews: Default::default(),
             frame: 0,
             full: String::new(),
             other: String::new(),

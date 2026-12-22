@@ -6,6 +6,30 @@ use std::{
     os::windows::process::CommandExt,
     process::{Command, Stdio},
 };
+/// Preview coordinates only. Never change the bytes or the face box coordinate system.
+#[derive(Default, Clone, Copy)]
+pub struct Orientation { turns: usize, mirrored: bool }
+impl Orientation {
+    fn clockwise(&mut self) {
+        self.turns=(self.turns+if self.mirrored {3}else{1})%4;
+    }
+    fn size(self, size: Vec2) -> Vec2 {
+        if self.turns%2==1 {vec2(size.y,size.x)} else {size}
+    }
+    fn uv(self, corner: usize) -> Pos2 {
+        let index=if self.mirrored {corner^1}else{corner};
+        [pos2(0.,0.),pos2(1.,0.),pos2(1.,1.),pos2(0.,1.)][(index+4-self.turns)%4]
+    }
+    fn draw(self, painter:&Painter, texture:TextureId, r:Rect) {
+        let mut mesh=Mesh::with_texture(texture);
+        for (i,pos) in [r.left_top(),r.right_top(),r.right_bottom(),r.left_bottom()].into_iter().enumerate(){
+            mesh.vertices.push(egui::epaint::Vertex {pos,uv:self.uv(i),color:Color32::WHITE});
+        }
+        mesh.add_triangle(0,1,2);mesh.add_triangle(0,2,3);
+        painter.add(mesh);
+    }
+}
+
 fn video_bounds(area: Rect, pixels: f32) -> [i32; 4] {
     let inset = if area.width() < 680. { 48. } else { 68. };
     let r = area.shrink2(vec2(inset, 0.)) * pixels;
@@ -71,6 +95,7 @@ impl App {
             return;
         }
         self.view = Some(j);
+        self.orientation=Default::default();
         self.zoom = 1.;
         self.pan = Vec2::ZERO;
         if p.video {
@@ -217,15 +242,18 @@ impl App {
             u.style_mut().override_font_id = Some(FontId::proportional(15.));
         };
         if !self.movie_full {
+            let alpha=motion::enter(c,Id::new("viewer toolbar"));
             TopBottomPanel::top("preview_head")
                 .show_separator_line(false)
                 .exact_height(68.)
                 .frame(
                     Frame::new()
-                        .fill(bar)
+                        .fill(canvas)
                         .inner_margin(Margin::symmetric(22, 14)),
                 )
                 .show(c, |u| {
+                    u.multiply_opacity(alpha);
+                    motion::gradient(u.painter(),u.max_rect().expand2(vec2(22.,14.)),bar,bar.gamma_multiply(0.88));
                     style(u);
                     // Keep the larger heart glyph within the same 40-point box as its neighbours.
                     u.spacing_mut().button_padding = vec2(9., 7.);
@@ -290,6 +318,7 @@ impl App {
                                     }
                                     "兼容播放" => self.play(true),
                                     "框选人脸" => {
+                                        self.orientation=Default::default();
                                         self.sample = true;
                                         self.face = None;
                                         self.zoom = 1.;
@@ -604,17 +633,13 @@ impl App {
                 };
                 let preview = ready.or_else(|| self.images.image(format!("/thumb/{id}")));
                 if let Some((texture, size)) = preview {
+                    let size=self.orientation.size(size);
                     let wh = size * (r.size() / size).min_elem() * self.zoom;
                     let extent = ((wh - r.size()) * 0.5).max(Vec2::ZERO);
                     self.pan = self.pan.clamp(-extent, extent);
                     let photo = Rect::from_center_size(r.center() + self.pan, wh);
                     let painter = u.painter_at(r);
-                    painter.image(
-                        texture,
-                        photo,
-                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
+                    self.orientation.draw(&painter,texture,photo);
                     if self.sample && ready.is_some() && self.dialog.kind.is_empty() {
                         if res.drag_started() {
                             self.start = c
@@ -687,7 +712,21 @@ impl App {
                     let z =
                         Rect::from_center_size(r.center_bottom() - vec2(0., 30.), vec2(181., 44.));
                     self.mark("预览", z);
-                    u.painter().rect_filled(z, 12, bar);
+                    // Discrete buttons leave the photograph visible in each gap.
+                for (dx,label,help,active) in [
+                    (-136., "旋转","顺时针旋转 90°，仅当前查看",self.orientation.turns!=0),
+                    (136., "镜像","左右翻转，再点一次还原",self.orientation.mirrored),
+                ] {
+                    let at=Rect::from_center_size(z.center()+vec2(dx,0.),vec2(65.,34.));
+                    let key=u.put(at,Button::new(label).selected(active)).on_hover_text(help);
+                    self.mark(label,key.rect);
+                    if key.clicked(){
+                        if dx<0. {self.orientation.clockwise();}
+                        else {self.orientation.mirrored=!self.orientation.mirrored;}
+                        self.zoom=1.;self.pan=Vec2::ZERO;
+                        c.request_repaint();
+                    }
+                }
                     u.spacing_mut().button_padding = vec2(5., 4.);
                     for (dx, w, label, factor) in [
                         (-71., 39., "−".to_string(), 0.8),
@@ -701,6 +740,7 @@ impl App {
                         .clicked()
                         {
                             if factor == 0. {
+                                self.orientation=Default::default();
                                 self.zoom = 1.;
                                 self.pan = Vec2::ZERO
                             } else {
@@ -864,4 +904,19 @@ fn loading(u: &mut Ui, images: &mut Images, id: &str, r: Rect) {
         FontId::proportional(15.),
         u.visuals().text_color(),
     );
+}
+
+#[test]
+fn viewer_orientation_preserves_source_corners() {
+    let mut o=Orientation::default();
+    o.clockwise();
+    assert_eq!(o.uv(0),pos2(0.,1.));
+    assert_eq!(o.size(vec2(300.,120.)),vec2(120.,300.));
+    o.mirrored=true;
+    assert_eq!(o.uv(0),Pos2::ZERO);
+    o.clockwise();
+    assert_eq!(o.uv(0),pos2(1.,0.));
+    o.mirrored=false;
+    for _ in 0..4 {o.clockwise();}
+    for i in 0..4 {assert_eq!(o.uv(i),Orientation::default().uv(i));}
 }

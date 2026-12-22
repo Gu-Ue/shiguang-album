@@ -157,6 +157,7 @@ final class Wireless {
    send(host,"upload/marks",marks());
    new Books(m).refresh(null);
    m.ui(()->{if(!m.selection.active&&m.viewer==null){m.clearPreviews();m.filter();}});
+   if(unread==0)m.ui(()->m.synced(m.head));
    report("电脑校验新增 "+added+" 项，续传 "+resumed+" 项，已有 "+skipped+" 项，排除 "+excluded+" 项。"+(unread>0?"未能读取 "+unread+" 项。":"")+"手机原件保留，清理前请另做备份并重新核对。");
   }catch(Exception e){report("上传暂停，可续传。"+m.reason(e));}
  }

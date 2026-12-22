@@ -6,6 +6,19 @@ final class PhotoMotion {
  float scale=1, x, y;
  private float previousSpan,focusX,focusY;
  private boolean startedZoomed;
+ // Suppress rotation once the two fingers clearly pinch or spread.
+ private float startAngle,twistSpan,angleDelta;
+ void beginTwist(float angle,float span){
+  startAngle=angle;twistSpan=span;angleDelta=0;
+ }
+ void twist(float angle,float span){
+  if(span<twistSpan*.76f||span>twistSpan*1.32f)twistSpan=0;
+  angleDelta=(angle-startAngle+540)%360-180;
+ }
+ int quarterTurn(float minSpan){
+  if(twistSpan<minSpan||Math.abs(angleDelta)<52||Math.abs(angleDelta)>=155)return 0;
+  return angleDelta>0?1:-1;
+ }
  void begin(float span,float fx,float fy){
   previousSpan=span;focusX=fx;focusY=fy;
   startedZoomed=scale>1.05f;

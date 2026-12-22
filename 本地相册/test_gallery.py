@@ -110,11 +110,16 @@ CHECKS = r"""(()=>{
   navigate('visual');ranking=new Map(library.slice(0,80).map((x,i)=>[x.id,i]));render()
   check(filtered.length===60&&!$('.datehead')&&rail.hidden,'visual top 60')
   navigate('all');openViewer(0)
+  const originalSource=$('#stage img').src
+  $('#turnPhoto').click();$('#mirrorPhoto').click()
+  check(photoTurns===1&&photoMirrored&&$('#stage img').src===originalSource,'non-destructive orientation')
+  $('#zoomReset').click()
+  check(photoTurns===0&&!photoMirrored&&scalePhoto===1,'restore preview')
   check($('#stage img').hasAttribute('data-fit')&&$('#stage img').src.endsWith('?v='+filtered[0].version),'fit')
   zoomTo(2);check($('#stage img').getAttribute('src').startsWith('/media/'),'full')
   closeViewer()
   touring=true;openViewer(filtered.findIndex(x=>x.video))
-  check($('#stage video').muted,'muted video element')
+  check($('#stage video').muted&&!$('#turnPhoto'),'muted video element')
   closeViewer();touring=false
   navigate('all');startGuide()
   check(mode==='all'&&spot.dataset.nav==='favorites'&&!$('#guideFilm').hidden,'empty favorites guide and local movie')

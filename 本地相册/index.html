@@ -109,6 +109,9 @@ body.dated #content{padding-right:60px}.tile{scroll-margin-top:15px}.grid{gap:8p
 /* Library shell */
 /* Shared desktop scale. Leave the viewer canvas and image colors untouched. */
 :root{
+ /* Motion tokens · only distances and timing. Colours and corners inherit the current skin. */
+ --motion-fast:120ms;--motion-base:200ms;--motion-slow:320ms;
+ --motion-out:cubic-bezier(0,0,.58,1);--motion-pop:cubic-bezier(.22,1.18,.4,1);
  color-scheme:light;--bg:#fafbfa;--panel:#fff;--sidebar:#eff4f4;--soft:#ebf1f0;--hover:#d8e8e5;
  --line:#dce6e5;--ink:#232e33;--muted:#586a6f;--green:#206a63;--accent:#206a63;--on-accent:#fff;
  --sun:#e0a252;--mist:color-mix(in srgb,var(--accent) 11%,var(--bg));
@@ -835,6 +838,51 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  @keyframes albumBeam{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 }
 @media(max-width:680px){:root[data-skin=aurora] main{background-size:100% 87px}}
+
+/* A still focus ring and a single masked sweep. Nothing rotates when idle. */
+.queryFrame{display:flex;position:relative;min-width:160px;flex:1;border-radius:14px}
+.search:focus-within,.queryFrame:focus-within{box-shadow:0 0 0 2px var(--accent)}
+#visualQuery:focus{outline:none}
+.focusOrbit{position:absolute;inset:-3px;border-radius:inherit;pointer-events:none;overflow:hidden;padding:3px;
+ mask:linear-gradient(currentColor,currentColor) content-box,linear-gradient(currentColor,currentColor);mask-composite:exclude}
+.focusOrbit:before{content:"";position:absolute;left:-2%;top:50%;translate:0 -50%;width:104%;aspect-ratio:1;opacity:0;
+ background:conic-gradient(transparent 72%,var(--accent) 84%,var(--on-accent) 93%,var(--accent) 98%,transparent)}
+.galleryState svg{color:var(--accent);background:radial-gradient(ellipse closest-side,var(--mist),transparent);overflow:visible}
+#content>.empty:before{content:"✦";display:grid;place-items:center;margin:0 auto var(--s3);
+ width:68px;height:54px;font-size:32px;color:var(--accent);
+ background:radial-gradient(ellipse closest-side,var(--mist),transparent);border-radius:50%}
+:root #viewer .viewerbar{background-image:linear-gradient(180deg,color-mix(in srgb,var(--accent) 16%,transparent),transparent 95%)!important}
+@keyframes orbit{from{transform:rotate(0);opacity:0}15%,78%{opacity:1}to{transform:rotate(1turn);opacity:0}}
+@keyframes arrive{from{transform:scale(.97);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes revealThumb{from{opacity:0}to{opacity:1}}
+@keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@media(prefers-reduced-motion:no-preference){
+ :root:not([data-still]) :is(.queryFrame,.search):focus-within .focusOrbit:before{animation:orbit var(--motion-slow) var(--motion-out)}
+ :root:not([data-still]) :is(dialog[open]:not(#viewer,#slideshow,#tutorial),#tutorial[open] #guideCard,#displayOptions:not([hidden])){animation:arrive var(--motion-base) var(--motion-out)}
+ #displayOptions{transform-origin:top right}
+ :root:not([data-still]) #selectionbar{transition:opacity var(--motion-fast),translate var(--motion-base) var(--motion-pop),display var(--motion-fast) allow-discrete}
+ :root:not([data-still]) #selectionbar[hidden]{opacity:0;translate:0 var(--s4);pointer-events:none;transition-duration:var(--motion-fast);transition-timing-function:ease-in}
+ :root:not([data-still]) #viewer{transition:display var(--motion-fast) allow-discrete,overlay var(--motion-fast) allow-discrete}
+ :root:not([data-still]) #viewer:not([open]){pointer-events:none;background:transparent}
+ :root:not([data-still]) #viewer:not([open])>:not(.viewerbar){display:none}
+ :root:not([data-still]) #viewer .viewerbar{transition:opacity var(--motion-fast) var(--motion-out)}
+ :root:not([data-still]) #viewer:not([open]) .viewerbar{opacity:0;position:fixed;inset:0 0 auto;width:100%}
+ :root:not([data-still]) #viewer:not([open])::backdrop{background:transparent}
+ @starting-style{
+  :root:not([data-still]) #selectionbar:not([hidden]){opacity:0;translate:0 var(--s6)}
+  :root:not([data-still]) #viewer[open] .viewerbar{opacity:0}
+ }
+ :root:not([data-still]) .tile.pendingPreview:before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(108deg,transparent 24%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 76%);
+  animation:sweep var(--motion-slow) var(--motion-out) both}
+ :root:not([data-still]) .tile img.arriving{animation:revealThumb var(--motion-slow) var(--motion-out)}
+}
+:is(.segments,.linkTabs) button.inTransit{position:relative;isolation:isolate;background:transparent!important;box-shadow:none!important;color:var(--ink)!important;transition:none}
+:is(.segments,.linkTabs) button.inTransit .movingPill{position:absolute;content:"";inset:0;transform-origin:left center;border-radius:inherit;pointer-events:none;z-index:-1;opacity:.32}
+#viewer #zoom:not([hidden]){gap:var(--s2);background:transparent;pointer-events:none;padding:0}
+#viewer #zoom button{pointer-events:auto;box-shadow:var(--elev);border-radius:18px}
+#viewer #zoom button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
+@media(max-width:420px){#viewer #zoom button{padding-inline:8px;font-size:14px}#zoomReset{min-width:58px}}
 </style>
 
 <body class="starting">
@@ -992,7 +1040,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
     <button id="select" class="primary">选择</button><button id="all" title="全选结果" aria-label="全选结果" hidden>全选结果</button>
    </div>
   </div>
-  <div class="search" hidden><i data-symbol="find"></i><input type="search" id="search" placeholder="文件名、相册、地点、日期或视频" aria-label="搜索相册"><button id="memory" type="button">往年今日</button><button id="clear" aria-label="清空并收起搜索" title="清空并收起搜索 (Esc)">✕</button></div>
+  <div class="search" hidden><span class="focusOrbit" aria-hidden="true"></span><i data-symbol="find"></i><input type="search" id="search" placeholder="文件名、相册、地点、日期或视频" aria-label="搜索相册"><button id="memory" type="button">往年今日</button><button id="clear" aria-label="清空并收起搜索" title="清空并收起搜索 (Esc)">✕</button></div>
   <div id="smartFilters" role="group" aria-label="组合筛选" hidden>
    <button>仅照片</button><button>仅视频</button><button title="按截屏文件名和相册名识别">仅截屏</button>
    <button>已收藏</button><button>未收藏</button><button title="已有地点文字的项目">有地点</button><button title="文件大小至少 10 MB">大文件</button>
@@ -1000,7 +1048,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
   </div>
   <div class="desc" id="subtitle" role="status">正在读取相册…</div>
  </div>
- <form id="visualForm" hidden><div><input type="search" id="visualQuery" maxlength="150" autocomplete="off" aria-label="描述要找的照片" placeholder="例如，海边日落、多人合照"><button class="primary" id="runSearch">搜索画面</button><button type="button" id="resetVisual">重置</button></div><span id="visualStatus" role="status"></span></form>
+ <form id="visualForm" hidden><div><span class="queryFrame"><i class="focusOrbit" aria-hidden="true"></i><input type="search" id="visualQuery" maxlength="150" autocomplete="off" aria-label="描述要找的照片" placeholder="例如，海边日落、多人合照"></span><button class="primary" id="runSearch">搜索画面</button><button type="button" id="resetVisual">重置</button></div><span id="visualStatus" role="status"></span></form>
  <div class="toolbar"><button hidden id="peopleBack">‹ 所有人物</button><button hidden id="namePerson">设置名字</button><button hidden id="undoPerson">撤销上次修正</button><button hidden id="singles">显示单张分组</button><button hidden id="findHere">在此搜画面</button><button hidden id="timeline">时间线</button></div>
  <div id="workBar" hidden></div>
  <div id="content"></div>
@@ -1088,7 +1136,7 @@ const guideSteps=[
  ['.tile','点开大图','点开大图后按方向键翻页，按 Esc 退出。点「详情」查看日期、大小、路径及文件操作。'],
  ['#newFace','框选人脸，新建人物','可以先放大照片，再点「框选人脸」。拖出一个紧贴脸部的框，输入名字并保存。相册会匹配已有照片和后续导入的照片。同名可以补充样本。','preview'],
  ['#viewerAdd','补上漏识别的人物','在全部照片里点「添加到人物」，勾选一个或多个头像。合照可同时添加到多个人物，也能先批量选照片。不会改变已有归属和原文件。','preview'],
- ['#zoom','放大照片看细节','滚动鼠标滚轮或使用加减按钮缩放。双击放大，再双击或点中间的百分比复位。放大后可按住照片拖动。','preview'],
+ ['#zoom','放大照片看细节','滚动鼠标滚轮或使用加减按钮缩放。双击放大。旋转和镜像仅影响当前查看，点百分比复位。放大后可按住照片拖动。','preview'],
  ['#reveal','在电脑上找到原件','点「打开并选中文件」，资源管理器会打开原目录并选中文件。「详情」里的「复制路径」能复制完整路径。','preview'],
  ['#compat','视频打不开时','视频默认静音，点「开启声音」或扬声器图标开声。空格暂停，左右键跳转 5 秒。点「视图」可更改默认播放器。按住 Shift 点视频可在相册内查看详情。','video'],
  ['#selectionbar','批量整理','右键或 Ctrl 点起点，Shift 连选，Ctrl + Shift 追加。点「选这天」选中当天所有匹配项，再点取消当天。按 F 收藏，选两张以上照片后按 C 比较。移动会改变实际位置，删除会移入回收站。','choose'],
@@ -1395,7 +1443,10 @@ function galleryState(title,detail,action='',id=''){
  <rect x="12" y="13" width="58" height="45" rx="8" fill="var(--sun)" stroke="none" opacity=".44" transform="rotate(-12 41 35)"/>
  <rect x="19" y="17" width="58" height="44" rx="8" fill="var(--panel)"/>
  <circle cx="58" cy="31" r="5" stroke="none" fill="var(--sun)"/>
- <path d="M26 51l14-14 11 11 6-6 12 11"/><path d="M73 6v6m-3-3h6"/></svg>
+ <path d="M26 51l14-14 11 11 6-6 12 11"/><g fill="var(--accent)" stroke="none">
+ <path d="M76 -4Q77 6 87 7Q77 8 76 18Q75 8 65 7Q75 6 76 -4"/>
+ <path d="M6 46Q7 52 13 53Q7 54 6 60Q5 54 -1 53Q5 52 6 46"/>
+ </g></svg>
  <div role="status"><h2></h2><p></p></div>`
  panel.querySelector('h2').textContent=title
  panel.querySelector('p').textContent=detail
@@ -1966,13 +2017,85 @@ function renderNav(){
  $('#timeline').textContent=mode==='dates'?'返回相册':'时间线'
  visualHint()
  $('#nav').innerHTML=[['all','▦'],['albums','▧'],['favorites','♡'],['videos','▷'],['docs','▤']].map(([m,icon])=>`<button class="nav ${(mode===m&&!source&&!album||m==='albums'&&album)?'active':''}" data-nav="${m}"><i data-symbol="${m}"></i>${labels[m]}<small>${m==='favorites'?favorites.size:m==='docs'?documentIds.size:m==='albums'?albums().length:m==='videos'?videoCount:m==='all'?library.length:''}</small></button>`).join('');$('#trashnav').classList.toggle('active',mode==='trash');header()}
+// One delayed check for the virtual sheet, never a timer or observer per tile.
+const calm=matchMedia('(prefers-reduced-motion:reduce)')
+const canMove=()=>!calm.matches&&!document.documentElement.hasAttribute('data-still')
+const motionTimes=Object.fromEntries(['fast','base','slow'].map(name=>
+ [name,parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--motion-'+name))]))
+let previewCheck=0,scrollQuietAt=0
+function schedulePreviews(){
+ if(previewCheck||!canMove())return
+ previewCheck=setTimeout(()=>{
+  previewCheck=0
+  if(!canMove())return
+  if(performance.now()<scrollQuietAt){schedulePreviews();return}
+  const grid=$('#content')
+  let slots=12-grid.querySelectorAll('.pendingPreview,.arriving').length
+  const cold=[]
+  for(const img of grid.querySelectorAll('.tile img[data-preview][src]')){
+   if(slots<=0)break
+   if(img.complete||img.dataset.swept||img.parentElement.classList.contains('pendingPreview'))continue
+   const box=img.getBoundingClientRect()
+   if(box.bottom<=0||box.top>=innerHeight)continue
+   cold.push(img);slots--
+  }
+  for(const img of cold){
+   img.dataset.swept='1'
+   img.parentElement.classList.add('pendingPreview')
+  }
+ },motionTimes.fast)
+}
+function finishPreview(img,ok){
+ const tile=img.parentElement
+ if(!tile?.classList.contains('pendingPreview'))return
+ tile.classList.remove('pendingPreview')
+ if(ok&&canMove()&&performance.now()>=scrollQuietAt)img.classList.add('arriving')
+}
+$('#content').addEventListener('load',e=>finishPreview(e.target,true),true)
+$('#content').addEventListener('animationend',e=>{
+ if(e.animationName==='revealThumb')e.target.classList.remove('arriving')
+})
+// Capture the outgoing button before the click. The organizer replaces the group
+// entirely, so resolve the incoming control again after its normal click handler.
+const travellers=new Map()
+document.addEventListener('click',e=>{
+ const button=e.target.closest('.segments button,.linkTabs button')
+ if(!button||!canMove()||button.getAttribute('aria-pressed')==='true')return
+ const group=button.parentElement
+ const old=group.querySelector('[aria-pressed=true]')
+ if(!old)return
+ const key=button.dataset.option||group.className
+ const from=(travellers.get(key)?.mark||old).getBoundingClientRect()
+ travellers.get(key)?.animation.cancel()
+ requestAnimationFrame(()=>{
+  const next=(group.isConnected?group:$('#workBar').querySelector('.segments'))?.querySelector('[aria-pressed=true]')
+  if(!next||next===old||!canMove()||!next.offsetWidth)return
+  const to=next.getBoundingClientRect(),style=getComputedStyle(next)
+  const mark=document.createElement('span')
+  mark.className='movingPill';mark.setAttribute('aria-hidden','true')
+  mark.style.background=style.backgroundImage==='none'?'var(--accent)':style.backgroundImage
+  next.classList.add('inTransit');next.append(mark)
+  const animation=mark.animate([
+   {transform:'translate('+(from.left-to.left)+'px,'+(from.top-to.top)+'px) scaleX('+from.width/to.width+')'},
+   {transform:'none'}
+  ],{duration:motionTimes.base,easing:'ease-out'})
+  travellers.set(key,{mark,animation})
+  animation.onfinish=animation.oncancel=()=>{
+   mark.remove()
+   if(!next.querySelector('.movingPill'))next.classList.remove('inTransit')
+   if(travellers.get(key)?.animation===animation)travellers.delete(key)
+  }
+ })
+},true)
+calm.addEventListener('change',()=>{if(calm.matches)for(const {animation} of travellers.values())animation.cancel()})
+
 const nearPhotos='IntersectionObserver' in window?new IntersectionObserver(events=>{
  for(const event of events){
   const img=event.target
   if(!img.isConnected)continue
   if(event.isIntersecting){
-   if(!img.hasAttribute('src'))img.src=img.dataset.preview
-  }else if(img.hasAttribute('src'))img.removeAttribute('src')
+   if(!img.hasAttribute('src')){img.src=img.dataset.preview;if(!previewCheck)schedulePreviews()}
+  }else if(img.hasAttribute('src')){finishPreview(img,false);img.removeAttribute('src')}
  }
 },{rootMargin:'760px 0px'}):null
 function thumb(x,windowed=false){
@@ -1981,6 +2104,7 @@ function thumb(x,windowed=false){
 $('#content').addEventListener('error',e=>{
  const im=e.target
  if(!im.matches('img[data-thumb][src]')||!im.isConnected)return
+ finishPreview(im,false)
  nearPhotos?.unobserve(im)
  const label=document.createElement('span')
  label.className='fallback'
@@ -2333,6 +2457,7 @@ rail.onkeydown=e=>{
  if(i!=null){e.preventDefault();jumpMonth(i)}
 }
 function followScroll(){
+ scrollQuietAt=performance.now()+motionTimes.fast
  if(scrollFrame)return
  scrollFrame=requestAnimationFrame(()=>{
   scrollFrame=0
@@ -2393,6 +2518,7 @@ function filterHearts(){
 }
 $('#batchHeart').onclick=()=>setHearts([...selected])
 $('#viewerHeart').onclick=()=>{if(filtered[viewIndex])setHearts([filtered[viewIndex].id])}
+new MutationObserver(()=>{$('#viewer').inert=!$('#viewer').open}).observe($('#viewer'),{attributes:true,attributeFilter:['open']})
 $('#viewer').addEventListener('close',filterHearts)
 const slideModal=$('#slideshow'),slideStage=$('#slideStage')
 let slides=null
@@ -2671,7 +2797,7 @@ function selectionUI(){
  $('#batchHeart').textContent=selected.size&&[...selected].every(k=>favorites.has(k))?'取消收藏':'收藏'
 
  if(!selecting)pickAnchor=null
- $('#all').hidden=!selecting;$('#select').textContent=selecting?'完成':'选择';$('#selectionbar').hidden=!selected.size;$('#batchAdd').hidden=!!person||!selected.size||!library.some(x=>!x.video&&selected.has(x.id));$('#selectedCount').textContent='已选择 '+selected.size+' 项';document.body.classList.toggle('selecting',selecting);
+ $('#all').hidden=!selecting;$('#select').textContent=selecting?'完成':'选择';$('#selectionbar').inert=$('#selectionbar').hidden=!selected.size;$('#batchAdd').hidden=!!person||!selected.size||!library.some(x=>!x.video&&selected.has(x.id));$('#selectedCount').textContent='已选择 '+selected.size+' 项';document.body.classList.toggle('selecting',selecting);
 }
 let pickAnchor=null
 function interval(keys,key,e){
@@ -2724,6 +2850,7 @@ function toggleSelect(id,e){
  else{pickAnchor=id;selected.has(id)?selected.delete(id):selected.add(id)}
  refreshSelection()
 }
+let photoTurns=0,photoMirrored=false
 let scalePhoto=1,shiftX=0,shiftY=0,dragPhoto=null
 let sampleBox=null,boxStart=null,sampleBusy=false,sampleGroup=null
 function exitSample(){
@@ -2752,6 +2879,7 @@ $('#newFace').onclick=()=>{
  if(im?.dataset.fit)im.fullSize()
  if(!im?.naturalWidth){$('#details').textContent='请等待照片加载完成';return}
  exitSample()
+ if(photoTurns||photoMirrored)orientPhoto(0,false)
  $('#stage').insertAdjacentHTML('beforeend','<div id="boxLayer"><div id="faceBox"></div></div>')
  $('#viewer').classList.add('sampling')
  $('#sampleTools').hidden=false
@@ -2824,11 +2952,15 @@ function applyZoom(){
  const im=$('#stage img')
  if(!im)return
  const stage=$('#stage')
- const mx=Math.max(0,(im.offsetWidth*scalePhoto-stage.clientWidth)/2)
- const my=Math.max(0,(im.offsetHeight*scalePhoto-stage.clientHeight)/2)
+ const odd=photoTurns%2===1
+ const w=odd?im.offsetHeight:im.offsetWidth,h=odd?im.offsetWidth:im.offsetHeight
+ const fit=odd&&w&&h?Math.min(stage.clientWidth/w,stage.clientHeight/h):1
+ const zoom=scalePhoto*fit
+ const mx=Math.max(0,(w*zoom-stage.clientWidth)/2)
+ const my=Math.max(0,(h*zoom-stage.clientHeight)/2)
  shiftX=Math.min(mx,Math.max(-mx,shiftX))
  shiftY=Math.min(my,Math.max(-my,shiftY))
- im.style.transform=`translate(${shiftX}px,${shiftY}px) scale(${scalePhoto})`
+ im.style.transform=`translate(${shiftX}px,${shiftY}px) scale(${photoMirrored?-zoom:zoom},${zoom}) rotate(${photoTurns*90}deg)`
  im.style.cursor=dragPhoto?'grabbing':scalePhoto>1?'grab':'zoom-in'
  $('#zoomReset').textContent=Math.round(scalePhoto*100)+'%'
  $('#zoomOut').disabled=scalePhoto<=.25
@@ -2845,11 +2977,19 @@ function zoomTo(value,e){
  applyZoom()
 }
 function resetZoom(){shiftX=shiftY=0;scalePhoto=1;dragPhoto=null;applyZoom()}
+function orientPhoto(turn,mirror){
+ photoTurns=turn;photoMirrored=mirror
+ $('#mirrorPhoto')?.setAttribute('aria-pressed',String(mirror))
+ $('#turnPhoto')?.setAttribute('aria-pressed',String(turn!==0))
+ resetZoom()
+}
 function bindZoom(){
 $('#zoomIn').onclick=()=>zoomTo(scalePhoto*1.25)
 $('#zoomOut').onclick=()=>zoomTo(scalePhoto/1.25)
-$('#zoomReset').onclick=resetZoom
-resetZoom()
+$('#zoomReset').onclick=()=>orientPhoto(0,false)
+$('#turnPhoto').onclick=()=>orientPhoto((photoTurns+(photoMirrored?3:1))%4,photoMirrored)
+$('#mirrorPhoto').onclick=()=>orientPhoto(photoTurns,!photoMirrored)
+orientPhoto(0,false)
 }
 // Move one column at a time so a wheel notch visibly changes a fluid grid.
 function stepDensity(direction){
@@ -2961,7 +3101,7 @@ function presentPhoto(x){
   im.src='/fit/'+pixels(stage.clientWidth-130)+'x'+pixels(stage.clientHeight)+'/'+resource(x.id)
  }else im.src=original
 }
-function openViewer(index,compatible=false){similarRequest++;$('#similarPhoto').disabled=false;if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复适应窗口" aria-label="恢复适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open)$('#viewer').showModal()
+function openViewer(index,compatible=false){similarRequest++;$('#similarPhoto').disabled=false;if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="turnPhoto" title="顺时针旋转 90°，只影响当前查看" aria-label="顺时针旋转 90 度">旋转</button><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复原方向并适应窗口" aria-label="恢复原方向并适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button><button id="mirrorPhoto" aria-pressed="false" title="左右翻转，再点一次还原">镜像</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open){$('#viewer').inert=false;$('#viewer').showModal()}
  heartLabel();$('#similarPhoto').hidden=x.video
  $('#reveal').textContent='打开并选中文件'
  if(!x.video){bindZoom();presentPhoto(x)}
@@ -3025,7 +3165,7 @@ async function mutate(path,body,dialog){
   busy=false;document.body.classList.remove('busy')
  }
 }
-async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(labels.trash);statusText('#subtitle','移入满 30 天后自动永久删除，请及时恢复。');$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');statusText('#count',trash.length+' 个文件');$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
+async function loadTrash(){nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(labels.trash);statusText('#subtitle','移入满 30 天后自动永久删除，请及时恢复。');$('#sort').hidden=true;$('#select').hidden=true;$('#all').hidden=true;$('#selectionbar').inert=$('#selectionbar').hidden=true;$('#search').disabled=true;try{trash=await api('/api/trash');statusText('#count',trash.length+' 个文件');$('#content').innerHTML=trash.length?trash.sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(x=>`<div class="trashrow"><div><b>${esc(x.name)}</b><br><small>${esc(x.path)}<br>${esc(x.deletedAt)} 删除 · ${size(x.size)}</small></div><button data-restore="${x.trashId}">恢复</button></div>`).join(''):'<div class="empty">回收站是空的</div>'}catch(e){toast(e.message)}}
 document.addEventListener('click',e=>{if(e.target.dataset.example){$('#visualQuery').value=e.target.dataset.example;return searchVisual()}const card=e.target.closest('[data-person]')
  if(card){rememberPage();person=peopleData.groups.find(g=>g.id===card.dataset.person);query='';$('#search').value='';limit=PAGE;render();window.scrollTo(0,0);return}
  const nav=e.target.closest('[data-nav]');if(nav)return navigate(nav.dataset.nav);const a=e.target.closest('[data-album]');if(a)return selecting||e.ctrlKey||e.metaKey?pickAlbum(a,e):navigate('all',a.dataset.album);const t=e.target.closest('[data-id]');if(t){if(selecting||e.ctrlKey||e.metaKey){selecting=true;toggleSelect(t.dataset.id,e)}else {const i=filtered.findIndex(x=>x.id===t.dataset.id);if(playerChoice.value==='native'&&!e.shiftKey&&filtered[i]?.video)nativePlay(filtered[i]);else openViewer(i)}}if(e.target.id==='more'){limit+=PAGE;const y=scrollY;render();scrollTo(0,y)}if(e.target.closest('.prev'))openViewer(viewIndex-1);if(e.target.closest('.next'))openViewer(viewIndex+1);const restore=e.target.closest('[data-restore]');if(restore){mutate('/api/restore',{ids:[restore.dataset.restore]}).then(loadTrash)}});
