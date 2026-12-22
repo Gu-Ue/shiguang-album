@@ -15,7 +15,7 @@ final class Cleanup extends Dialog {
  final ListView list;
  final Items adapter=new Items();
  Cleanup(Main a,Space task){
-  super(a,a.getApplicationInfo().theme);
+  super(a,a.albumTheme());
   m=a;t=task;
   LinearLayout root=m.row(true);root.setBackgroundColor(m.bg);m.pad(root,12,8);
   LinearLayout bar=m.row(false);root.addView(bar);

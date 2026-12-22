@@ -1,10 +1,6 @@
 use super::*;
 pub fn accent(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(137, 219, 208)
-    } else {
-        Color32::from_rgb(32, 106, 99)
-    }
+    ui.visuals().hyperlink_color
 }
 pub fn album_label(path: &str) -> &str {
     match path.rsplit('/').next().unwrap_or(path) {
@@ -139,7 +135,7 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
         }
         let fg = if on {
             if u.visuals().dark_mode {
-                Color32::from_rgb(8, 45, 36)
+                u.visuals().extreme_bg_color
             } else {
                 Color32::WHITE
             }
@@ -205,20 +201,30 @@ fn nav_divider(ui: &mut Ui, list: egui::scroll_area::ScrollAreaOutput<()>) {
         ui.ctx().request_repaint();
     }
 }
-fn chip(ui: &mut Ui, s: &str, active: bool) -> Response {
+fn chip(aurora: bool, ui: &mut Ui, s: &str, active: bool) -> Response {
     let (icon, label) = s.split_once("     ").unwrap_or(("", s));
-    nav_row(ui, icon, label, active, None)
+    nav_row(aurora, ui, icon, label, active, None)
 }
-fn nav_row(ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usize>) -> Response {
+fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usize>) -> Response {
     let height = nav_height(ui.ctx().screen_rect().height());
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let p = ui.painter();
     let color = if active {
-        accent(ui)
+        if ui.visuals().dark_mode {Color32::WHITE} else {Color32::from_rgb(45,40,112)}
     } else {
         ui.visuals().text_color()
     };
-    if active || resp.hovered() {
+    let color=if !aurora && active {accent(ui)}else{color};
+    if active && aurora {
+        let palette=if ui.visuals().dark_mode {
+            [Color32::from_rgb(26,96,145),Color32::from_rgb(72,70,169),Color32::from_rgb(117,63,173)]
+        }else{
+            [Color32::from_rgb(165,230,252),Color32::from_rgb(186,203,255),Color32::from_rgb(227,194,255)]
+        };
+        aurora::capsule(p,r,palette);
+        p.rect_stroke(r,16,Stroke::new(1_f32,Color32::from_rgb(118,126,208)),StrokeKind::Inside);
+        if r.width()>135. {aurora::spark(p,r.right_center()-vec2(15.,0.),5.,color.gamma_multiply(0.86));}
+    }else if active || resp.hovered() {
         p.rect_filled(
             r,
             15,
@@ -231,7 +237,7 @@ fn nav_row(ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usi
             },
         );
     }
-    if active {
+    if active && !aurora {
         p.rect_filled(Rect::from_center_size(r.left_center()+vec2(3., 0.), vec2(3., 17.)), 2, accent(ui));
     }
     let text = p.with_clip_rect(r.intersect(ui.clip_rect()));
@@ -289,6 +295,7 @@ impl App {
         } else {
             Color32::from_rgb(239, 244, 244)
         };
+        let (bg,panel)=if self.aurora{aurora::colors(dark)}else{(bg,panel)};
         c.layer_painter(LayerId::background())
             .rect_filled(c.screen_rect(), 0, panel);
         if self.movie_full {
@@ -328,18 +335,21 @@ impl App {
                     );
                     let icon =
                         Rect::from_center_size(r.left_center() + vec2(24., 0.), Vec2::splat(21.));
-                    u.painter().image(
+                    if self.aurora {
+                        aurora::spark(u.painter(),icon.center()-vec2(1.,0.),9.,if dark {Color32::from_rgb(129,218,255)}else{Color32::from_rgb(78,70,197)});
+                        aurora::spark(u.painter(),icon.center()+vec2(7.,-6.),3.4,if dark{Color32::from_rgb(248,167,255)}else{Color32::from_rgb(154,66,208)});
+                    }else{u.painter().image(
                         self.brand.id(),
                         icon,
                         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                         Color32::WHITE,
-                    );
+                    );}
                     u.painter().text(
                         r.left_center() + vec2(44., 0.),
                         Align2::LEFT_CENTER,
-                        "本机图库",
+                        if self.aurora {"本机图库   /   极光"}else{"本机图库"},
                         FontId::proportional(14.),
-                        accent(u),
+                        if self.aurora {if dark{Color32::from_rgb(180,192,255)}else{Color32::from_rgb(66,60,157)}}else{accent(u)},
                     );
                     if res.double_clicked() {
                         c.send_viewport_cmd(ViewportCommand::Maximized(!maxim))
@@ -389,6 +399,9 @@ impl App {
                         ..Margin::same(15)
                     }))
                     .show(c, |u| {
+                        if self.aurora {
+                            aurora::sidebar(u, panel);
+                        }
                         u.spacing_mut().item_spacing.y = NAV_GAP;
                         u.spacing_mut().scroll = egui::style::ScrollStyle {
                             bar_width: 7.,
@@ -400,7 +413,11 @@ impl App {
                         };
                         toolbar(u, |u| {
                             u.add_space(6.);
-                            u.image((self.brand.id(), vec2(34., 34.)));
+                            if self.aurora {
+                                aurora::brand(u);
+                            } else {
+                                u.image((self.brand.id(), vec2(34., 34.)));
+                            }
                             title(u, "时光相册")
                         });
                         u.add_space(11.);
@@ -420,6 +437,7 @@ impl App {
                                         ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                     }
                                     let nav = chip(
+                                        self.aurora,
                                         ui,
                                         &format!("{i}     {t}"),
                                         (self.mode == m
@@ -440,7 +458,7 @@ impl App {
                                 }
                                 ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                 for (label,icon) in [("资料库","\u{e8a5}"),("重复与连拍","\u{e8c8}"),("日期修复","\u{e787}"),("精选回忆","\u{e734}")] {
-                                    let r=nav_row(ui,icon,label,self.work.scope==label,None);
+                                    let r=nav_row(self.aurora,ui,icon,label,self.work.scope==label,None);
                                     self.mark(label,r.rect);
                                     if r.clicked(){self.work_open(label);}
                                     let show=self.work.reveal && self.work.scope==label;
@@ -453,7 +471,7 @@ impl App {
                                 let mut expanded =
                                     ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
                                 let fbutton =
-                                    chip(ui, "\u{e838}     文件夹", !expanded && !self.folder.is_empty());
+                                    chip(self.aurora,ui, "\u{e838}     文件夹", !expanded && !self.folder.is_empty());
                                 if fbutton.clicked() {
                                     expanded = !expanded;
                                     if expanded {
@@ -477,7 +495,7 @@ impl App {
                                 }
                                 if expanded {
                                     for (f, k) in &self.folders {
-                                        if nav_row(ui, "", f, &self.folder == f, Some(*k))
+                                        if nav_row(self.aurora,ui, "", f, &self.folder == f, Some(*k))
                                             .clicked()
                                         {
                                             folder = Some(f.clone())
@@ -499,7 +517,7 @@ impl App {
                             ("相册管理", "\u{e713}"),
                             ("使用教程", "\u{e897}"),
                         ] {
-                            let btn = chip(u, &format!("{ic}     {name}"), false);
+                            let btn = chip(self.aurora,u, &format!("{ic}     {name}"), false);
                             if name=="使用教程" && self.bench.is_some(){
                                 u.ctx().data_mut(|d|d.insert_temp(Id::new("help-rect"),btn.rect));
                             }
@@ -528,6 +546,10 @@ impl App {
                     top_padding,
                 )))
                 .show(c, |ui| {
+                    if self.aurora {
+                        aurora::header(ui,&self.light_field,top_padding as f32);
+                        aurora::plate(ui,dark);
+                    }
                     if self.work.grouped() && self.ready {
                         self.group_page(ui);
                         return;
@@ -656,7 +678,18 @@ impl App {
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if list || self.mode == Albums {
-                    let sel = u.add(
+                    let sel = if self.aurora {
+                        let (r,b)=u.allocate_exact_size(vec2(70.,38.),Sense::click());
+                        let colors=if b.is_pointer_button_down_on(){
+                            [Color32::from_rgb(14,83,150),Color32::from_rgb(49,52,170),Color32::from_rgb(117,44,163)]
+                        }else{
+                            [Color32::from_rgb(5,114,184),Color32::from_rgb(70,75,214),Color32::from_rgb(147,55,204)]
+                        };
+                        aurora::capsule(u.painter(),r,colors);
+                        u.painter().rect_stroke(r,16,Stroke::new(1_f32,Color32::from_rgb(171,170,249)),StrokeKind::Inside);
+                        u.painter().text(r.center(),Align2::CENTER_CENTER,if self.selecting{"完成"}else{"选择"},heading(16.),Color32::WHITE);
+                        b.on_hover_cursor(CursorIcon::PointingHand)
+                    }else{u.add(
                         Button::new(
                             RichText::new(if self.selecting { "完成" } else { "选择" }).color(
                                 if u.visuals().dark_mode {
@@ -668,7 +701,7 @@ impl App {
                         )
                         .fill(accent(u))
                         .min_size(vec2(64., 38.)),
-                    );
+                    )};
                     self.mark("选择", sel.rect);
                     if sel.hovered() {
                         glow(u, sel.rect, 1., 12)
@@ -708,6 +741,12 @@ impl App {
                     }
                     ui.separator();
                     ui.strong("外观");
+                    if let Some(i)=segments(ui,&["极光","经典"],(!self.aurora) as usize){
+                        self.aurora=i==0;
+                        self.appearance(ui.ctx());
+                        self.save_settings();
+                        ui.ctx().request_repaint();
+                    }
                     if let Some(i) = segments(ui, &["跟随系统", "亮色", "暗色"], self.theme)
                     {
                         self.theme = i;
@@ -1255,15 +1294,18 @@ impl App {
                         let selected = self.selection.contains(&p.id);
                         let t =
                             u.ctx()
-                                .animate_bool_with_time(response.id, response.hovered(), 0.12);
+                                .animate_bool_with_time(response.id, response.hovered(), if self.aurora {0.23}else{0.12});
                         if t > 0. {
-                            glow(u, r, t, 16)
+                            if self.aurora {
+                                if response.hovered(){aurora::beam(u.painter(),r,t);}
+                                u.painter().rect_stroke(r,16,Stroke::new(2.2_f32,Color32::from_rgb(128,167,255).gamma_multiply(t)),StrokeKind::Inside);
+                            }else{glow(u, r, t, 16)}
                         }
                         if selected {
                             u.painter().rect_stroke(
                                 r,
                                 16,
-                                Stroke::new(3.0_f32, accent(u)),
+                                Stroke::new(3.0_f32, if self.aurora{Color32::from_rgb(133,125,255)}else{accent(u)}),
                                 StrokeKind::Inside,
                             );
                         }
@@ -1273,7 +1315,7 @@ impl App {
                                 center,
                                 11.,
                                 if selected {
-                                    Color32::from_rgb(30, 110, 103)
+                                    if self.aurora {Color32::from_rgb(90,66,204)}else{Color32::from_rgb(30, 110, 103)}
                                 } else {
                                     Color32::from_black_alpha(100)
                                 },

@@ -450,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
             path=address.path
             expected=urllib.parse.parse_qs(address.query,keep_blank_values=True).get('v',[None])[0]
             if path == '/api/session':return self.page_connection()
+            if path=='/aurora.png':
+                return self.serve_file(APP/'手机端/res/drawable-nodpi/aurora.png','image/png')
             if path=='/tools':
                 return self.serve_file(APP/'studio.html','text/html; charset=utf-8')
             if path in ('/','/studio'):

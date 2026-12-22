@@ -230,7 +230,7 @@ impl App {
             painter.rect_stroke(
                 r,
                 8,
-                Stroke::new(2_f32, Color32::from_rgb(100, 204, 166)),
+                Stroke::new(2_f32, if self.aurora {Color32::from_rgb(153,162,255)} else {Color32::from_rgb(100, 204, 166)}),
                 StrokeKind::Outside,
             );
         }

@@ -25,6 +25,9 @@
 !/本地相册/手机端/src/
 !/本地相册/手机端/res/
 !/本地相册/手机端/res/drawable/
+!/本地相册/手机端/res/drawable-nodpi/
+!/本地相册/手机端/res/drawable-nodpi/aurora.png
+!/本地相册/手机端/src/Aurora.java
 !/本地相册/手机端/res/values/
 !/本地相册/手机端/res/values-night/
 !/本地相册/手机端/AndroidManifest.xml

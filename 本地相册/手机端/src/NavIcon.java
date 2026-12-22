@@ -11,7 +11,7 @@ final class NavIcon extends View{
   if(type==3){line.moveTo(5,4);line.lineTo(19,4);line.lineTo(19,21);line.lineTo(12,16);line.lineTo(5,21);line.close();}
  }
  void highlight(Main m,boolean active){
-  p.setColor(active?m.green:m.muted);p.setStrokeWidth(active?2.1f:1.75f);invalidate();
+  p.setColor(active?(m.aurora?Color.WHITE:m.green):m.muted);p.setStrokeWidth(active?2.1f:1.75f);invalidate();
  }
  protected void onDraw(Canvas c){
   c.save();c.scale(getWidth()/24f,getHeight()/24f);

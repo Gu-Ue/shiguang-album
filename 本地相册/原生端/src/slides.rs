@@ -124,13 +124,13 @@ impl App {
             }
             i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Extra1)
         });
-        let bg = Color32::from_rgb(14, 19, 22);
-        let dim = Color32::from_rgb(182, 201, 199);
+        let bg = if self.aurora {Color32::from_rgb(12, 15, 31)} else {Color32::from_rgb(14, 19, 22)};
+        let dim = if self.aurora {Color32::from_rgb(184, 191, 220)} else {Color32::from_rgb(182, 201, 199)};
         TopBottomPanel::bottom("slide_controls")
             .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgb(26, 34, 37))
+                    .fill(if self.aurora {Color32::from_rgb(22, 27, 52)} else {Color32::from_rgb(26, 34, 37)})
                     .inner_margin(12),
             )
             .show(c, |u| {
@@ -157,8 +157,8 @@ impl App {
                     };
                     if u.add_enabled(
                         many,
-                        Button::new(RichText::new(label).color(Color32::from_rgb(20, 47, 43)))
-                            .fill(Color32::from_rgb(161, 225, 205))
+                        Button::new(RichText::new(label).color(if self.aurora {Color32::from_rgb(21, 22, 46)} else {Color32::from_rgb(20, 47, 43)}))
+                            .fill(if self.aurora {Color32::from_rgb(174, 191, 255)} else {Color32::from_rgb(161, 225, 205)})
                             .min_size(vec2(66., 34.)),
                     )
                     .on_hover_text("空格键")

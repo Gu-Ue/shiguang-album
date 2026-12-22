@@ -205,7 +205,7 @@ impl App {
         } else {
             visuals.extreme_bg_color
         };
-        let bar = if dark {
+        let bar = if dark && !self.aurora {
             Color32::from_rgb(27, 34, 39)
         } else {
             visuals.window_fill
@@ -520,7 +520,12 @@ impl App {
                         let changed = self.clip != clip;
                         if changed {
                             if let Some((bounds, dark)) = clip {
-                                let theme = if dark { "dark" } else { "light" };
+                                let theme = match (self.aurora,dark) {
+                                    (true,true) => "aurora-dark",
+                                    (true,false) => "aurora-light",
+                                    (false,true) => "dark",
+                                    (false,false) => "light",
+                                };
                                 self.command(&format!("0 0 {} {} {theme}", bounds[2], bounds[3]));
                             } else if let Some(slot) = &self.video_host {
                                 slot.hide();

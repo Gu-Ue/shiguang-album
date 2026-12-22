@@ -1053,7 +1053,7 @@ impl App {
                 if !label.is_empty(){
                     let box_size=vec2(20.+label.chars().count() as f32*13.,24.);
                     let tag=Rect::from_min_size(r.min+vec2(7.,7.),box_size);
-                    u.painter().rect_filled(tag,10,Color32::from_rgb(15,101,91));
+                    u.painter().rect_filled(tag,10,if self.aurora {Color32::from_rgb(73,64,176)} else {Color32::from_rgb(15,101,91)});
                     u.painter().text(tag.center(),Align2::CENTER_CENTER,label,FontId::proportional(13.),Color32::WHITE);
                 }
                 if b.hovered(){

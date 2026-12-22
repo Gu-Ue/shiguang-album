@@ -128,7 +128,7 @@ impl App {
                     .on_hover_text(name);
                 let r = Rect::from_min_max(panel.min + vec2(0., 48.), panel.max);
                 let paint = u.painter_at(r);
-                paint.rect_filled(r, 14, if dark { Color32::from_rgb(14,18,21) }
+                paint.rect_filled(r, 14, if self.aurora { u.visuals().extreme_bg_color } else if dark { Color32::from_rgb(14,18,21) }
                     else { Color32::from_rgb(231,238,236) });
                 let res = u.interact(r, u.id().with(("pane", side)), Sense::click_and_drag())
                     .on_hover_cursor(if pair.scale > 1. {CursorIcon::Grab} else {CursorIcon::ZoomIn});

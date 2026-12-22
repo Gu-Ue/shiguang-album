@@ -18,6 +18,7 @@ mod slides;
 mod panels;
 mod ui;
 mod work;
+mod aurora;
 mod viewer;
 mod video_host;
 mod media_foundation;
@@ -350,6 +351,8 @@ struct App {
     ready: bool,
     guide_video: bool,
     brand: TextureHandle,
+    light_field: TextureHandle,
+    aurora: bool,
     searching: bool,
     mode: Mode,
     album: String,
@@ -434,83 +437,6 @@ impl App {
             .families
             .insert(FontFamily::Name("heading".into()), heading);
         c.set_fonts(fonts);
-        c.all_styles_mut(|s| {
-            let v = &mut s.visuals;
-            let dark = v.dark_mode;
-            let fg = if dark {
-                Color32::from_rgb(239, 243, 246)
-            } else {
-                Color32::from_rgb(35, 46, 51)
-            };
-
-            let main = if dark {
-                Color32::from_rgb(43, 54, 60)
-            } else {
-                Color32::from_rgb(235, 241, 240)
-            };
-            let hover = if dark {
-                Color32::from_rgb(53, 71, 76)
-            } else {
-                Color32::from_rgb(216, 232, 229)
-            };
-            v.window_fill = if dark {
-                Color32::from_rgb(30, 37, 42)
-            } else {
-                Color32::WHITE
-            };
-            v.panel_fill = v.window_fill;
-            v.extreme_bg_color = if dark {
-                Color32::from_rgb(19, 24, 28)
-            } else {
-                Color32::from_rgb(245, 248, 247)
-            };
-            v.window_stroke = Stroke::new(1_f32, main);
-            v.window_shadow.color = Color32::from_black_alpha(if dark { 65 } else { 22 });
-            v.popup_shadow.color = v.window_shadow.color;
-            v.window_corner_radius = 19.into();
-            v.menu_corner_radius = 15.into();
-            v.widgets.noninteractive.fg_stroke.color = fg;
-            v.widgets.noninteractive.bg_stroke.color = main;
-            for w in [
-                &mut v.widgets.active,
-                &mut v.widgets.inactive,
-                &mut v.widgets.hovered,
-                &mut v.widgets.open,
-            ] {
-                w.fg_stroke.color = fg;
-                w.corner_radius = 15.into();
-                w.bg_stroke.color = main;
-                w.bg_fill = main;
-                w.weak_bg_fill = main;
-            }
-            v.widgets.hovered.weak_bg_fill = hover;
-            v.widgets.hovered.bg_fill = hover;
-            v.widgets.hovered.bg_stroke = Stroke::new(
-                1.0_f32,
-                if dark {
-                    Color32::from_rgb(86, 139, 137)
-                } else {
-                    Color32::from_rgb(135, 185, 178)
-                },
-            );
-            v.widgets.hovered.expansion = 0.5;
-            v.interact_cursor = Some(CursorIcon::PointingHand);
-            s.interaction.tooltip_delay = 0.85;
-            v.selection.bg_fill = hover;
-            v.selection.stroke.color = fg;
-            s.spacing.menu_margin = Margin::same(15);
-            s.spacing.item_spacing = vec2(9., 8.);
-            s.spacing.button_padding = vec2(13., 9.);
-            s.spacing.interact_size.y = 30.;
-            s.visuals.widgets.inactive.corner_radius = 15.into();
-            for (t, v) in [
-                (TextStyle::Body, 15.),
-                (TextStyle::Button, 15.),
-                (TextStyle::Heading, 24.),
-            ] {
-                s.text_styles.insert(t, FontId::proportional(v));
-            }
-        });
         let hwnd = match cc.window_handle().unwrap().as_raw() {
             RawWindowHandle::Win32(w) => w.hwnd.get(),
             _ => 0,
@@ -541,6 +467,8 @@ impl App {
         );
         let mut a = Self {
             brand,
+            light_field:aurora::texture(c),
+            aurora:!flag(&pref["classic"]),
             searching: false,
             client,
             images: Images::new(c.clone()),
@@ -618,6 +546,103 @@ impl App {
         a
     }
     fn appearance(&mut self, c: &Context) {
+        let aurora = self.aurora;
+        c.all_styles_mut(|s| {
+            let v = &mut s.visuals;
+            let dark = v.dark_mode;
+            let fg = if aurora {
+                if dark {Color32::from_rgb(245,246,255)} else {Color32::from_rgb(24,32,65)}
+            } else if dark {
+                Color32::from_rgb(239, 243, 246)
+            } else {
+                Color32::from_rgb(35, 46, 51)
+            };
+
+            let main = if aurora {
+                if dark {Color32::from_rgb(40,46,80)} else {Color32::from_rgb(233,236,255)}
+            } else if dark {
+                Color32::from_rgb(43, 54, 60)
+            } else {
+                Color32::from_rgb(235, 241, 240)
+            };
+            let hover = if aurora {
+                if dark {Color32::from_rgb(61,64,117)} else {Color32::from_rgb(213,216,255)}
+            } else if dark {
+                Color32::from_rgb(53, 71, 76)
+            } else {
+                Color32::from_rgb(216, 232, 229)
+            };
+            v.hyperlink_color = match (aurora, dark) {
+                (true, true) => Color32::from_rgb(174,191,255),
+                (true, false) => Color32::from_rgb(73,73,182),
+                (false, true) => Color32::from_rgb(137,219,208),
+                (false, false) => Color32::from_rgb(32,106,99),
+            };
+            v.window_fill = if dark && aurora {
+                Color32::from_rgb(22,27,52)
+            } else if dark {
+                Color32::from_rgb(30, 37, 42)
+            } else {
+                Color32::WHITE
+            };
+            v.panel_fill = v.window_fill;
+            v.extreme_bg_color = if aurora {
+                if dark {Color32::from_rgb(15,18,38)} else {Color32::from_rgb(246,247,255)}
+            } else if dark {
+                Color32::from_rgb(19, 24, 28)
+            } else {
+                Color32::from_rgb(245, 248, 247)
+            };
+            v.window_stroke = Stroke::new(1_f32, main);
+            v.window_shadow.color = Color32::from_black_alpha(if dark { 65 } else { 22 });
+            v.popup_shadow.color = v.window_shadow.color;
+            v.window_corner_radius = 19.into();
+            v.menu_corner_radius = 15.into();
+            v.widgets.noninteractive.fg_stroke.color = fg;
+            v.widgets.noninteractive.bg_stroke.color = main;
+            for w in [
+                &mut v.widgets.active,
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.open,
+            ] {
+                w.fg_stroke.color = fg;
+                w.corner_radius = 15.into();
+                w.bg_stroke.color = main;
+                w.bg_fill = main;
+                w.weak_bg_fill = main;
+            }
+            v.widgets.hovered.weak_bg_fill = hover;
+            v.widgets.hovered.bg_fill = hover;
+            v.widgets.hovered.bg_stroke = Stroke::new(
+                1.0_f32,
+                if aurora {
+                    Color32::from_rgb(133,135,212)
+                } else if dark {
+                    Color32::from_rgb(86, 139, 137)
+                } else {
+                    Color32::from_rgb(135, 185, 178)
+                },
+            );
+            v.widgets.hovered.expansion = 0.5;
+            v.interact_cursor = Some(CursorIcon::PointingHand);
+            s.interaction.tooltip_delay = 0.85;
+            v.selection.bg_fill = hover;
+            v.selection.stroke.color = fg;
+            s.spacing.menu_margin = Margin::same(15);
+            s.spacing.item_spacing = vec2(9., 8.);
+            s.spacing.button_padding = vec2(13., 9.);
+            s.spacing.interact_size.y = 30.;
+            s.visuals.widgets.inactive.corner_radius = 15.into();
+            for (t, v) in [
+                (TextStyle::Body, 15.),
+                (TextStyle::Button, 15.),
+                (TextStyle::Heading, 24.),
+            ] {
+                s.text_styles.insert(t, FontId::proportional(v));
+            }
+        });
+
         c.set_theme(
             [
                 ThemePreference::System,
@@ -628,7 +653,7 @@ impl App {
     }
     fn save_settings(&self) {
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
+            let _=fs::write(prefs(),json!({"classic":!self.aurora,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {

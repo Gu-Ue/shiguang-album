@@ -227,7 +227,14 @@ impl App {
                     {
                         let (r, res) = u.allocate_exact_size(vec2(w, h + 74.), Sense::click());
                         let cover = Rect::from_min_size(r.min, vec2(w, h));
-                        let t = u.ctx().animate_bool_with_time(res.id, res.hovered(), 0.13);
+                        let t = u.ctx().animate_bool_with_time(res.id, res.hovered(), 0.18);
+                        let cover=if self.aurora && !people {
+                            for (inset,dy,rgb) in [(18.,0.,Color32::from_rgb(159,121,237)),(9.,5.,Color32::from_rgb(78,178,228))] {
+                                let edge=Rect::from_min_max(cover.min+vec2(inset,dy),cover.right_top()+vec2(-inset,48.));
+                                u.painter().rect_filled(edge,16,rgb.gamma_multiply(0.54+t*0.4));
+                            }
+                            Rect::from_min_max(cover.min+vec2(0.,10.+t*4.),cover.max+vec2(0.,t*4.))
+                        }else{cover};
                         if t > 0. {
                             u.painter().rect_filled(
                                 r.expand(5.),
@@ -254,6 +261,7 @@ impl App {
                             thumb(u, &mut self.images, key, cover, b.as_ref());
                         }
                         if t > 0. {
+                            if self.aurora && res.hovered(){aurora::beam(u.painter(),cover,t);}
                             crate::ui::glow(u, cover, t, if people { 32 } else { 18 });
                         }
                         let painter = u.painter_at(r);
@@ -739,7 +747,7 @@ impl App {
         }
         let primary = |u: &mut Ui, label: &str, enabled: bool| {
             let text = if u.visuals().dark_mode {
-                Color32::from_rgb(14, 44, 35)
+                u.visuals().extreme_bg_color
             } else {
                 Color32::WHITE
             };

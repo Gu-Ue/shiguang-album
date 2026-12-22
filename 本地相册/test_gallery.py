@@ -432,6 +432,11 @@ def run():
             print('PASS: sidebar scrolls independently, fixed controls and full-height rows')
             js("layoutOptions(true)")
             assert js("testRect('#displayOptions').top>=testRect('#display').bottom&&testRect('#displayOptions').bottom<=innerHeight")
+            for skin in ('classic','aurora'):
+                js(f"""document.querySelector('[data-option="skin"][value="{skin}"]').click()""")
+                assert js(f"""document.documentElement.dataset.skin==='{skin}'&&
+                         document.querySelector('[data-option="skin"][aria-pressed="true"]').value==='{skin}'""")
+            print('PASS: Aurora and Classic share one view, theme controls stay anchored')
             js("""layoutOptions(false);pane(true)
                 drawHub({paired:false,choices:[],pin:'',host:'',active:false,running:false,usb:false})
                 $('#hub').showModal()""")

@@ -2,14 +2,17 @@
 <meta name="color-scheme" content="light dark">
 <script>
 const osScheme=matchMedia('(prefers-color-scheme: dark)')
-let themeChoice='system'
+let themeChoice='system',skinChoice='aurora'
 try{
+ if(localStorage.getItem('album-skin')==='classic')skinChoice='classic'
  const saved=localStorage.getItem('album-appearance')
  if(['dark','light'].includes(saved))themeChoice=saved
 }catch{}
 function systemAppearance(){
  const resolved=themeChoice==='system'?(window.albumSystemTheme||(osScheme.matches?'dark':'light')):themeChoice
  document.documentElement.dataset.theme=resolved
+ document.documentElement.dataset.skin=skinChoice
+ if(window.albumSystemTheme)console.info('album-skin:'+skinChoice)
  document.documentElement.style.colorScheme=resolved
  if(window.albumSystemTheme)console.info('album-appearance:'+themeChoice)
 }
@@ -777,6 +780,61 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 #workForm :is(input:not([type=checkbox]),textarea,select){display:block;margin:5px 0 12px;padding:10px 12px;width:100%;border-radius:9px;color:var(--ink);border:1px solid var(--line);background:var(--bg);font:inherit}
 #workForm footer{display:flex;justify-content:flex-end;gap:8px}
 #workForm::backdrop,#workDialog::backdrop{background:#08121577}
+/* Same texture and palette as the Windows and Android views. */
+:root[data-skin=aurora]{
+ --bg:#f8f9ff;--panel:#fff;--sidebar:#ebefff;--soft:#e9ecff;--hover:#d5d8ff;
+ --line:#d9dff8;--ink:#182041;--muted:#515b7d;--accent:#4949b6;--on-accent:#fff;
+ --green:var(--accent);--mist:color-mix(in srgb,var(--accent) 11%,var(--bg));
+ --veil:#ffffff45;--plate:#ffffffeb;--badge:#483caf;
+ --glow:linear-gradient(118deg,#076ab3,#474ace 53%,#903ccb);
+ --elev:0 10px 32px #2424591a,0 2px 5px #1414380e;
+ accent-color:var(--accent)
+}
+:root[data-skin=aurora][data-theme=dark]{
+ --bg:#0c0f1f;--sidebar:#131730;--panel:#161b34;--soft:#282e50;--hover:#3d4075;--line:#323959;
+ --ink:#f5f6ff;--muted:#b8bfdc;--accent:#aebfff;--on-accent:#15162e;--veil:#0c0f1f50;--plate:#111636ed;
+ --elev:0 16px 52px #0006,0 2px 5px #0002
+}
+:root[data-skin=aurora] main{background:linear-gradient(var(--veil),var(--veil)),url(/aurora.png) top right/100% clamp(100px,12vw,147px) no-repeat;background-size:100% clamp(100px,12vw,147px);background-repeat:no-repeat}
+:root[data-skin=aurora] aside{background:linear-gradient(158deg,var(--soft),transparent 38%),var(--sidebar)}
+:root[data-skin=aurora] .brand svg{display:none}
+:root[data-skin=aurora] .brand:before{display:grid;place-items:center;font:24px/1 system-ui;color:white;background:var(--glow);width:1.47em;height:1.47em;border-radius:36%;content:"✦"}
+:root[data-skin=aurora] .pageTitle h1{text-shadow:0 1px 8px var(--bg)}
+:root[data-skin=aurora] :is(.headActions .plain,#count,#toggleSidebar,#backAlbums){background:var(--plate);color:var(--ink);border-color:var(--line)}
+:root[data-skin=aurora] :is(.nav,.plain,.tool,#guide,#folders summary,.tile):hover,
+:root[data-skin=aurora] .plain[aria-expanded=true]{background:var(--hover)}
+:root[data-skin=aurora] :is(.nav.active,#select,.primary,#hub .mainLink,#displayOptions .segments button[aria-pressed=true]){
+ background:var(--glow);color:#fff;border-color:transparent;box-shadow:inset 0 0 0 1px #ffffff30
+}
+:root[data-skin=aurora] .nav.active small{color:#fff}
+:root[data-skin=aurora] #marks span:after,:root[data-skin=aurora] :is(.search:focus-within,#pin){border-color:var(--accent)}
+:root[data-skin=aurora] #phoneHub.active:after,:root[data-skin=aurora] :is(#pin,#guideProgress){background:var(--accent)}
+:root[data-skin=aurora] :is(.toast,#monthBubble){background:var(--accent);color:var(--on-accent)}
+:root[data-skin=aurora] :is(#guideCard,#hub,#displayOptions){background:var(--panel);color:var(--ink);box-shadow:var(--elev)}
+:root[data-skin=aurora] :is(#visualForm,#visualQuery,#guideTrack,#usbReport,#linkMore button,#hub .linkTabs,#hub select){background:var(--soft);border-color:var(--line);color:var(--ink)}
+:root[data-skin=aurora] :is(#guideCard header,#guideCard p,#calendarRail,#hub p,#hub summary,#linkNote,#lastRun,#networkHint,#pairTime,#hub .linkTabs button,#visualStatus,dialog p){color:var(--muted)}
+:root[data-skin=aurora] #hub :is(.linkHero,#shareBtn.on,#wireRead,[aria-pressed=true]),
+:root[data-skin=aurora] :is(#phoneHub.active,#targetFaces [aria-pressed=true]){background:var(--soft);color:var(--accent)}
+:root[data-skin=aurora] #hub .linkTabs button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
+:root[data-skin=aurora] #spotlight{box-shadow:0 0 0 3px #b8baff,0 0 0 300vmax #090d24d4}
+:root[data-skin=aurora] #crossList input{accent-color:var(--accent)}
+:root[data-skin=aurora] .tile.selected{outline-color:var(--accent)}
+:root[data-skin=aurora] .album .cover{box-shadow:0 -6px 0 -2px #92a2edb0,0 -13px 0 -6px #946ffb80}
+:root[data-skin=aurora] .selecting .album[data-album][aria-pressed=true] .cover:after,
+:root[data-skin=aurora] #workCards .shot span{background:var(--badge);color:#fff}
+:root[data-skin=aurora] :is(#slideBar,#viewer .viewerbar){background:#161b34;color:#f5f6ff}
+:root[data-skin=aurora] :is(#slideBar output,#viewer #fileFacts,#viewer #details,#viewer #position){color:#dae1ff}
+:root[data-skin=aurora] :is(#slideBar button,#viewer .viewerbar button,#viewer .arrow,#zoom button){background:#2c3158;color:#fff}
+:root[data-skin=aurora] :is(#slideBar button,#viewer .viewerbar button,#viewer .arrow,#zoom button):hover{background:#414881}
+:root[data-skin=aurora] :is(#slideBar #slidePlay,#slideBar button[aria-pressed=true],#viewer #native,#viewer #moreFile[aria-expanded=true]){background:#aebfff;color:#15162e}
+:root[data-skin=aurora] #viewer #viewerDelete{color:#ffb4bc}
+:root[data-skin=aurora] #viewer #fileMenu button:hover{background:#414881}
+:root[data-skin=aurora] :focus-visible{outline-color:var(--accent)}
+@media(prefers-reduced-motion:no-preference) and (hover:hover){
+ :root[data-skin=aurora] #content .tile:not(.selected):hover:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:linear-gradient(113deg,transparent 34%,#ffffff33,transparent 66%);animation:albumBeam .28s ease-out both}
+ @keyframes albumBeam{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+}
+@media(max-width:680px){:root[data-skin=aurora] main{background-size:100% 87px}}
 </style>
 
 <body class="starting">
@@ -908,6 +966,12 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
        <div class="segments">
         <button type="button" data-option="playback" value="native" aria-pressed="false"><i aria-hidden="true"></i>本机播放器</button>
         <button type="button" data-option="playback" value="page" aria-pressed="false"><i aria-hidden="true"></i>相册内播放</button>
+       </div>
+      </fieldset>
+      <fieldset><legend>界面风格</legend>
+       <div class="segments">
+        <button type="button" data-option="skin" value="aurora" aria-pressed="false"><i aria-hidden="true"></i>极光</button>
+        <button type="button" data-option="skin" value="classic" aria-pressed="false"><i aria-hidden="true"></i>经典</button>
        </div>
       </fieldset>
       <fieldset><legend>外观</legend>
@@ -2997,6 +3061,8 @@ function fitDisplayPanel(){
  if(pane.hidden)return
  const anchor=$('#display').getBoundingClientRect()
  if(anchor.bottom<0||anchor.top>innerHeight){layoutOptions(false);return}
+ const room=innerHeight-anchor.bottom-21
+ pane.style.maxHeight=room>=120?Math.floor(room)+'px':''
  const width=pane.offsetWidth,height=pane.offsetHeight
  pane.style.left=Math.max(12,Math.min(innerWidth-width-12,anchor.right-width))+'px'
  pane.style.top=Math.max(12,Math.min(innerHeight-height-12,anchor.bottom+9))+'px'
@@ -3004,7 +3070,7 @@ function fitDisplayPanel(){
 function syncDisplayPanel(){
  for(const opt of document.querySelectorAll('#displayOptions button[data-option]')){
   const order=opt.dataset.option==='order'
-  const on=opt.value===(opt.dataset.option==='theme'?themeChoice:order?currentSort():playerChoice.value)
+  const on=opt.value===(opt.dataset.option==='skin'?skinChoice:opt.dataset.option==='theme'?themeChoice:order?currentSort():playerChoice.value)
   opt.hidden=order&&opt.value==='name'&&mode==='dates'
   opt.setAttribute('aria-pressed',String(on))
   opt.firstElementChild.textContent=on?'✓':''
@@ -3014,6 +3080,12 @@ function syncDisplayPanel(){
 $('#displayOptions').addEventListener('click',e=>{
  const opt=e.target.closest('button[data-option]')
  if(!opt||opt.hidden)return
+ if(opt.dataset.option==='skin'){
+  skinChoice=opt.value
+  try{localStorage.setItem('album-skin',skinChoice)}catch{}
+  systemAppearance();syncDisplayPanel()
+  return
+ }
  if(opt.dataset.option==='theme'){
   themeChoice=opt.value
   try{localStorage.setItem('album-appearance',themeChoice)}catch{}
@@ -3233,7 +3305,6 @@ var organizer=(()=>{
   fragment.innerHTML=await r.text()
   document.body.append(fragment.content)
   dialog=$('#workDialog');form=$('#workForm');body=$('#workBody')
-  $('#workCancel').onclick=()=>form.close()
   $('#workClose').onclick=()=>dialog.close()
   for(const d of [form,dialog])d.onkeydown=e=>e.stopPropagation()
  }
@@ -3244,9 +3315,15 @@ var organizer=(()=>{
  }
  function ask(title,fields,ok='确定'){
   $('#workQuestion').textContent=title;$('#workFields').innerHTML=fields;$('#workSubmit').textContent=ok
-  form.returnValue='';form.querySelector('form').onsubmit=e=>{e.preventDefault();form.close('ok')}
-  form.showModal()
-  return new Promise(resolve=>form.onclose=()=>resolve(form.returnValue==='ok'?Object.fromEntries(new FormData(form.querySelector('form'))):null))
+  // Release the action guard on cancellation, before another click can arrive.
+  return new Promise(resolve=>{
+   const fields=form.querySelector('form')
+   const finish=value=>{form.close();resolve(value)}
+   $('#workCancel').onclick=()=>finish(null)
+   form.oncancel=e=>{e.preventDefault();finish(null)}
+   fields.onsubmit=e=>{e.preventDefault();finish(Object.fromEntries(new FormData(fields)))}
+   form.showModal()
+  })
  }
  async function saved(message='已保存'){
   const y=scrollY

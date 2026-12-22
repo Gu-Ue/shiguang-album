@@ -37,7 +37,15 @@ public class Main extends Activity {
  boolean darkNow(){
   return appearance.dark((getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
  }
+ boolean aurora;
+ Aurora light;
+ // Use the same colorAccent in framework controls, dialogs and our custom views.
+ int albumTheme(){
+  int id=aurora?getResources().getIdentifier("AlbumAurora","style",getPackageName()):0;
+  return id==0?getApplicationInfo().theme:id;
+ }
  void palette(){
+  aurora=getSharedPreferences(LOOK,MODE_PRIVATE).getBoolean("aurora",true);
   night=darkNow();
   bg=night?0xff121619:0xfff8f9f8;
   fg=night?0xfff0f3f5:0xff212c31;
@@ -49,11 +57,18 @@ public class Main extends Activity {
   line=night?0xff3c5047:0xffd6dfd8;
   placeholder=night?0xff293235:0xffe8eeed;
   warningColor=night?0xffffa398:0xffa33329;
+  if(aurora){
+   bg=night?0xff0c0f1f:0xfff8f9ff;fg=night?0xfff5f6ff:0xff182041;
+   green=night?0xffaebfff:0xff4949b6;accentInk=night?0xff15162e:white;
+   muted=night?0xffb8bfdc:0xff515b7d;pale=night?0xff2c3158:0xffe6e9ff;
+   surface=night?0xff161b34:0xffffffff;line=night?0xff323959:0xffe0e3fa;
+   placeholder=night?0xff242a49:0xffe9edfa;
+  }
  }
  Dialog sectionDialog;
  int sectionKind;
  Dialog sectionDialog(int kind){
-  Dialog panel=new Dialog(this,getApplicationInfo().theme);
+  Dialog panel=new Dialog(this,albumTheme());
   sectionDialog=panel;sectionKind=kind;
   panel.setOnDismissListener(ignored->{if(sectionDialog==panel){sectionDialog=null;sectionKind=0;}});
   return panel;
@@ -181,7 +196,7 @@ public class Main extends Activity {
    if(favorite(x))stars++;
    if(x.video)videos++;else if(PhotoFilter.screen(x.name,x.album))shots++;
   }
-  Dialog d=new Dialog(this,getApplicationInfo().theme);
+  Dialog d=new Dialog(this,albumTheme());
   if(d.getWindow()!=null)d.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
   LinearLayout box=row(true);box.setBackground(fill(surface,26));pad(box,16,14);
   LinearLayout title=row(false);pad(title,6,3);
@@ -210,7 +225,7 @@ public class Main extends Activity {
   TextView note=text("按文件名和目录识别，仍可在「截屏」中查看。",13,muted,false);
   pad(note,10,4);box.addView(note);
   ScrollView scroller=new ScrollView(this);scroller.addView(box);
-  FrameLayout outside=new FrameLayout(this);outside.setBackgroundColor(0x570c1415);
+  FrameLayout outside=new FrameLayout(this);outside.setBackgroundColor((aurora?0x57091026:0x570c1415));
   outside.setOnClickListener(v->d.dismiss());box.setClickable(true);
   FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(
    Math.min(dp(500),Math.max(dp(210),getResources().getDisplayMetrics().widthPixels-dp(20))),-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
@@ -269,7 +284,7 @@ public class Main extends Activity {
   if(viewerBody==null||sequence==null||infoShade!=null||photo!=null&&photo.closing)return;
   final Vault.Item x=sequence.get(at);
   FrameLayout shade=new FrameLayout(this);infoShade=shade;
-  shade.setBackgroundColor(0x59060e10);shade.setOnClickListener(v->hideInfo());
+  shade.setBackgroundColor((aurora?0x59050820:0x59060e10));shade.setOnClickListener(v->hideInfo());
   LinearLayout card=infoCard=row(true);card.setClickable(true);card.setBackground(fill(surface,26));
   card.setGravity(Gravity.CENTER_HORIZONTAL);
   View handle=new View(this);handle.setBackground(fill(line,5));
@@ -384,7 +399,7 @@ public class Main extends Activity {
    for(int i=0;i<5;i++){
     final int slot=i;
     LinearLayout dest=row(!side);dest.setGravity(Gravity.CENTER);
-    GradientDrawable pill=fill(Color.TRANSPARENT,22);
+    GradientDrawable pill=aurora?Aurora.pill(dp(21)):fill(Color.TRANSPARENT,22);
     dest.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),
       pill,fill(white,22)));
     dest.setTag(pill);
@@ -409,12 +424,17 @@ public class Main extends Activity {
    boolean active=current==i;
    if(!build && active==dest.isSelected())continue;
    dest.setSelected(active);
-   ((GradientDrawable)dest.getTag()).setColor(active?pale:Color.TRANSPARENT);
+   GradientDrawable pill=(GradientDrawable)dest.getTag();
+   if(aurora){
+    pill.setAlpha(active?255:0);
+    if(active&&!build)Aurora.pop(dest.getChildAt(0));
+   }else pill.setColor(active?pale:Color.TRANSPARENT);
    ((NavIcon)dest.getChildAt(0)).highlight(this,active);
    TextView label=(TextView)dest.getChildAt(1);
-   label.setTextColor(active?green:muted);
+   label.setTextColor(active?(aurora?white:green):muted);
    label.setTypeface(active?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
   }
+  if(aurora&&light!=null&&!build)light.flash();
   heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
   extra.setVisibility(tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
   extra.setText(tab==6?"疑似证件":tab==5?"全部保留":tab==0&&vault.pref.getBoolean("hideShots",false)?"已筛选 ▾":"筛选 ▾");
@@ -432,6 +452,19 @@ public class Main extends Activity {
  }
  void appearancePicker(LinearLayout body){
   LinearLayout box=section(body,"外观");
+  LinearLayout styles=row(false);pad(styles,4,4);box.addView(styles);
+  for(int i=0;i<2;i++){
+   final boolean effect=i==0,selected=effect==aurora;
+   TextView v=button(effect?"✦  极光":"经典",false,()->{
+    if(aurora==effect)return;
+    if(busy){toast("请等当前操作完成后再切换外观");return;}
+    getSharedPreferences(LOOK,MODE_PRIVATE).edit().putBoolean("aurora",effect).apply();
+    recreate();
+   });
+   v.setSelected(selected);v.setTextColor(selected?(aurora?white:accentInk):fg);v.setMinimumHeight(dp(44));
+   v.setBackground(selected?(aurora?Aurora.button(dp(16)):touchSurface(green,16)):touchSurface(surface,16));
+   add(styles,v,0,-2,1,2);
+  }
   RadioGroup group=new RadioGroup(this);group.setBaselineAligned(false);
   Configuration cfg=getResources().getConfiguration();
   boolean stack=cfg.screenWidthDp-50<3*(56*cfg.fontScale+12);
@@ -558,11 +591,12 @@ public class Main extends Activity {
   field.setHint(hint);field.setTextSize(16);field.setSingleLine(true);
   field.setIncludeFontPadding(false);field.setTextColor(fg);field.setHintTextColor(muted);
   field.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
-  field.setBackground(fill(night?placeholder:0xffeaf0ee,16));pad(field,14,6);
+  field.setBackground(fill(night?placeholder:(aurora?0xffeaedff:0xffeaf0ee),16));pad(field,14,6);
   field.setMinimumHeight(lineHeight(48,16,10));
  }
  void subHeader(LinearLayout body,Dialog dialog,String title){
   LinearLayout bar=row(false);
+  if(aurora&&light!=null){bar.setBackground(new Aurora(this,night,light.field));pad(bar,0,4);}
   TextView back=button("‹ 返回",false,dialog::dismiss);pad(back,12,7);back.setMinimumHeight(dp(46));back.setBackground(fill(pale,23));
   bar.addView(back);
   TextView name=text(title,22,fg,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
@@ -598,14 +632,21 @@ public class Main extends Activity {
  }
  void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
  public void onCreate(Bundle b){
-  super.onCreate(b);palette();galleryNight=night;
+  palette();
+  if(aurora)setTheme(albumTheme());
+  super.onCreate(b);galleryNight=night;
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
   root=row(true);root.setBackgroundColor(bg);setContentView(root);
-  head=row(false);head.setPadding(dp(16),dp(8),dp(16),0);
+  head=row(false);
+  if(aurora){
+   light=new Aurora(this,night,null);head.setBackground(light);
+   head.post(()->{if(head.isAttachedToWindow())light.flash();});
+  }
+  head.setPadding(dp(16),dp(8),dp(16),0);
   heading=text("时光相册",26,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
-  findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
-  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(touchSurface(pale,24));pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);root.addView(head);
+  findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(aurora?(night?0xea181c38:0xeaffffff):Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
+  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));if(aurora)chooseButton.setTextColor(white);pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);root.addView(head);
   selectionTop=row(false);pad(selectionTop,16,8);selectionTop.setVisibility(View.GONE);
   selectionTop.addView(button("取消",false,this::stopSelection));
   selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);selectionCount.setSingleLine();selectionCount.setEllipsize(TextUtils.TruncateAt.END);add(selectionTop,selectionCount,0,-2,1,1);
@@ -643,7 +684,11 @@ public class Main extends Activity {
   dates.setHorizontalScrollBarEnabled(false);dates.addView(quick);find.addView(dates);alignSearch();root.addView(find);
   fitTiles=vault.pref.getBoolean("fitTiles",false);
   cols=GridScale.restore(vault.pref.getInt("columns",3));
-  filters=row(false);filters.setBackgroundColor(surface);pad(filters,6,4);
+  filters=row(false);
+  if(aurora){
+   GradientDrawable rail=fill(surface,26);rail.setStroke(Math.max(1,dp(1)),line);filters.setBackground(rail);
+  }else filters.setBackgroundColor(surface);
+  pad(filters,6,4);
   group=text("",14,muted,false);pad(group,0,6);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
   group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4){if(resultTitle.startsWith("资料库 · ")||resultTitle.startsWith("相册 · "))chooseAlbum();else sceneDialog();}else if(tab==1)chooseAlbum();});
   strip=row(false);pad(strip,16,0);add(strip,group,0,-2,1,0);
@@ -670,7 +715,10 @@ public class Main extends Activity {
   stack.addView(pinned,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
   months=new MonthRail(this,stack);
   grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));pinDay();}});
-  root.addView(filters);
+  if(aurora){
+   LinearLayout.LayoutParams dock=new LinearLayout.LayoutParams(-1,-2);
+   dock.setMargins(dp(8),dp(2),dp(8),dp(5));root.addView(filters,dock);
+  }else root.addView(filters);
   selectionBottom=row(false);selectionBottom.setBackgroundColor(surface);pad(selectionBottom,10,9);
   markSelected=icon(HEART,"加入个人收藏",this::selectFavorites);
   markSelected.setBackground(fill(pale,24));add(selectionBottom,markSelected,dp(48),dp(48),0,3);
@@ -1206,7 +1254,7 @@ public class Main extends Activity {
     if(cell==null){
      cell=row(false);pad(cell,6,7);
      ImageView art=new ImageView(Main.this);art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-     art.setBackground(fill(placeholder,13));art.setClipToOutline(true);
+     art.setBackground(fill(placeholder,aurora?17:13));art.setClipToOutline(true);
      art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
      add(cell,art,dp(54),dp(54),0,0);
      LinearLayout names=row(true);names.setPadding(dp(12),0,dp(6),0);add(cell,names,0,-2,1,0);
@@ -1563,16 +1611,16 @@ public class Main extends Activity {
    float r=Math.min(dp(4),n*.135f);
    pen.setStyle(Paint.Style.FILL);
    if(isSelected()){
-    pen.setColor(0x7704433b);c.drawRect(0,0,n,getHeight(),pen);pen.setColor(white);pen.setStrokeCap(Paint.Cap.ROUND);
+    pen.setColor(aurora?0x803c3d9e:0x7704433b);c.drawRect(0,0,n,getHeight(),pen);pen.setColor(white);pen.setStrokeCap(Paint.Cap.ROUND);
     pen.setStrokeWidth(Math.max(2,r*.75f));
     c.drawLine(n*.26f,n*.5f,n*.44f,n*.68f,pen);c.drawLine(n*.44f,n*.68f,n*.76f,n*.32f,pen);
    }else{
     if(star||protectedItem){
      pen.setColor(white);c.drawCircle(n-r*1.65f,r*1.65f,r*1.25f,pen);
-     pen.setColor(star?0xffd73c61:0xff137465);c.drawCircle(n-r*1.65f,r*1.65f,r,pen);
+     pen.setColor(star?0xffd73c61:(aurora?0xff5345bd:0xff137465));c.drawCircle(n-r*1.65f,r*1.65f,r,pen);
     }
     if(movie){
-     pen.setColor(0xbe0c1718);c.drawCircle(r*2,n-r*2,r*1.65f,pen);
+     pen.setColor((aurora?0xbe0c1030:0xbe0c1718));c.drawCircle(r*2,n-r*2,r*1.65f,pen);
      pen.setColor(white);pen.setStrokeWidth(r*.8f);pen.setStrokeCap(Paint.Cap.BUTT);
      c.drawLine(r*1.62f,n-r*2.75f,r*1.62f,n-r*1.25f,pen);
      c.drawLine(r*2.29f,n-r*2.5f,r*2.29f,n-r*1.5f,pen);
@@ -1721,11 +1769,11 @@ public class Main extends Activity {
   }
   FrameLayout bindCell(int i,FrameLayout cell,int size){
    if(cell==null||cell.getChildCount()<5){
-    cell=new FrameLayout(Main.this);cell.setBackground(fill(placeholder,6));cell.setClipToOutline(true);
+    cell=new FrameLayout(Main.this);cell.setBackground(fill(placeholder,aurora?10:6));cell.setClipToOutline(true);
     ImageView iv=new ImageView(Main.this);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);cell.addView(iv);
-    TextView play=text("▶ 视频",11,white,true);play.setMaxLines(1);pad(play,5,3);play.setBackground(fill(0x990c1614,5));
+    TextView play=text("▶ 视频",11,white,true);play.setMaxLines(1);pad(play,5,3);play.setBackground(fill((aurora?0x99101333:0x990c1614),5));
     FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.RIGHT);lp.setMargins(0,0,dp(5),dp(5));cell.addView(play,lp);
-    TextView keep=text("保留",12,white,true);pad(keep,6,3);keep.setBackground(fill(0xe51d5543,6));
+    TextView keep=text("保留",12,white,true);pad(keep,6,3);keep.setBackground(fill((aurora?0xea4639ae:0xe51d5543),6));
     FrameLayout.LayoutParams kp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);kp.setMargins(dp(4),dp(4),0,0);cell.addView(keep,kp);
     TextView check=text("",16,white,true);check.setGravity(Gravity.CENTER);
     check.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,15);
@@ -2164,7 +2212,7 @@ public class Main extends Activity {
  void show(int i){
   if(viewer!=null||i<0||i>=shown.size())return;
   sequence=shown;chromeHidden=false;reveal=0;
-  viewer=new Dialog(this,getApplicationInfo().theme);
+  viewer=new Dialog(this,albumTheme());
   Window window=viewer.getWindow();
   if(window!=null){
    window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -2960,8 +3008,8 @@ public class Main extends Activity {
   }
   @Override protected void onDraw(Canvas c){
    Path path=new Path();path.addRoundRect(hole,dp(13),dp(13),Path.Direction.CW);
-   c.save();c.clipOutPath(path);c.drawColor(0xb309201c);c.restore();
-   Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setColor(0xff9deacb);c.drawPath(path,p);
+   c.save();c.clipOutPath(path);c.drawColor((aurora?0xb30e1030:0xb309201c));c.restore();
+   Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setColor((aurora?0xffb9baff:0xff9deacb));c.drawPath(path,p);
   }
  }
 

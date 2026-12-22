@@ -10,7 +10,7 @@ final class MonthRail extends View {
  int index;boolean sliding;
  MonthRail(Main a,FrameLayout stack){
   super(a);m=a;
-  bubble=a.text("",18,a.white,true);bubble.setBackground(a.fill(0xf01b493d,15));a.pad(bubble,16,11);
+  bubble=a.text("",18,a.white,true);bubble.setBackground(a.fill(a.aurora?0xf0433c9d:0xf01b493d,15));a.pad(bubble,16,11);
   FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.RIGHT|Gravity.TOP);
   lp.rightMargin=a.dp(44);stack.addView(bubble,lp);bubble.setVisibility(GONE);
   stack.addView(this,new FrameLayout.LayoutParams(a.dp(35),-1,Gravity.RIGHT));
@@ -35,8 +35,8 @@ final class MonthRail extends View {
  protected void onDraw(Canvas c){
   if(offsets.size()<2)return;
   float x=getWidth()-m.dp(13);
-  p.setStrokeCap(Paint.Cap.ROUND);p.setColor(m.night?0x85131f19:0xb0ffffff);p.setStrokeWidth(m.dp(4));c.drawLine(x,y(0),x,y(offsets.size()-1),p);
-  p.setColor(m.night?0xadb2c9be:0xa439594a);p.setStrokeWidth(m.dp(2));c.drawLine(x,y(0),x,y(offsets.size()-1),p);
+  p.setStrokeCap(Paint.Cap.ROUND);p.setColor(m.night?(m.aurora?0x85161932:0x85131f19):0xb0ffffff);p.setStrokeWidth(m.dp(4));c.drawLine(x,y(0),x,y(offsets.size()-1),p);
+  p.setColor(m.aurora?(m.night?0xadbcc3ef:0xa44e5591):(m.night?0xadb2c9be:0xa439594a));p.setStrokeWidth(m.dp(2));c.drawLine(x,y(0),x,y(offsets.size()-1),p);
   float last=-99;String year="";
   for(int i=0;i<offsets.size();i++){
    String s=m.shown.get(offsets.get(i)).date.substring(0,4);

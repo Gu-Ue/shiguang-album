@@ -52,6 +52,9 @@ class Player(QWidget):
         self.resize(920,620)
         def colors(theme):
             bg,fg,button,hover,track,accent=('#12171b','#eff3f6','#2b363c','#35474c','#40554e','#89dbd0') if theme=='dark' else ('#fafbfa','#232e33','#ebf1f0','#d8e8e5','#bfcec7','#206a63')
+            use_aurora=theme.startswith('aurora-') if embedded else QSettings('Shiguang','AlbumDesktop').value('skin','aurora')=='aurora'
+            if use_aurora:
+                bg,fg,button,hover,track,accent=('#0c0f1f','#f5f6ff','#282e50','#3d4075','#454877','#aebfff') if theme.endswith('dark') else ('#f8f9ff','#182041','#e9ecff','#d5d8ff','#bfc4ea','#4949b6')
             self.setStyleSheet(('QWidget{background:%s;color:%s;font:15px "Microsoft YaHei UI"} QVideoWidget{background:black} QPushButton{background:%s;border-radius:12px;padding:10px %dpx} QPushButton:hover{background:%s} QSlider::groove:horizontal{height:5px;background:%s;border-radius:2px} QSlider::sub-page:horizontal{background:%s} QSlider::handle:horizontal{width:14px;margin:-5px 0;border-radius:7px;background:%s}')%(bg,fg,button,10 if embedded else 16,hover,track,accent,accent))
         if embedded:
             # A hosted player follows its Rust viewer, including live theme changes.
@@ -150,7 +153,7 @@ def album(phone=False):
             self.bar.setFixedHeight(35)
             row=QHBoxLayout(self.bar)
             row.setContentsMargins(14,0,0,1);row.setSpacing(0)
-            brand=QLabel()
+            brand=self.brand=QLabel()
             brand.setPixmap(QIcon(str(HERE/'album.ico')).pixmap(19,19))
             row.addWidget(brand);row.addSpacing(9);row.addWidget(QLabel('时光相册'));row.addStretch()
             def control(title,symbol,action):
@@ -197,6 +200,13 @@ def album(phone=False):
     profile.setPersistentCookiesPolicy(QWebEngineProfile.NoPersistentCookies)
     class AlbumPage(QWebEnginePage):
         def javaScriptConsoleMessage(self,level,message,line,source):
+            if message in ('album-skin:aurora','album-skin:classic'):
+                skin=message.split(':')[1]
+                if settings.value('skin','aurora')!=skin:
+                    settings.setValue('skin',skin)
+                    settings.sync()
+                    paint_caption(getattr(window,'painted_theme',window.album_theme))
+                return
             if message in ('album-appearance:light','album-appearance:dark','album-appearance:system'):
                 preference=message.split(':')[1]
                 if settings.value('appearance','system')!=preference:
@@ -242,12 +252,21 @@ def album(phone=False):
     from PySide6.QtWebEngineCore import QWebEngineScript,QWebEngineSettings
     web.settings().setAttribute(QWebEngineSettings.WebAttribute.ForceDarkMode,False)
     def paint_caption(theme):
-        if getattr(window,'painted_theme',None)==theme:return
+        skin=settings.value('skin','aurora')
+        if getattr(window,'painted_theme',None)==theme and getattr(window,'painted_skin',None)==skin:return
+        window.painted_skin=skin
         window.painted_theme=theme
         dark=theme=='dark'
         bg,fg,hover,line=('#1b2227','#eff3f6','#35474c','#28353c') if dark else ('#eff4f4','#206a63','#d8e8e5','#dce6e5')
+        if skin=='aurora':
+            window.brand.setText('✦')
+        else:
+            window.brand.setPixmap(QIcon(str(HERE/'album.ico')).pixmap(19,19))
+        if skin=='aurora':
+            bg,fg,hover,line=('#131730','#dce2ff','#3d4075','#323959') if dark else ('#ebefff','#4949b6','#d5d8ff','#e0e3fa')
         window.bar.setStyleSheet(('QWidget#caption{background:%s;border-bottom:1px solid %s} QLabel{color:%s;font:600 13px "Microsoft YaHei UI";background:transparent} QPushButton{border:0;color:%s;background:transparent;font:12px "Segoe MDL2 Assets"} QPushButton:hover{background:%s} QPushButton#exit:hover{background:#c42b36;color:white}')%(bg,line,fg,fg,hover))
-        web.page().setBackgroundColor(QColor('#12171b' if theme=='dark' else '#fafbfa'))
+        canvas=('#0c0f1f' if dark else '#f8f9ff') if skin=='aurora' else ('#12171b' if dark else '#fafbfa')
+        web.page().setBackgroundColor(QColor(canvas))
     def colors(theme):
         choice=settings.value('appearance','system')
         paint_caption(choice if choice in ('dark','light') else theme)
