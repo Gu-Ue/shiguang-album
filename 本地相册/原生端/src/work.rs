@@ -9,6 +9,19 @@ pub struct Tools {
     pub running: bool,
     pub info: Value,
     data: Value,
+    groups: Value,
+    serial: u64,
+    waiting: Option<Instant>,
+    auto_note: String,
+    auto_running: bool,
+    visible: Vec<usize>,
+    pages: HashMap<usize,usize>,
+    pub members: HashSet<String>,
+    pub reveal: bool,
+    pub filter: usize,
+    pub tip: usize,
+    pub reload: bool,
+    pub origin: String,
     message: String,
     photo_step: String,
     choices: BTreeSet<String>,
@@ -20,7 +33,14 @@ pub struct Tools {
     tags: BTreeSet<String>,
 }
 impl Tools {
+    pub fn grouped(&self)->bool {
+        matches!(self.rule["mode"].as_str(),Some("重复与连拍"|"精选回忆"))
+    }
     pub fn clear_scope(&mut self) {
+        self.tip=0;
+        self.reveal=false;
+        self.origin.clear();
+        self.pending.clear();
         self.scope.clear();
         self.rule = Value::Null;
     }
@@ -84,6 +104,7 @@ impl Tools {
         }
         match rule["mode"].as_str().unwrap_or("") {
             "资料库" => !p.category.is_empty(),
+            "查看分组" => self.members.contains(&p.id),
             "个人收藏" => stars.contains(&p.id),
             "日期修复" | "日期待核对" => {
                 !p.video && matches!(p.source.as_str(), "文件修改时间" | "文件名日期")
@@ -113,8 +134,6 @@ pub fn panel(name: &str) -> bool {
             | "校验信息"
             | "索引与组件"
             | "保存智能相册"
-            | "重复与连拍"
-            | "精选回忆"
             | "人物修正"
             | "回忆设置"
             | "任务结果"
@@ -144,6 +163,17 @@ impl App {
     }
     pub fn work_open(&mut self, name: &str) {
         match name {
+            "重复与连拍" | "精选回忆" => {
+                self.work_scope(name,json!({"mode":name}));
+                self.work.groups=Value::Null;
+                self.work.visible.clear();
+                self.work.filter=0;
+                self.work.pages.clear();
+                self.work.picks.clear();
+                self.work.auto_note.clear();
+                self.request_groups(true);
+                return;
+            }
             "日期修复" | "资料库" | "未整理" | "待删" => {
                 self.work_scope(name, json!({"mode":name}));
                 return;
@@ -152,11 +182,8 @@ impl App {
         }
         self.dialog(name);
         self.work.data = Value::Null;
-        self.work.picks.clear();
         self.work.pending.clear();
         match name {
-            "重复与连拍" => self.work_call(json!({"action":"duplicates"})),
-            "精选回忆" => self.work_call(json!({"action":"events"})),
             "人物修正" => self.work_call(json!({"action":"people"})),
             "改日期" => {
                 if let Some(p) = self
@@ -177,14 +204,15 @@ impl App {
         }
     }
     pub fn work_scope(&mut self, name: &str, rule: Value) {
-        self.go(All);
+        self.reset_navigation(All);
         self.work.scope = name.to_string();
+        self.work.reveal=matches!(name,"资料库"|"重复与连拍"|"日期修复"|"精选回忆");
         self.search = st(&rule["query"]);
         self.searching = !self.search.is_empty();
         self.work.rule = rule;
         self.rebuild();
     }
-    pub fn work_response(&mut self, v: Value) {
+    pub fn work_response(&mut self, mut v: Value) {
         let op = st(&v["operation"]);
         match op.as_str() {
             "overview" => {
@@ -199,7 +227,13 @@ impl App {
                     self.work.tags.extend(arr(&p.notes["tags"]).iter().map(st));
                 }
                 self.work.running = flag(&v["job"]["running"]) || flag(&v["task"]["running"]);
+                if self.work.running && flag(&v["job"]["automatic"]) && flag(&v["job"]["running"]) {
+                    self.work.auto_running=true;
+                }
                 self.work.info = v;
+                if std::mem::take(&mut self.work.reload) && self.work.grouped() {
+                    self.request_groups(true);
+                }
                 if !self.search.is_empty()
                     && !self.selecting
                     && self.view.is_none()
@@ -223,7 +257,27 @@ impl App {
                     self.selecting = !self.selection.is_empty();
                 }
             }
-            "duplicates" | "events" | "people" | "fileInfo" => self.work.data = v,
+            "duplicates" | "events" => {
+                if flag(&v["job"]["running"]){
+                    self.work.running=true;
+                    self.work.auto_running=flag(&v["job"]["automatic"]);
+                    if self.work.auto_running {
+                        self.work.message=format!("本机分析中  {} / {}",n(&v["job"]["done"]),n(&v["job"]["total"]));
+                    }
+                }
+                if !self.work.grouped() || v["serial"].as_u64()!=Some(self.work.serial){return;}
+                self.work.waiting=None;
+                self.work.pending.clear();
+                self.work.picks.retain(|i,id|arr(&v["groups"][*i]["ids"]).iter().any(|k| k.as_str()==Some(id.as_str())));
+                self.work.groups=v["groups"].take();
+                let kind=["全部","完全相同","画面相近","连续拍摄"][self.work.filter];
+                self.work.visible=arr(&self.work.groups).iter().enumerate()
+                    .filter(|(_,g)|self.work.filter==0||g["type"]==kind).map(|(i,_)|i).collect();
+                if n(&v["job"]["total"])>0 && !flag(&v["job"]["running"]) {
+                    self.request_groups(false);
+                }
+            }
+            "people" | "fileInfo" => self.work.data = v,
             "ocr" | "analyze" | "backup" | "export" => {
                 self.work.running = true;
                 self.work.photo_step = op;
@@ -258,7 +312,17 @@ impl App {
                     st(&task["message"])
                 };
                 self.work.running = running;
+                if !running && std::mem::take(&mut self.work.auto_running) {
+                    self.work.message.clear();
+                    self.work.auto_note=if n(&jt["failed"])>0 || !st(&jt["error"]).is_empty() {
+                        format!("有 {} 张未完成分析，可点刷新重试",n(&jt["failed"]))
+                    }else{String::new()};
+                    self.client.post("studio",json!({"action":"overview","client":"native"}));
+                    self.request_groups(false);
+                    return;
+                }
                 if !running {
+                    if self.work.grouped(){self.request_groups(false);}
                     self.client
                         .post("studio", json!({"action":"overview","client":"native"}));
                     if self.dialog.kind.is_empty() && self.view.is_none() {
@@ -408,7 +472,10 @@ impl App {
         } else if !self.work.scope.is_empty() {
             u.horizontal_wrapped(|u| {
                 let mode = st(&self.work.rule["mode"]);
-                if mode == "资料库" {
+                if mode=="查看分组" {
+                    let back=self.work.origin.clone();
+                    if u.button(format!("‹ 返回{back}")).clicked(){self.work_open(&back);}
+                } else if mode == "资料库" {
                     for kind in ["全部资料", "截屏", "表情", "票据", "文档", "证件"] {
                         let key = if kind == "全部资料" { "" } else { kind };
                         if u.selectable_label(st(&self.work.rule["category"]) == key, kind)
@@ -456,6 +523,7 @@ impl App {
                 }
                 self.work_undo(u);
             });
+            self.section_guide(u);
         } else if self.mode == All && !self.selecting && !st(&self.work.info["undo"]).is_empty() {
             self.work_undo(u);
         }
@@ -796,7 +864,6 @@ impl App {
                     self.dialog = Default::default();
                 }
             }
-            "重复与连拍" | "精选回忆" => self.work_groups(u, k == "精选回忆"),
             "人物修正" => self.work_people(u),
             "回忆设置" => {
                 u.label("排除此日期范围，含开始和结束当天");
@@ -813,134 +880,231 @@ impl App {
         }
     }
 
-    fn work_groups(&mut self, u: &mut Ui, events: bool) {
-        u.horizontal_wrapped(|u| {
-            if u.button("分析清晰度和相似度").clicked() {
-                self.work_call(json!({"action":"analyze"}));
-            }
-            if events && u.button("回忆设置").clicked() {
-                self.work_open("回忆设置");
-            }
-            self.work_undo(u);
-        });
-        if self.work.data.is_null() {
-            u.spinner();
-            return;
-        }
-        let len = arr(&self.work.data["groups"]).len();
-        if len == 0 {
-            u.weak("还没有符合条件的分组");
-            return;
-        }
-        let p = &mut self.dialog.option;
-        *p = (*p).min(len - 1);
-        u.horizontal(|u| {
-            if u.add_enabled(*p > 0, Button::new("上一组")).clicked() {
-                *p -= 1;
-            }
-            u.label(format!("{} / {} 组", *p + 1, len));
-            if u.add_enabled(*p + 1 < len, Button::new("下一组")).clicked() {
-                *p += 1;
-            }
-        });
-        let i = *p;
-        let g = self.work.data["groups"][i].clone();
-        let ids = arr(&g["ids"]);
-        let show = if events { arr(&g["picks"]) } else { ids };
-        let clean = !events && g["type"] != "连续拍摄";
-        let mut keep = self
-            .work
-            .picks
-            .get(&i)
-            .cloned()
-            .unwrap_or_else(|| st(&ids[0]));
-        u.strong(format!(
-            "{}   {}  ·  共 {} 张",
-            st(&g["type"]),
-            st(&g["name"]),
-            ids.len()
-        ));
-        if clean {
-            u.label("第一张为建议保留项。点击缩略图更换，确认后其余照片移入电脑回收站。");
-        }
-        let mut view = false;
-        if events {
-            u.horizontal_wrapped(|u| {
-                if u.button("选中整组").clicked() {
-                    view = true;
-                }
-                for (label, photos) in [("精选成册", &g["picks"]), ("整组成册", &g["ids"])]
-                {
-                    if u.button(label).clicked() {
-                        self.dialog("加入相册");
-                        self.dialog.text = st(&g["name"]).chars().take(64).collect();
-                        self.dialog.ids = arr(photos).iter().map(st).collect();
-                    }
-                }
-            });
-        }
-        // Child UIs in a wrapped horizontal layout can expand a modal beyond the screen.
-        // Allocate bounded rows regardless of the number of images in the group.
-        for row in show.chunks(3) {
-            u.horizontal(|u| {
-                for key in row {
-                    let id = st(key);
-                    u.vertical(|u| {
-                        u.set_width(131.);
-                        let (r, b) = u.allocate_exact_size(vec2(130., 105.), Sense::click());
-                        thumb(u, &mut self.images, &id, r, None);
-                        if b.clicked() && clean {
-                            keep = id.clone();
-                            self.work.pending.clear();
+    fn section_guide(&mut self, u: &mut Ui) {
+        let tips = match self.work.rule["mode"].as_str().unwrap_or("") {
+            "资料库" => [("自动归类", "根据文件夹、文件名和证件标记，自动找出截屏、表情、票据和文档。点分类可筛选。"),
+                ("搜索图中文字", "点「识别图片文字」后再点「搜索文字」。识别在电脑完成，跳过受保护的证件。"),
+                ("修正分类", "点「选择」勾选照片，在「标签与备注」里改分类。资料会保留在图库，不参加回忆和幻灯片。")],
+            "重复与连拍" => [("看看分组", "同一文件夹里相隔不超过 5 秒的实拍照片归入连拍。相同文件和相近画面分开列出。"),
+                ("决定留哪张", "优先推荐已收藏、清晰、拍摄信息完整的照片。点缩略图可改选，或点「并排比较」检查细节。"),
+                ("确认后清理", "仅重复组可清理。确认后合并收藏、相册和标签，其余照片进电脑回收站。点「撤销」可恢复。")],
+            "日期修复" => [("找到待核对的照片", "自动列出缺少拍摄时间、目前用文件名或修改时间排序的照片。点「微信 / QQ」缩小范围。"),
+                ("一次改多张", "点「选择」勾选同一天的照片，再点「改日期」。每张照片原来的时分秒会保留。"),
+                ("核对和撤销", "在大图详情核对日期来源。只修改相册显示的日期，原文件不变。需要时点「撤销」。")],
+            "精选回忆" => [("自动发现活动", "按拍摄时间分组，间隔超过 4 小时另起一组。至少 5 张才推荐，地点变化会显示在标题里。"),
+                ("看看精选", "每组最多选 12 张。优先收藏、有人脸和清晰的照片，同一场景尽量只留一张。"),
+                ("保存或隐藏", "点「精选成册」保存推荐，也可整组成册。回忆设置能排除某段日期，人物页可隐藏某人。")],
+            _ => return,
+        };
+        let i = self.work.tip;
+        if i == 0 {return;}
+        let tone = accent(u);
+        Frame::new().fill(tone.gamma_multiply(0.08)).corner_radius(14)
+            .inner_margin(Margin::symmetric(14, 10)).show(u, |u| {
+                u.set_width(u.available_width());
+                u.horizontal(|u| {
+                    u.strong(tips[i-1].0);
+                    u.weak(format!("{} / 3",i));
+                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                        if u.button(if i==3 {"完成"} else {"下一步"}).clicked() {
+                            self.work.tip=if i==3 {0} else {i+1};
                         }
-                        if clean && id == keep {
-                            u.painter().rect_stroke(
-                                r,
-                                15,
-                                Stroke::new(3_f32, accent(u)),
-                                StrokeKind::Inside,
-                            );
-                            u.strong("保留这张");
-                        } else if events {
-                            u.weak("精选");
-                        }
-                        if let Some(s) = self.work.info["stats"][&id]["sharp"].as_f64() {
-                            u.small(format!("清晰度 {s:.0}"));
-                        }
+                        if i>1 && u.button("上一步").clicked(){self.work.tip=i-1;}
                     });
-                }
+                });
+                u.label(tips[i-1].1);
             });
-        }
-        self.work.picks.insert(i, keep.clone());
-        if !events {
-            u.horizontal_wrapped(|u| {
-                if u.button("选中整组").clicked(){view=true;}
-                if u.button("并排比较").clicked(){
-                    self.work_select(ids);
-                    self.start_compare();
-                    return;
-                }
-                if clean {
-                    if self.work.pending==format!("clean{i}") {
-                        if u.button(format!("确认移入回收站 · {} 项",ids.len()-1)).clicked(){
-                            self.work_call(json!({"action":"dedup","keep":keep,"ids":ids,"confirm":"TRASH_COPIES"}));
-                        }
-                        if u.button("取消").clicked(){self.work.pending.clear();}
-                    } else if u.button("合并收藏、相册和标签并清理…").clicked(){
-                        self.work.pending=format!("clean{i}");
-                    }
-                }
-            });
-        }
-        if view {
-            self.work_select(ids);
+    }
+    pub fn section_help(&mut self,u:&mut Ui){
+        if u.button(if self.work.tip>0 {"收起教程"} else {"使用教程"}).clicked(){
+            self.work.tip=if self.work.tip==0 {1}else{0};
         }
     }
-    fn work_select(&mut self, ids: &[Value]) {
-        self.dialog = Default::default();
-        self.go(All);
-        self.selection = ids.iter().map(st).collect();
-        self.selecting = true;
+    pub fn request_groups(&mut self,auto:bool){
+        if !self.work.grouped(){return;}
+        let op=if self.work.rule["mode"]=="精选回忆" {"events"} else {"duplicates"};
+        self.work.serial+=1;
+        self.work.waiting=Some(Instant::now());
+        self.client.post("studio",json!({"action":op,"automatic":auto,"client":"native","serial":self.work.serial}));
+    }
+    pub fn group_page(&mut self, u: &mut Ui) {
+        let events=self.work.rule["mode"]=="精选回忆";
+        let title=if events{"精选回忆"}else{"重复与连拍"};
+        let total=arr(&self.work.groups).len();
+        let waiting=self.work.waiting.is_some_and(|t|t.elapsed().as_secs()<12);
+        crate::ui::toolbar(u, |u| {
+            u.label(RichText::new(title).font(crate::ui::heading(if u.available_width()>850. {28.}else{23.})));
+            if !self.work.groups.is_null(){u.weak(format!("{total} 组"));}
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                self.section_help(u);
+                if events && u.button("回忆设置").clicked(){self.work_open("回忆设置");}
+                if u.add_enabled(!waiting && !self.work.running,Button::new("刷新")).clicked(){
+                    self.request_groups(true);
+                }
+            });
+        });
+        u.add_space(6.);
+        self.section_guide(u);
+        if !events {
+            let labels=["全部","完全相同","画面相近","连续拍摄"];
+            let width=u.available_width().min(425.);
+            u.allocate_ui(vec2(width,42.),|u|{
+                if let Some(which)=crate::ui::segments(u,&labels,self.work.filter){
+                    self.work.filter=which;
+                    self.work.pending.clear();
+                    self.work.visible=arr(&self.work.groups).iter().enumerate()
+                        .filter(|(_,g)|which==0||g["type"]==labels[which]).map(|(i,_)|i).collect();
+                }
+            });
+        }
+        u.horizontal_wrapped(|u|{
+            if self.work.running {
+                u.spinner();
+                u.weak(if self.work.message.is_empty() {"后台分析中，可继续浏览"} else {&self.work.message});
+            }else if !self.work.auto_note.is_empty(){
+                u.weak(&self.work.auto_note);
+            }else{
+                u.weak(if events{"本机自动精选 · 每组最多 12 张，成册后原件不动"}else{"本机自动分组 · 优先保留收藏和清晰的照片，连拍只供比较"});
+            }
+            if !events {self.work_undo(u);}
+        });
+        if self.work.groups.is_null(){
+            if waiting{u.spinner();u.weak("正在读取本机分组…");}
+            else {u.label("暂时无法读取分组，请在图库扫描完成后点「刷新」。");}
+            return;
+        }
+        if self.work.visible.is_empty(){
+            u.add_space(28.);
+            u.strong(if self.work.running{"正在查找更多照片…"}else if events{"还没有可成册的活动"}else{"暂未发现这类照片"});
+            u.weak(if events{"同一时段至少需要 5 张生活照片。资料、视频及已隐藏的照片会跳过。"}else{"新增照片导入后，进入这里会自动重新检查。"});
+            return;
+        }
+        let w=u.available_width()-18.;
+        let cols=((w+10.)/135.).floor().max(2.) as usize;
+        let size=((w-10.*(cols-1) as f32)/cols as f32).floor();
+        let h=(size*0.81).round().min(138.);
+        let count=self.work.visible.len();
+        let row_height=h+105.;
+        u.add_space(4.);
+        ScrollArea::vertical().id_salt(("curated",title,self.work.filter))
+            .auto_shrink([false,false]).show_rows(u,row_height,count,|u,range|{
+                for j in range {
+                    let i=self.work.visible[j];
+                    let g=self.work.groups[i].clone();
+                    let top=u.cursor().top();
+                    u.push_id(("group",i),|u|{
+                        u.set_max_width(w);
+                        u.spacing_mut().item_spacing=vec2(10.,6.);
+                        self.group_row(u,i,&g,events,cols,size,h);
+                    });
+                    let end=top+row_height;
+                    let left=u.min_rect().left();
+                    u.painter().hline(left..=left+w,end-2.,u.visuals().widgets.noninteractive.bg_stroke);
+                    u.advance_cursor_after_rect(Rect::from_min_size(pos2(left,end-1.),vec2(w,1.)));
+                    if !self.work.grouped(){break;}
+                }
+            });
+    }
+    fn group_row(&mut self,u:&mut Ui,i:usize,g:&Value,events:bool,cols:usize,size:f32,h:f32) {
+        let ids=arr(&g["ids"]);
+        let show=if events {arr(&g["picks"])}else{ids};
+        if ids.is_empty() || show.is_empty(){return;}
+        let clean=!events && g["type"]!="连续拍摄";
+        let mut keep=self.work.picks.get(&i).cloned().unwrap_or_else(||st(&ids[0]));
+        let mut page=self.work.pages.get(&i).copied().unwrap_or(0).min((show.len()-1)/cols);
+        let pages=show.len().div_ceil(cols);
+        let heading=if events {st(&g["name"])}else{
+            let date=self.index.get(&st(&ids[0])).map(|j|self.photos[*j].date.get(..10).unwrap_or("")).unwrap_or("");
+            format!("{}  ·  {}",st(&g["type"]),date)
+        };
+        u.horizontal(|u|{
+            let width=(u.available_width()-if pages>1 {275.}else{155.}).max(120.);
+            let galley=u.painter().layout_no_wrap(heading.clone(),FontId::proportional(18.),u.visuals().text_color());
+            let (rect,response)=u.allocate_exact_size(vec2(galley.size().x.min(width),32.),Sense::hover());
+            let painter=u.painter().with_clip_rect(rect.intersect(u.clip_rect()));
+            painter.galley(rect.left_center()-vec2(0.,galley.size().y/2.),galley,u.visuals().text_color());
+            response.on_hover_text(&heading);
+            u.weak(if events{format!("精选 {} / {} 张",show.len(),ids.len())}else{format!("{} 张",ids.len())});
+            if pages>1 {
+                u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                    if u.add_enabled(page+1<pages,Button::new("›")).clicked(){page+=1;}
+                    u.small(format!("{} / {pages}",page+1));
+                    if u.add_enabled(page>0,Button::new("‹")).clicked(){page-=1;}
+                });
+            }
+        });
+        if pages>1 {self.work.pages.insert(i,page);}
+        u.horizontal(|u|{
+            for (x,key) in show.iter().skip(page*cols).take(cols).enumerate(){
+                let id=st(key);
+                let (r,b)=u.allocate_exact_size(vec2(size,h),Sense::click());
+                thumb(u,&mut self.images,&id,r,None);
+                let b=b.on_hover_cursor(CursorIcon::PointingHand);
+                if b.clicked() {
+                    if clean{keep=id.clone();self.work.pending.clear();}
+                    else {self.open_group_photos(show,Some(&id));return;}
+                }
+                let chosen=clean && id==keep;
+                if chosen||b.hovered(){
+                    u.painter().rect_stroke(r,16,Stroke::new(if chosen{3_f32}else{1.5_f32},accent(u)),StrokeKind::Inside);
+                }
+                let label=if chosen{if id==st(&ids[0]){"建议保留"}else{"保留这张"}}
+                    else if !clean && !events && x==0 && page==0 {"推荐"}else{""};
+                if !label.is_empty(){
+                    let box_size=vec2(20.+label.chars().count() as f32*13.,24.);
+                    let tag=Rect::from_min_size(r.min+vec2(7.,7.),box_size);
+                    u.painter().rect_filled(tag,10,Color32::from_rgb(15,101,91));
+                    u.painter().text(tag.center(),Align2::CENTER_CENTER,label,FontId::proportional(13.),Color32::WHITE);
+                }
+                if b.hovered(){
+                    let score=self.work.info["stats"][&id]["sharp"].as_f64()
+                        .map(|s|format!("清晰度 {s:.0}  ·  ")).unwrap_or_default();
+                    b.on_hover_text(format!("{score}{}",if clean{"点击设为保留项"}else{"点击查看大图"}));
+                }
+            }
+        });
+        if !self.work.grouped(){return;}
+        if clean{self.work.picks.insert(i,keep.clone());}
+        u.horizontal(|u|{
+            if self.work.pending==format!("clean{i}") && clean{
+                if u.button(format!("确认移入电脑回收站 · {} 张",ids.len()-1)).clicked(){
+                    self.work.pending.clear();
+                    self.work_call(json!({"action":"dedup","keep":keep,"ids":ids,"confirm":"TRASH_COPIES"}));
+                }
+                if u.button("取消").clicked(){self.work.pending.clear();}
+                u.weak("合并收藏、相册和标签，可撤销");
+                return;
+            }
+            if events{
+                for (label,photos) in [("精选成册",show),("整组成册",ids)]{
+                    if u.button(label).clicked(){
+                        self.dialog("加入相册");
+                        self.dialog.text=st(&g["name"]).chars().take(64).collect();
+                        self.dialog.ids=photos.iter().map(st).collect();
+                    }
+                }
+            }else{
+                if u.button("并排比较").clicked(){self.work_select(ids);self.start_compare();return;}
+                if clean && u.button("合并并清理…").clicked(){self.work.pending=format!("clean{i}");}
+            }
+            if u.button("选中整组").clicked(){self.work_select(ids);}
+            if !events && !clean {u.weak("连拍仅供比较");}
+        });
+    }
+    fn open_group_photos(&mut self,ids:&[Value],focus:Option<&str>){
+        self.dialog=Default::default();
+        let origin=self.work.scope.clone();
+        self.work.members=ids.iter().map(st).collect();
+        self.work_scope("查看分组",json!({"mode":"查看分组"}));
+        self.work.origin=origin;
+        if let Some(k)=focus{
+            if let Some(j)=self.filtered.iter().position(|i|self.photos[*i].id==k){self.open(j,true);}
+        }
+    }
+    fn work_select(&mut self, ids:&[Value]){
+        self.open_group_photos(ids,None);
+        self.selection=ids.iter().map(st).collect();
+        self.selecting=true;
     }
     fn work_people(&mut self, u: &mut Ui) {
         if self.work.data.is_null() {

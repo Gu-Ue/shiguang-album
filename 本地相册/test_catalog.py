@@ -171,6 +171,60 @@ class Library(unittest.TestCase):
         self.assertEqual(a.INDEX[k]['date'],r['date'])
         self.assertEqual(original,self.src.read_bytes())
 
+
+    def test_local_picks_incremental(self):
+        import studio,insights,time
+        a=self.app
+        copy=self.src.with_name('copy.jpg')
+        copy.write_bytes(self.src.read_bytes())
+        scan=self.src.parent/'文档'/'scan.jpg'
+        scan.parent.mkdir()
+        Image.new('RGB',(32,48),'white').save(scan)
+        private=self.src.with_name('private.jpg')
+        Image.new('RGB',(32,48),'blue').save(private)
+        a.scan()
+        rows={x['name']:x for x in a.INDEX.values()}
+        self.assertEqual(rows['scan.jpg']['category'],'文档')
+        a.save_json(self.data/'证件保护.json',{catalog.tag(rows['private.jpg']):1})
+        def find(op):
+            d=studio.handle(a,dict(action=op,client='native',automatic=True))
+            self.assertTrue(insights.lock.acquire(timeout=10))
+            insights.lock.release()
+            self.assertFalse(insights.state.get('failed'),insights.state)
+            return d
+        with patch.object(insights,'features',wraps=insights.features) as compute:
+            self.assertEqual(find('duplicates')['groups'][0]['type'],'完全相同')
+            self.assertEqual(compute.call_count,2)
+            self.assertFalse(find('events')['job']['running'])
+            self.assertEqual(compute.call_count,2)
+            Image.new('RGB',(48,48),'green').save(self.src.with_name('new.jpg'))
+            a.scan()
+            find('duplicates')
+            self.assertEqual(compute.call_count,3)
+            self.assertNotIn(private,[c.args[0] for c in compute.call_args_list])
+        self.assertEqual(copy.read_bytes(),self.src.read_bytes())
+        self.assertEqual(len(a.INDEX),5)
+
+    def test_automatic_burst_and_event(self):
+        import studio,insights
+        a=self.app
+        base=next(iter(a.INDEX.values()))
+        items={str(i):dict(base,id=str(i),sha256=str(i)*64,category='',noMemory=False,
+                           date='2024-01-01T12:00:%02d'%t,dateSource='拍摄时间')
+               for i,t in enumerate([0,2,4,16,24,31,50,57])}
+        items['6']['noMemory']=True
+        items['7']['category']='文档'
+        a.INDEX=items
+        stats={k:dict(sharp=int(k)*10) for k in items}
+        with patch.object(studio,'overview',return_value=dict(stats=stats)),patch.object(a,'favorite_ids',return_value=[]):
+            d=studio.handle(a,dict(action='duplicates',client='desktop'))
+            self.assertEqual(d['groups'],[dict(type='连续拍摄',ids=['2','1','0'])])
+            e=studio.handle(a,dict(action='events'))['groups'][0]
+            self.assertEqual(len(e['ids']),6)
+            self.assertIn('2',e['picks'])
+            self.assertTrue(set(e['picks']).isdisjoint({'0','1','6','7'}))
+        self.assertEqual(insights.distances(dict(phash=1,flat=True),dict(phash=1)),65)
+
     def test_duplicates_and_undo(self):
         import studio,cross_review
         a=self.app

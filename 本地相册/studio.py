@@ -292,12 +292,21 @@ def handle(app,body):
     elif action=='undo':undo(app)
     elif action in ('smart','preferences'):write_settings(app,body)
     elif action=='dedup':dedup(app,body)
-    elif action=='duplicates':
-        groups=insights.clusters(app.INDEX,overview(app)['stats'],app.favorite_ids())
+    elif action in ('duplicates','events'):
+        stats=overview(app)['stats']
+        stars=set(app.favorite_ids())
+        protected=set(app.document_ids())
+        items={k:x for k,x in app.INDEX.items() if k not in protected and x.get('category')!='证件'}
+        result={'serial':body.get('serial')}
+        if body.get('automatic') is True and body.get('client') in ('native','desktop'):
+            result['job']=insights.start(app,False,automatic=True,stats=stats)
+        if action=='events':
+            return dict(result,groups=insights.events(app.DATA,items,stats,stars))
+        groups=insights.clusters(items,stats,stars)
         if body.get('client') in ('native','desktop'):
             seen={k for g in groups for k in g['ids']}
             latest={}
-            for x in sorted(app.INDEX.values(),key=lambda row:row['date'],reverse=True):
+            for x in sorted(items.values(),key=lambda row:row['date'],reverse=True):
                 if x['id'] in seen or x['video'] or x.get('category') or x.get('dateSource')!='拍摄时间':continue
                 when=datetime.fromisoformat(x['date'])
                 last=latest.get(x['album'])
@@ -307,8 +316,10 @@ def handle(app,body):
                     group['ids'].append(x['id'])
                 else:group=dict(type='连续拍摄',ids=[x['id']])
                 latest[x['album']]=(when,group)
-        return dict(groups=groups)
-    elif action=='events':return dict(groups=insights.events(app.DATA,app.INDEX,overview(app)['stats'],app.favorite_ids()))
+            for group in groups:
+                if group['type']=='连续拍摄':
+                    group['ids'].sort(key=lambda k:insights.quality(k,items,stats,stars),reverse=True)
+        return dict(result,groups=groups)
     elif action=='people':return app.people.suggestions(app.INDEX.copy())
     elif action=='merge':app.people.merge_suggestion(app.INDEX.copy(),body)
     elif action in ('ocr','analyze'):return insights.start(app,action=='ocr')

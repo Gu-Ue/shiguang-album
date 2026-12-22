@@ -137,9 +137,9 @@ impl Run {
             if self.i==0 {
                 a.dialog=Default::default();
                 a.go(All);
-                a.theme=if matches!(self.stage,0|1|14|15) {2}else{1};
+                a.theme=if matches!(self.stage,0|1|9|14|15|20|21|24) {2}else{1};
                 a.appearance(c);
-                c.send_viewport_cmd(ViewportCommand::InnerSize(if self.stage==0 {vec2(1510.,825.)}else{vec2(890.,550.)}));
+                c.send_viewport_cmd(ViewportCommand::InnerSize(if matches!(self.stage,0|24) {vec2(1510.,825.)}else{vec2(890.,550.)}));
                 match self.stage{
                     2=>{a.dialog("连接手机");a.dialog.phone_tab=1;a.phone=json!({"paired":true,"choices":[["192.168.1.1","WLAN"]]});a.host="192.168.1.1".into();a.phone_at=Instant::now();}
                     3=>a.go(Albums),
@@ -152,6 +152,11 @@ impl Run {
                     10=>a.work_open("精选回忆"),
                     11=>a.work_open("人物修正"),
                     12=>{a.selection.insert(a.photos[0].id.clone());a.work_open("标签与备注");}
+                    20..=23=>{
+                        a.work_open(["资料库","重复与连拍","日期修复","精选回忆"][(self.stage-20) as usize]);
+                        a.work.tip=1;
+                    }
+                    24=>a.work_open("精选回忆"),
                     13=>{a.selection.insert(a.photos[0].id.clone());a.work_open("导出");}
                     _=>{}
                 }
@@ -164,14 +169,16 @@ impl Run {
                 if let Some(im)=c.input(|i|i.events.iter().find_map(|v|if let Event::Screenshot{image,..}=v{Some(image.clone())}else{None})){
                     let r=c.data(|d|d.get_temp::<Rect>(Id::new("help-rect"))).unwrap_or(Rect::NOTHING);
                     let modal=c.data(|d|d.get_temp::<Rect>(Id::new("tool-rect")));
-                    let fits=a.dialog.kind.is_empty()||modal.is_some_and(|rect|c.screen_rect().contains_rect(rect));
+                    let fits=if matches!(self.stage,5|8..=10|20..=24){
+                        a.dialog.kind.is_empty() && !a.work.scope.is_empty()
+                    }else{a.dialog.kind.is_empty()||modal.is_some_and(|rect|c.screen_rect().contains_rect(rect))};
                     let scroll=c.data(|d|d.get_temp::<(f32,f32)>(Id::new("side-scroll")));
                     self.log[self.stage.to_string()]=json!([r.bottom(),c.screen_rect().bottom(),c.screen_rect().contains_rect(r),c.data(|d|d.get_temp::<bool>(Id::new("folder-visible"))),fits,scroll,a.layout.top]);
                     let bytes: Vec<u8>=im.pixels.iter().flat_map(|p|p.to_array()).collect();
                     let _=image::save_buffer(base().join(format!("原生端/tools-{}.png",self.stage)),&bytes,im.width() as u32,im.height() as u32,image::ColorType::Rgba8);
                     self.i=0;
                     self.stage+=1;
-                    if self.stage==20{
+                    if self.stage==25{
                         let _=fs::write(base().join("原生端/tools-test.json"),self.log.to_string());
                         c.send_viewport_cmd(ViewportCommand::Close);
                     }

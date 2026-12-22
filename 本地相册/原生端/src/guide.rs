@@ -30,7 +30,7 @@ pub struct Saved {
     searching: bool,
     visual: String,
     rank: Option<std::sync::Arc<Vec<String>>>,
-    work: (String,Value),
+    work: (String,Value,String,usize),
     sort: usize,
     selecting: bool,
     selection: HashSet<String>,
@@ -38,7 +38,7 @@ pub struct Saved {
     top: f32,
 }
 type Step = (&'static str, &'static str, &'static str);
-pub(super) const NEWS: usize = 8;
+pub(super) const NEWS: usize = 12;
 const STEPS:&[Step]=&[
 ("个人收藏","给喜欢的照片点颗心","看大图时按 F 或点爱心，再点侧栏「个人收藏」就能找到。再按一次 F 可取消收藏。电脑和手机的收藏各自保存，原件不变。"),
 ("并排比较","从连拍里挑一张","点「选择」，勾选至少两张有预览的照片，按 C 或点「并排比较」。视频不参与。这里的勾选只作演示，退出教程会恢复原来的选择。"),
@@ -48,6 +48,10 @@ const STEPS:&[Step]=&[
 ("使用教程","在手机上接着学","在手机「管理 → 使用教程」里看手势。大图上双指往里捏，先还原，再捏小松手回网格。上滑看详情，按住底片条左右拖动可以快速翻片。"),
 ("组合筛选","把搜索条件叠起来","点「搜索」，输入地点，再点「仅照片」「已收藏」「近7天」。用「保存智能相册」保留条件。要搜截图中的字，先在「资料库」点「识别图片文字」。"),
 ("幻灯片","为一段回忆按下播放","点「幻灯片」或按 F5。有勾选时只播放所选照片，跳过视频和疑似证件。按日期排列时可点「选择 → 选这天」一次选好。空格暂停，方向键切换，Esc 返回。"),
+("资料库","找截图和文档","按来源和文件名自动分类。选「识别图片文字」后可搜图里的字。每个整理栏目都有「使用教程」，可边看边操作。"),
+("重复与连拍","找出可以整理的照片","进入后自动比对文件和画面，推荐保留项。点缩略图改选，检查后再确认清理。连拍只比较，不自动删除。"),
+("日期修复","补回正确的日期","自动列出缺少拍摄时间的照片。筛选微信或 QQ，选片后点「改日期」。原文件不变，操作可撤销。"),
+("精选回忆","从一次活动里挑照片","根据时间和地点自动分组，优先收藏、清晰和有人脸的照片。点「精选成册」保存，或在回忆设置中排除时间段。"),
 ("全部照片","从这里开始","这里汇总各个文件夹的照片和视频。教程会切换页面做演示，退出后回到刚才的位置。左上角可折叠侧栏。鼠标侧键可后退和前进，教程中用于切换步骤。"),
 ("我的相册","从封面进入相册","点「新建相册」创建虚拟相册，选照片后点「加入相册」。一张照片可放进多本。下方仍按文件夹展示，悬停可看路径。"),
 ("文件夹","只看一个来源","展开「文件夹」，选择手机、杭州或长隆等目录。这里会包含子目录。想换回整个图库，点「全部照片」。"),
@@ -100,7 +104,7 @@ impl App {
             searching: self.searching,
             visual: self.visual.clone(),
             rank: self.rank.take(),
-            work: (std::mem::take(&mut self.work.scope),self.work.rule.take()),
+            work: (std::mem::take(&mut self.work.scope),self.work.rule.take(),self.work.origin.clone(),self.work.tip),
             sort: self.sort,
             selecting: self.selecting,
             selection: std::mem::take(&mut self.selection),
@@ -132,7 +136,8 @@ impl App {
                 self.searching = v.searching;
                 self.visual = v.visual;
                 self.rank = v.rank;
-                (self.work.scope,self.work.rule)=v.work;
+                (self.work.scope,self.work.rule,self.work.origin,self.work.tip)=v.work;
+                if self.work.grouped(){self.request_groups(false);}
                 self.sort = v.sort;
                 self.rebuild();
                 self.selecting = v.selecting;

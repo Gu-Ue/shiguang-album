@@ -3,6 +3,7 @@ use super::*;
 #[derive(PartialEq)]
 struct Route {
     mode: Mode,
+    scope: String,
     album: String,
     folder: String,
     person: String,
@@ -17,6 +18,10 @@ pub struct Page {
     sort: usize,
     top: f32,
     singles: bool,
+    rule: Value,
+    origin: String,
+    members: Option<HashSet<String>>,
+    kind: usize,
 }
 #[derive(Default)]
 pub struct Navigation {
@@ -57,6 +62,7 @@ impl App {
     fn route(&self) -> Route {
         Route {
             mode: self.mode,
+            scope: self.work.scope.clone(),
             album: self.album.clone(),
             folder: self.folder.clone(),
             person: self.person.clone(),
@@ -76,10 +82,25 @@ impl App {
             sort: self.sort,
             top: self.layout.top,
             singles: self.singles,
+            rule:self.work.rule.clone(),
+            origin:self.work.origin.clone(),
+            members:(self.work.rule["mode"]=="查看分组").then(||self.work.members.clone()),
+            kind:self.work.filter,
         }
     }
     fn restore_page(&mut self, v: Page) {
         self.close_view();
+        self.work.clear_scope();
+        if matches!(v.rule["mode"].as_str(),Some("重复与连拍"|"精选回忆")) {
+            self.work_open(&v.route.scope);
+            self.work.filter=v.kind;
+        } else {
+            self.work.scope=v.route.scope;
+            self.work.rule=v.rule;
+            self.work.origin=v.origin;
+            self.work.members=v.members.unwrap_or_default();
+            self.work.reveal=!self.work.scope.is_empty();
+        }
         self.mode = v.route.mode;
         self.folder = v.route.folder;
         self.album = v.route.album;

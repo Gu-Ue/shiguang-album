@@ -180,6 +180,16 @@ def run():
 
         def do_POST(self):
             state['post'] = (self.path,json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            if self.path == '/api/studio':
+                b=state['post'][1]
+                keys=[x['id'] for x in items[:3]]
+                g=dict(ids=keys,type='完全相同')
+                if b['action']=='events':g.update(picks=keys[:2],name='公园',type='活动候选')
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(groups=[g],job=dict(running=False))).encode())
+                return
             if self.path == '/api/guide-video':
                 self.send_response(200)
                 self.send_header('Content-Type','application/json')
@@ -440,6 +450,22 @@ def run():
             assert js("""mode==='work'&&!!$('#workBar [data-tool=ocr]')&&location.pathname==='/'""")
             js("""$('[data-scope="日期修复"]').click()""")
             assert js("""mode==='work'&&organizer.scope.title==='日期修复'&&location.pathname==='/'""")
+            for section in ['资料库','日期修复','重复与连拍','精选回忆']:
+                js("document.querySelector('[data-scope="+section+"]').click()")
+                wait_until(lambda: js("organizer.scope.title==='"+section+"'"))
+                if section in ('重复与连拍','精选回忆'):
+                    wait_until(lambda: js("!!document.querySelector('#workCards section .shot')"))
+                    assert js("!document.querySelector('dialog[open]') && $('#select').hidden && $('.search').hidden")
+                    assert state['post'][1]['automatic'] is True
+                    if section=='重复与连拍':
+                        js("document.querySelectorAll('#workCards .shot')[1].click()")
+                        assert js("document.querySelectorAll('#workCards .shot')[1].getAttribute('aria-pressed')==='true'")
+                js("document.querySelector('[data-tool=栏目教程]').click()")
+                for i in range(1,4):
+                    assert js("!!document.querySelector('#workBar .howTo')&&organizer.scope.tip==="+str(i))
+                    js("document.querySelector('[data-tool=教程下一步]').click()")
+                assert js("!document.querySelector('.howTo') && !document.querySelector('dialog[open]')")
+            print('PASS: all four in-place guides and automatic suggestions')
             print('PASS: visible tutorial, third phone tab, albums, selection tools and in-place filters')
             js("$('#hub').close();navigate('all');searchBar(true);toggleFilter('无此记录')")
             assert js("testRect('#resetFilter').bottom<=innerHeight")

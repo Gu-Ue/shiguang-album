@@ -1,8 +1,9 @@
-"""Opt-in local OCR, quality scores, near duplicates and event suggestions."""
+"""Local suggestions, incremental quality analysis and opt-in OCR."""
 import json
 import os
 import sys
 import threading
+import time
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -48,18 +49,36 @@ def features(path):
         gray.thumbnail((640,640))
         small=np.asarray(gray.resize((32,32)),dtype=np.float32)
         ac=cv2.dct(small)[:8,:8].reshape(-1)[1:]
-        phash=sum(1<<i for i,v in enumerate(ac) if v>np.median(ac))
+        median=np.median(ac)
+        phash=sum(1<<i for i,v in enumerate(ac) if v>median)
         sharp=round(float(cv2.Laplacian(np.asarray(gray),cv2.CV_64F).var()),2)
-        return dict(phash=phash,area=area,exif=exif,sharp=sharp)
+        return dict(phash=phash,area=area,exif=exif,sharp=sharp,flat=bool(np.std(small)<4))
 
 
-def start(app,ocr):
+def start(app,ocr,automatic=False,stats=None):
     global state
-    if not lock.acquire(False):raise ValueError('已有任务正在运行')
-    protected=set(app.document_ids())
-    rows=[x.copy() for x in app.INDEX.values() if not x['video'] and x.get('sha256')
-          and (not ocr or x['id'] not in protected and x.get('category') in ('截屏','票据','文档'))]
-    state=dict(running=True,kind='文字识别' if ocr else '画面分析',done=0,total=len(rows),failed=0)
+    if not lock.acquire(False):
+        if automatic:return dict(state)
+        raise ValueError('已有任务正在运行')
+    try:
+        protected=set(app.document_ids())
+        blocked={x.get('sha256') for k,x in app.INDEX.items() if k in protected or x.get('category')=='证件'}
+        by_hash={}
+        for k,x in app.INDEX.items():
+            key=x.get('sha256')
+            if not key or key in blocked or x['video']:continue
+            if ocr and x.get('category') not in ('截屏','票据','文档'):continue
+            if automatic and 'phash' in stats.get(k,{}):continue
+            by_hash.setdefault(key,x.copy())
+        rows=list(by_hash.values())
+        if not rows and automatic:
+            lock.release()
+            return dict(running=False,automatic=True,done=0,total=0)
+        job=dict(running=True,automatic=automatic,kind='文字识别' if ocr else '画面分析',done=0,total=len(rows),failed=0)
+        state=job
+    except BaseException:
+        lock.release()
+        raise
     def worker():
         engine=None
         try:
@@ -84,20 +103,31 @@ def start(app,ocr):
                         db.execute('INSERT OR REPLACE INTO analysis VALUES(?,?)',(key,catalog.encode(val)))
                         db.commit()
                     except Exception as exc:
-                        state['failed']+=1
-                        state['error']=type(exc).__name__
-                    finally:state['done']+=1
-        except Exception as exc:state['error']='无法加载组件 '+type(exc).__name__
+                        job['failed']+=1
+                        job['error']=type(exc).__name__
+                    finally:
+                        job['done']+=1
+                        if automatic:time.sleep(.012)
+        except Exception as exc:job['error']='无法加载组件 '+type(exc).__name__
         finally:
-            state['running']=False
+            job['running']=False
             lock.release()
-    threading.Thread(target=worker,daemon=True).start()
-    return dict(state)
+    try:threading.Thread(target=worker,daemon=True).start()
+    except BaseException:
+        job['running']=False
+        lock.release()
+        raise
+    return dict(job)
 
 
 def distances(a,b):
-    if 'phash' not in a or 'phash' not in b:return 65
+    if 'phash' not in a or 'phash' not in b or a.get('flat') or b.get('flat'):return 65
     return (a['phash']^b['phash']).bit_count()
+
+
+def quality(k,items,stats,stars):
+    t=stats.get(k,{})
+    return (k in stars,t.get('sharp',0),t.get('exif',0),t.get('area',0),items[k]['size'])
 
 
 def clusters(items,stats,stars):
@@ -105,12 +135,10 @@ def clusters(items,stats,stars):
     exact=defaultdict(list)
     for k,r in items.items():
         if r.get('sha256') and not r['video']:exact[r['sha256']].append(k)
-    def quality(k):
-        t=stats.get(k,{})
-        return (k in stars,t.get('sharp',0),t.get('exif',0),t.get('area',0),items[k]['size'])
-    groups=[dict(type='完全相同',ids=sorted(ids,key=quality,reverse=True)) for ids in exact.values() if len(ids)>1]
+    def rank(k):return quality(k,items,stats,stars)
+    groups=[dict(type='完全相同',ids=sorted(ids,key=rank,reverse=True)) for ids in exact.values() if len(ids)>1]
     buckets=defaultdict(list)
-    for k in sorted((v[0] for v in exact.values() if len(v)==1 and 'phash' in stats.get(v[0],{})),key=quality,reverse=True):
+    for k in sorted((v[0] for v in exact.values() if len(v)==1 and not stats.get(v[0],{}).get('flat') and 'phash' in stats.get(v[0],{})),key=rank,reverse=True):
         h=stats[k]['phash']
         bands=[(i,(h>>(9*i))&511) for i in range(7)]
         targets=set(i for b in bands for i in buckets[b])

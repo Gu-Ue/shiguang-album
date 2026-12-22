@@ -149,6 +149,7 @@ def effective(data,rows):
             elif leaf in ('screenshots','screen shots','截屏','屏幕截图') or name.startswith(('screenshot','screen shot ','截屏','屏幕截图')):kind='截屏'
             elif '表情' in leaf or name.endswith('.gif') or leaf in ('stickers','emoji'):kind='表情'
             elif any(w in name+leaf for w in ('发票','票据','收据','invoice','receipt')):kind='票据'
+            elif leaf in ('文档','扫描件','扫描全能王','documents','scans','camscanner') or name.startswith(('扫描件','扫描文档','camscanner ')):kind='文档'
         r['category']=n.get('category',kind)
         r['noMemory']=bool(r['category'] or docs.get(tag(x)) or n.get('hide') or k in prefs.get('hiddenIds',{}) or
             any(a<=r['date'][:10]<=b for a,b in prefs.get('ranges',[])))

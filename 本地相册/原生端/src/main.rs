@@ -682,6 +682,7 @@ impl App {
             })
         }
         self.images.refresh_grid(same_album);
+        self.work.reload=self.work.grouped();
         self.client.post("studio", json!({"action":"overview","client":"native"}));
         self.rebuild();
     }
@@ -697,7 +698,7 @@ impl App {
         self.mode == Favorites || self.search.split_whitespace().any(|s| filter_group(s) == 2)
     }
     fn photo_list(&self) -> bool {
-        (self.mode != Visual || self.rank.is_some())
+        !self.work.grouped() && (self.mode != Visual || self.rank.is_some())
             && !matches!(self.mode, Albums | Trash)
             && (self.mode != People || !self.person.is_empty())
     }
@@ -721,7 +722,7 @@ impl App {
                 && terms.iter().all(|term| term.matches(p, &self.favorites)
                     || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s)))
         };
-        self.filtered = if let Some(rank) = &self.rank {
+        self.filtered = if self.work.grouped() {vec![]} else if let Some(rank) = &self.rank {
             rank.iter()
                 .filter_map(|id| self.index.get(id).copied())
                 .filter(ok)
@@ -750,6 +751,10 @@ impl App {
         self.selecting = false;
     }
     fn go(&mut self, m: Mode) {
+        self.reset_navigation(m);
+        self.rebuild();
+    }
+    fn reset_navigation(&mut self,m:Mode){
         self.work.clear_scope();
         self.mode = m;
         self.searching = false;
@@ -765,7 +770,6 @@ impl App {
         if m == Trash {
             self.client.get("trash")
         }
-        self.rebuild();
     }
     fn toggle_favorites(&mut self, ids: Vec<String>) {
         if ids.is_empty() || self.tour != 0 || !self.busy.is_empty() { return; }

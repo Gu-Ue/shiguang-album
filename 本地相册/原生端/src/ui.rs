@@ -128,7 +128,9 @@ pub(crate) fn segments(u: &mut Ui, text: &[&str], active: usize) -> Option<usize
             u.painter().rect_filled(
                 b,
                 8,
-                if on {
+                if resp.is_pointer_button_down_on() && !on {
+                    accent(u).gamma_multiply(0.3)
+                } else if on {
                     accent(u)
                 } else {
                     u.visuals().widgets.hovered.weak_bg_fill
@@ -220,7 +222,9 @@ fn nav_row(ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usi
         p.rect_filled(
             r,
             15,
-            if active {
+            if resp.is_pointer_button_down_on() {
+                accent(ui).gamma_multiply(0.30)
+            } else if active {
                 if ui.visuals().dark_mode { Color32::from_rgb(38, 65, 66) } else { Color32::from_rgb(215, 233, 229) }
             } else {
                 ui.visuals().widgets.hovered.weak_bg_fill
@@ -439,7 +443,9 @@ impl App {
                                     let r=nav_row(ui,icon,label,self.work.scope==label,None);
                                     self.mark(label,r.rect);
                                     if r.clicked(){self.work_open(label);}
-                                    if self.focus_rect==Some(r.rect) && !ui.clip_rect().contains_rect(r.rect){r.scroll_to_me(Some(Align::Center));}
+                                    let show=self.work.reveal && self.work.scope==label;
+                                    if show{self.work.reveal=false;}
+                                    if (show||self.focus_rect==Some(r.rect)) && !ui.clip_rect().contains_rect(r.rect){r.scroll_to_me(Some(Align::Center));}
                                 }
                                 ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                 let mut folder = None;
@@ -522,6 +528,10 @@ impl App {
                     top_padding,
                 )))
                 .show(c, |ui| {
+                    if self.work.grouped() && self.ready {
+                        self.group_page(ui);
+                        return;
+                    }
                     self.header(ui);
                     if !self.ready {
                         ui.spinner();
@@ -746,7 +756,9 @@ impl App {
                         self.rebuild()
                     }
                 }
-                if list && !matches!(self.mode, Videos | Docs) && u.available_width() > 106. {
+                if matches!(self.work.rule["mode"].as_str(),Some("资料库"|"日期修复")) {
+                    self.section_help(u);
+                } else if list && !matches!(self.mode, Videos | Docs) && u.available_width() > 106. {
                     let play = u.button("\u{e768}  幻灯片").on_hover_text("播放所选照片或当前结果，跳过视频和疑似证件  ·  F5");
                     self.mark("幻灯片", play.rect);
                     if play.clicked() { self.start_slides(); }

@@ -368,27 +368,52 @@ public class Main extends Activity {
   heading.setTextSize(side?22:26);
  }
  int renderedTab=-1;
+ // Rounded touch feedback stays in the navigation control. Nothing runs on the photo grid.
+ RippleDrawable touchSurface(int base,int radius){
+  return new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),
+    fill(base,radius),fill(white,radius));
+ }
  void nav(){
   if(renderedTab==tab&&filters.getChildCount()==5)return;
+  final boolean build=renderedTab<0||filters.getChildCount()!=5;
   renderedTab=tab;
-  filters.removeAllViews();String[] labels={"照片","相册","人物","保留","管理"};
-  for(int i=0;i<5;i++){
-   final int slot=i;
-   boolean active=(tab==1?1:tab==3?2:tab==5||tab==6?3:0)==i;
+  if(build){
+   filters.removeAllViews();
+   String[] labels={"照片","相册","人物","保留","管理"};
    boolean side=shortWide();
-   LinearLayout dest=row(!side);dest.setGravity(Gravity.CENTER);dest.setSelected(active);
-   if(active)dest.setBackground(fill(pale,22));
-   add(dest,new NavIcon(this,i,active),dp(23),dp(23),0,1);
-   TextView label=text(labels[i],13,active?green:muted,active);label.setGravity(Gravity.CENTER);label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);if(side)label.setPadding(dp(6),0,0,0);
-   add(dest,label,side?-2:-1,-2,0,0);dest.setContentDescription(labels[i]);
-   dest.setOnClickListener(z->{switch(slot){
-    case 0:go(0);break;
-    case 1:chooseAlbum();break;
-    case 2:choosePerson();break;
-    case 3:go(6);break;
-    default:manage();
-   }});
-   add(filters,dest,0,side?dp(46):lineHeight(54,13,32),1,2);
+   for(int i=0;i<5;i++){
+    final int slot=i;
+    LinearLayout dest=row(!side);dest.setGravity(Gravity.CENTER);
+    GradientDrawable pill=fill(Color.TRANSPARENT,22);
+    dest.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),
+      pill,fill(white,22)));
+    dest.setTag(pill);
+    add(dest,new NavIcon(this,i,false),dp(23),dp(23),0,1);
+    TextView label=text(labels[i],13,muted,false);label.setGravity(Gravity.CENTER);
+    label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);
+    if(side)label.setPadding(dp(6),0,0,0);
+    add(dest,label,side?-2:-1,-2,0,0);dest.setContentDescription(labels[i]);
+    dest.setOnClickListener(z->{switch(slot){
+     case 0:go(0);break;
+     case 1:chooseAlbum();break;
+     case 2:choosePerson();break;
+     case 3:go(6);break;
+     default:manage();
+    }});
+    add(filters,dest,0,side?dp(46):lineHeight(54,13,32),1,2);
+   }
+  }
+  int current=tab==1?1:tab==3?2:tab==5||tab==6?3:0;
+  for(int i=0;i<5;i++){
+   LinearLayout dest=(LinearLayout)filters.getChildAt(i);
+   boolean active=current==i;
+   if(!build && active==dest.isSelected())continue;
+   dest.setSelected(active);
+   ((GradientDrawable)dest.getTag()).setColor(active?pale:Color.TRANSPARENT);
+   ((NavIcon)dest.getChildAt(0)).highlight(this,active);
+   TextView label=(TextView)dest.getChildAt(1);
+   label.setTextColor(active?green:muted);
+   label.setTypeface(active?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
   }
   heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
   extra.setVisibility(tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
@@ -398,6 +423,7 @@ public class Main extends Activity {
  void toolRow(LinearLayout box,Dialog d,String title,Runnable fn){
   LinearLayout r=row(false);pad(r,16,11);r.setMinimumHeight(dp(54));
   add(r,text(title,16,fg,false),0,-2,1,0);r.addView(text("›",21,green,false));
+  r.setBackground(touchSurface(Color.TRANSPARENT,16));
   r.setOnClickListener(v->{d.dismiss();fn.run();});box.addView(r);
  }
  LinearLayout section(LinearLayout container,String label){
@@ -578,8 +604,8 @@ public class Main extends Activity {
   root=row(true);root.setBackgroundColor(bg);setContentView(root);
   head=row(false);head.setPadding(dp(16),dp(8),dp(16),0);
   heading=text("时光相册",26,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
-  findButton=button("搜索",false,this::searchPanel);findButton.setBackgroundColor(Color.TRANSPARENT);pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
-  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(fill(pale,24));pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);root.addView(head);
+  findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
+  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(touchSurface(pale,24));pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);root.addView(head);
   selectionTop=row(false);pad(selectionTop,16,8);selectionTop.setVisibility(View.GONE);
   selectionTop.addView(button("取消",false,this::stopSelection));
   selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);selectionCount.setSingleLine();selectionCount.setEllipsize(TextUtils.TruncateAt.END);add(selectionTop,selectionCount,0,-2,1,1);
@@ -622,7 +648,7 @@ public class Main extends Activity {
   group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4){if(resultTitle.startsWith("资料库 · ")||resultTitle.startsWith("相册 · "))chooseAlbum();else sceneDialog();}else if(tab==1)chooseAlbum();});
   strip=row(false);pad(strip,16,0);add(strip,group,0,-2,1,0);
   extra=button("视频",false,()->{});extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,6);extra.setMinimumHeight(dp(40));strip.addView(extra);
-  colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(fill(pale,20));
+  colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(touchSurface(pale,20));
   add(strip,colButton,-2,lineHeight(34,15,8),0,0);
   root.addView(strip);
   progress=text("",13,green,true);pad(progress,16,6);progress.setVisibility(View.GONE);root.addView(progress);

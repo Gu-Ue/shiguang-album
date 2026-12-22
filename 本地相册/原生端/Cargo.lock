@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "shiguang"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "eframe",
  "image",

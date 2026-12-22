@@ -731,6 +731,30 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 #hub #allowBooks{width:18px;height:18px;accent-color:var(--green)}
 #wifiProgress{overflow-wrap:anywhere}
 #selectionbar{max-height:40vh;overflow:auto}
+/* Local, in-page tools. Only pressed controls paint feedback. */
+#workBar .howTo{flex-basis:100%;border-radius:16px;padding:12px 16px;line-height:1.6;background:color-mix(in srgb,var(--green) 9%,var(--bg))}
+#workBar .howTo p{margin:6px 0 0}
+#workBar .howTo div,#workCards .groupLine{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#workBar .howTo small{margin-right:auto}
+#workBar .scopeHelp{margin-left:auto}
+#workBar .segments{padding:4px;display:flex;flex-wrap:wrap;gap:2px;max-width:100%;border-radius:14px;background:var(--soft)}
+#workBar .segments button{font-size:14px;border:0;background:transparent;padding:8px clamp(7px,1.5vw,19px);border-radius:11px}
+#workBar .segments button[aria-pressed=true]{background:var(--green);color:var(--bg)}
+#workBar .autoNote{flex-basis:100%}
+#workCards{width:100%;min-width:0}
+#workCards section{padding:16px 0 22px;border-bottom:1px solid var(--line);content-visibility:auto;contain-intrinsic-size:auto 264px}
+#workCards section:first-child{padding-top:4px}
+#workCards .groupLine b{font-size:18px;overflow-wrap:anywhere}
+#workCards .strip{display:flex;overflow-x:auto;gap:10px;padding:10px 0;scroll-snap-type:x proximity}
+#workCards .shot{flex:none;position:relative;width:clamp(125px,17vw,182px);scroll-snap-align:start;border:0;padding:0;aspect-ratio:1.25;border-radius:16px;background:var(--soft);overflow:hidden}
+#workCards .shot img{width:100%;height:100%;object-fit:cover;display:block}
+#workCards .shot[aria-pressed=true]:after{content:"";position:absolute;inset:0;border:3px solid var(--green);border-radius:inherit}
+#workCards .shot span{position:absolute;inset:8px auto auto 8px;color:white;background:#0f655b;padding:4px 9px;border-radius:12px;font-size:13px}
+#workCards .shot[aria-pressed=false] span{display:none}
+#workCards .loadGroups{margin:16px 0}
+#workCards .none{padding:30px 0;color:var(--muted)}
+#workBar button:active,#workCards button:active,.navScroll .nav:active{box-shadow:inset 0 0 0 28px color-mix(in srgb,var(--green) 16%,transparent)}
+
 #workBar:not([hidden]),.workRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 15px}
 #workBar button,.workRow button{max-width:100%;overflow-wrap:anywhere}
 #workBar .books{display:flex;gap:8px;overflow-x:auto;width:100%;padding-bottom:6px}
@@ -787,9 +811,9 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
   <button class="nav" id="visual"><i data-symbol="find"></i>画面搜索</button>
   <div class="navBreak"></div>
   <button class="nav" data-scope="资料库"><i data-symbol="docs"></i>资料库</button>
-  <button class="nav" data-tool="重复与连拍"><i data-symbol="albums"></i>重复与连拍</button>
+  <button class="nav" data-scope="重复与连拍"><i data-symbol="albums"></i>重复与连拍</button>
   <button class="nav" data-scope="日期修复"><i data-symbol="scan"></i>日期修复</button>
-  <button class="nav" data-tool="精选回忆"><i data-symbol="favorites"></i>精选回忆</button>
+  <button class="nav" data-scope="精选回忆"><i data-symbol="favorites"></i>精选回忆</button>
   <details id="folders"><summary><i data-symbol="folder"></i>文件夹 <span>⌄</span></summary><nav id="sources"></nav></details>
  </div>
  <div class="navFoot">
@@ -976,6 +1000,10 @@ const newGuideSteps=[
  ['#smartFilters','把搜索条件叠起来','点「搜索」，输入地点，再点「仅照片」「已收藏」或「近7天」等条件。再点移除。试试「格式：jpg」或「2025-07-01..2025-07-15」。大文件从 10 MB 起算。','memoryHelp'],
  ['#slideStart','为一段回忆按下播放','点「幻灯片」或按 F5 播放当前结果。也可以点「选择」再点「选这天」，只播放勾选的照片。自动跳过视频和疑似证件。空格暂停，方向键切换，Esc 返回。'],
  ['#phoneHub','Wi-Fi 备份与相册同步','先在「无线看原图」配对。进入「Wi-Fi 备份」选择局域网并开启接收，在手机「管理」里上传。允许同步虚拟相册后，手机离线添加的相册可并入电脑。'],
+ ['[data-scope="资料库"]','找截图和文档','根据来源、文件名和标记自动分类。点击「识别图片文字」后可以搜索截图里的字。每个栏目都有自己的三步使用教程。'],
+ ['[data-scope="重复与连拍"]','找出值得留的照片','按文件内容、相似度和拍摄时间自动分组。可换保留项和并排比较。确认后才会清理重复，连拍只供比较。'],
+ ['[data-scope="日期修复"]','核对拍摄日期','找出缺少拍摄时间的照片，筛选微信或 QQ 来源。选择后修改日期，不动原文件。'],
+ ['[data-scope="精选回忆"]','从活动里自动选片','按时间和地点整理回忆。优先收藏、清晰和有人脸的照片。选「精选成册」保存，也能排除不想回顾的日期。'],
  ['#nav','相册和资料整理','在「我的相册」中新建虚拟相册。选片后可加入多本相册、打标签、改日期或导出。「资料库」可识别截图文字。'],
 ]
 const guideSteps=[
@@ -1725,7 +1753,7 @@ function orderedFiles(sort){
 // A refreshed library supplies new objects. Old search text can be collected with them.
 let searchText=new WeakMap()
 function photoList(){
- return mode!=='albums'&&mode!=='trash'&&(mode!=='people'||!!person)&&(mode!=='visual'||!!ranking)
+ return !organizer?.grouped()&&mode!=='albums'&&mode!=='trash'&&(mode!=='people'||!!person)&&(mode!=='visual'||!!ranking)
 }
 const filterGroups=[
  ['仅照片','仅视频','仅截屏'],['已收藏','未收藏'],['今天','昨天','近7天','近30天','往年今日','那年今日']
@@ -1935,6 +1963,7 @@ function render(){
  nearPhotos?.disconnect();$('#backAlbums').hidden=!album;renderNav();pageTitle(mode==='visual'&& (album||source)?albumTitle(album||source)+' · 画面搜索':album?albumTitle(album):source||(mode==='work'?organizer.scope.title:labels[mode]));$('#sort option[value="name"]').disabled=mode==='dates'
 
  $('#sort').hidden=!!ranking||mode==='albums'||mode==='trash';$('#select').hidden=mode==='trash';selectionUI();$('#search').disabled=mode==='trash';if(mode==='trash')return;
+ if(organizer.grouped()&&organizer.drawGroups())return
  if(mode==='people'&&!person)return showPeople()
  if(person)pageTitle(person.name||'未命名人物')
  if(mode==='albums'&&!album){
@@ -3011,12 +3040,13 @@ function layoutOptions(open){
 function header(){
  setDensityMode();const listing=mode!=='trash'&&(mode!=='people'||!!person)
  $('#displayWrap').hidden=!listing
- $('#showSearch').hidden=mode==='trash'
+ $('#showSearch').hidden=mode==='trash'||!!organizer?.grouped()
  const searchName=mode==='visual'?'筛选':'搜索'
  $('#showSearch span').textContent=searchName
  $('#showSearch').setAttribute('aria-label',searchName)
  $('#showSearch').title=searchName+' (/)'
  searchBar(!!query||document.activeElement===$('#search')||!$('.search').hidden&&mode!=='trash')
+ if(organizer?.grouped())searchBar(false)
  if(!listing||$('#displayOptions').hidden)layoutOptions(false)
  else layoutOptions(true)
  icons()
@@ -3135,7 +3165,7 @@ $('#deskTools').onclose=()=>{clearTimeout(usbTimer);$('#usbReport').hidden=true}
 
 // Reuse the visible gallery, its versioned selection and its existing navigation history.
 var organizer=(()=>{
- const state={scope:{},info:{},bar,matches}
+ const state={scope:{},info:{},bar,matches,drawGroups,grouped:()=>mode==='work'&&isGroup(state.scope.rule)}
  const E=s=>esc(String(s??'')),hint=s=>'<p class="sub">'+E(s)+'</p>'
  const button=(label,tool=label,value='',on=false)=>'<button data-tool="'+E(tool)+'" data-value="'+E(value)+'" aria-pressed="'+on+'">'+E(label)+'</button>'
  const opts=(items,v)=>items.map(t=>'<option '+(v===t?'selected':'')+'>'+E(t)+'</option>').join('')
@@ -3166,6 +3196,8 @@ var organizer=(()=>{
   person=null;mode='work';album=source='';query=rule.query||'';$('#search').value=query
   state.scope={title,rule,smart};selected.clear();selecting=false;limit=PAGE
   render();window.scrollTo(0,0)
+  const active=$('.navScroll [data-scope].active')
+  if(active)active.scrollIntoView({block:'nearest'})
  }
  function bar(){
   const root=$('#workBar'),s=state.scope,f=mode==='work'?s.rule||{}:{},info=state.info
@@ -3179,14 +3211,17 @@ var organizer=(()=>{
   }
   if(mode==='people')html+=button('人物修正与合并建议','人物修正')
   if(mode==='work'){
-   if(f.mode==='资料库')html+=['全部资料',...kinds].map(t=>button(t,'资料分类',t,(f.category||'全部资料')===t)).join('')+button('识别图片文字','ocr')+button('搜索文字')
+   if(isGroup(f))html+=groupBar(s)
+   else if(f.mode==='资料库')html+=['全部资料',...kinds].map(t=>button(t,'资料分类',t,(f.category||'全部资料')===t)).join('')+button('识别图片文字','ocr')+button('搜索文字')
    else if(['日期修复','日期待核对'].includes(f.mode))html+='<small>缺少拍摄时间 · 选片后可批量改日期</small>'+button('微信 / QQ','微信 / QQ','',!!f.chat)
+   else if(f.mode==='查看分组'&&f.from)html+=button('‹ 返回'+f.from,'返回分组',f.from)
    else html+=button('‹ 我的相册','返回相册')
+   if(!isGroup(f))html+=tutorial(s)
    if(s.smart)html+=button('编辑规则','保存智能相册')+button('移除规则')
   }
   if((album||mode==='work'&&(s.smart||f.album)))html+=button('整本导出')
   if(!$('.search').hidden&&photoList()&&!person&&!ranking&&!source&&mode!=='docs'&&f.mode!=='查看分组')html+=button('保存智能相册')
-  if(info.undo&&!['trash','visual'].includes(mode))html+=button('撤销 · '+info.undo,'撤销')
+  if(info.undo&&!isGroup(f)&&!['trash','visual'].includes(mode))html+=button('撤销 · '+info.undo,'撤销')
   if(job)html+='<span id="workJob">'+E(job)+'</span>'
   root.hidden=!html;root.innerHTML=html
  }
@@ -3272,24 +3307,104 @@ var organizer=(()=>{
   const x=row(k)
   return x?'<button data-tool="看大图" data-value="'+E(k)+'"><img loading="lazy" src="/thumb/'+resource(k)+'" alt="'+E(x.name)+'">'+E(label)+'</button>':''
  }
- function more(){
-  for(let i=page*12;i<Math.min(groups.length,page*12+12);i++){
-   const g=groups[i],show=g.picks||g.ids,clean=!g.picks&&g.type!=='连续拍摄'
-   const strip=show.map((k,j)=>{
-    const m=state.info.stats?.[k],label=(clean&&!j?'建议保留 · ':'')+(m?.sharp!=null?'清晰度 '+Math.round(m.sharp):'查看大图')
-    return '<div>'+image(k,label)+(clean?'<label><input type="radio" name="keep'+i+'" value="'+E(k)+'" '+(!j?'checked':'')+'> 保留这张</label>':'')+'</div>'
-   }).join('')
-   $('#workCards').insertAdjacentHTML('beforeend','<section><div class="row"><b>'+E(g.name||row(show[0])?.date?.slice(0,10))+'</b>'+E(g.type)+' · '+g.ids.length+' 张</div><div class="strip">'+strip+'</div><div class="row">'+button('选中整组','选中整组',i)+(g.picks?button('精选成册','精选成册',i)+button('整组成册','整组成册',i):clean?button('检查并清理','检查并清理',i):'')+'</div></section>')
+ const tips={"资料库":[["自动归类","根据文件夹、文件名和证件标记，自动找出截屏、表情、票据和文档。点分类可筛选。"],["搜索图中文字","点「识别图片文字」后再点「搜索文字」。识别在电脑完成，跳过受保护的证件。"],["修正分类","点「选择」勾选照片，在「标签与备注」里改分类。资料会保留在图库，不参加回忆和幻灯片。"]],"重复与连拍":[["看看分组","同一文件夹里相隔不超过 5 秒的实拍照片归入连拍。相同文件和相近画面分开列出。"],["决定留哪张","优先推荐已收藏、清晰、拍摄信息完整的照片。点缩略图可改选，或点「并排比较」检查细节。"],["确认后清理","仅重复组可清理。确认后合并收藏、相册和标签，其余照片进电脑回收站。点「撤销」可恢复。"]],"日期修复":[["找到待核对的照片","自动列出缺少拍摄时间、目前用文件名或修改时间排序的照片。点「微信 / QQ」缩小范围。"],["一次改多张","点「选择」勾选同一天的照片，再点「改日期」。每张照片原来的时分秒会保留。"],["核对和撤销","在大图详情核对日期来源。只修改相册显示的日期，原文件不变。需要时点「撤销」。"]],"精选回忆":[["自动发现活动","按拍摄时间分组，间隔超过 4 小时另起一组。至少 5 张才推荐，地点变化会显示在标题里。"],["看看精选","每组最多选 12 张。优先收藏、有人脸和清晰的照片，同一场景尽量只留一张。"],["保存或隐藏","点「精选成册」保存推荐，也可整组成册。回忆设置能排除某段日期，人物页可隐藏某人。"]]}
+ let groupRequest=0
+ const isGroup=f=>f?.mode==='重复与连拍'||f?.mode==='精选回忆'
+ function tutorial(s){
+  const f=s.rule||{},list=tips[f.mode]
+  if(!list)return ''
+  const i=s.tip||0
+  let html='<span class="scopeHelp">'+button(i?'收起教程':'使用教程','栏目教程')+'</span>'
+  if(i){
+   const [title,desc]=list[i-1]
+   html+='<div class="howTo"><div><b>'+E(title)+'</b><small>'+i+' / 3</small>'+(i>1?button('上一步','教程上一步'):'')+button(i===3?'完成':'下一步','教程下一步')+'</div><p>'+E(desc)+'</p></div>'
   }
-  page++;body.querySelector('[data-tool="更多分组"]').hidden=page*12>=groups.length
-  if(!groups.length)$('#workCards').innerHTML=hint('暂无符合条件的分组')
+  return html
  }
- async function suggestions(title){
-  const dup=title==='重复与连拍'
-  const data=await call(dup?'duplicates':'events')
-  groups=data.groups
-  panel(title+' · '+groups.length+' 组',button('分析清晰度和相似度','analyze')+hint(dup?'先检查原图。确认后合并收藏、相册和标签，移入电脑回收站。连拍只供挑选。':'按拍摄间隔和地点划分。重复场景优先选择收藏、有人脸和清晰的照片。')+(dup?'':button('排除时间段')+button('重置人物和时间排除'))+'<div id="workCards"></div>'+button('再看 12 组','更多分组'),true)
-  page=0;more()
+ function groupBar(s){
+  const dup=s.rule.mode==='重复与连拍'
+  let html=dup?'<div class="segments">'+['全部','完全相同','画面相近','连续拍摄'].map(t=>button(t,'分组筛选',t,t===(s.kind||'全部'))).join('')+'</div>':button('排除时间段')+button('重置人物和时间排除')
+  if(!s.loading&&!s.progress)html+=button('刷新','刷新分组')
+  if(dup&&state.info.undo)html+=button('撤销 · '+state.info.undo,'撤销')
+  html+=tutorial(s)
+  const text=s.progress||s.note||(dup?'本机自动分组 · 优先保留收藏和清晰的照片，连拍只供比较':'本机自动精选 · 每组最多 12 张，成册后原件不动')
+  return html+'<small class="autoNote" role="status">'+E(text)+'</small>'
+ }
+ function drawGroups(){
+  const s=state.scope
+  if(mode!=='work'||!isGroup(s.rule))return false
+  filtered=[];$('#sort').hidden=$('#select').hidden=$('#showSearch').hidden=$('#displayWrap').hidden=true
+  statusText('#subtitle','')
+  if(!s.rows||s.revision!==revision){
+   if(!s.loading&&!s.failure)fetchGroups(s,true)
+   statusText('#count','')
+   $('#content').innerHTML='<div id="workCards"><div class="none">'+E(s.failure||'正在读取本机分组…')+'</div></div>'
+   return true
+  }
+  groups=s.rows
+  s.visible=groups.map((g,i)=>i).filter(i=>!s.kind||s.kind==='全部'||groups[i].type===s.kind)
+  statusText('#count',s.visible.length+' 组')
+  $('#content').innerHTML='<div id="workCards"></div>'
+  page=0;more(s.showCount||12)
+  return true
+ }
+ function more(limit=12){
+  const s=state.scope,root=$('#workCards')
+  if(!root)return
+  root.querySelector('.loadGroups')?.remove()
+  let block=''
+  const end=Math.min(s.visible.length,page+limit)
+  for(;page<end;page++){
+   const i=s.visible[page],g=groups[i],show=g.picks||g.ids,clean=!g.picks&&g.type!=='连续拍摄'
+   const keep=s.keepers.get(g.ids[0])||g.ids[0]
+   const strip=show.map((k,j)=>{
+    const x=row(k)
+    if(!x)return ''
+    const tag=clean?(j?'保留这张':'建议保留'):!g.picks&&!j?'推荐':''
+    const score=state.info.stats?.[k]?.sharp
+    const tip=(score!=null?'清晰度 '+Math.round(score)+' · ':'')+(clean?'点选保留项':'查看大图')
+    return '<button class="shot" data-tool="'+(clean?'保留这张':'查看组图')+'" data-group="'+i+'" data-value="'+E(k)+'" title="'+E(tip)+'" '+(clean?'aria-pressed="'+(k===keep)+'"':'')+'><img loading="lazy" decoding="async" src="/thumb/'+resource(k)+'" alt="'+E(x.name)+'">'+(tag?'<span>'+E(tag)+'</span>':'')+'</button>'
+   }).join('')
+   const actions=g.picks?button('精选成册','精选成册',i)+button('整组成册','整组成册',i):button('并排比较','比较分组',i)+(clean?button('合并并清理…','检查并清理',i):'')
+   block+='<section><div class="groupLine"><b>'+E(g.name||g.type+' · '+(row(show[0])?.date||'').slice(0,10))+'</b><small>'+(g.picks?'精选 '+show.length+' / ':'')+g.ids.length+' 张</small></div><div class="strip">'+strip+'</div><div class="groupLine">'+actions+button('选中整组','选中整组',i)+'</div></section>'
+  }
+  s.showCount=page
+  if(page<s.visible.length)block+='<div class="loadGroups">'+button('查看更多分组','更多分组')+'</div>'
+  if(!s.visible.length)block+='<div class="none">'+E(s.progress?'正在查找更多照片…':s.rule.mode==='精选回忆'?'同一时段至少需要 5 张生活照片，资料和已隐藏的照片会跳过。':'暂未发现这类照片。新照片导入后再进入这里会自动检查。')+'</div>'
+  root.insertAdjacentHTML('beforeend',block)
+ }
+ async function fetchGroups(s,automatic){
+  const req=++groupRequest,rev=revision
+  const current=()=>state.scope===s&&mode==='work'&&req===groupRequest
+  const action=s.rule.mode==='重复与连拍'?'duplicates':'events'
+  s.loading=true;s.failure='';s.progress='';s.note='';bar()
+  try{
+   const data=await call(action,{automatic})
+   if(!current())return
+   s.rows=data.groups;s.revision=rev;s.keepers??=new Map()
+   if(rev!==revision)return
+   let a=data.job
+   if(automatic&&a&&(a.running||a.total)){
+    s.progress='正在后台分析，可继续浏览'
+    bar();drawGroups()
+    while(a.running){
+     await new Promise(r=>setTimeout(r,1100))
+     if(!current())return
+     a=(await call('status')).job
+     if(!current())return
+     s.progress=a.kind+' · '+a.done+' / '+a.total;bar()
+    }
+    if(a.failed||a.error)s.note='有照片分析未完成，可点刷新重试'
+    const [result,overview]=await Promise.all([call(action),call('overview')])
+    if(!current())return
+    s.rows=result.groups;state.info=overview;searchText=new WeakMap()
+   }
+  }catch(e){s.failure=e.message;s.note=e.message}
+  finally{
+   s.loading=false;s.progress=''
+   if(current()){bar();drawGroups()}
+   else if(mode==='work'&&state.scope===s&&!s.rows)drawGroups()
+  }
  }
  async function persons(){
   const d=await call('people');people=d.groups;pairs=d.pairs;peopleRev=d.revision
@@ -3312,12 +3427,35 @@ var organizer=(()=>{
   }
   timer=setTimeout(update,1000)
  }
- async function run(tool,v,ids){
+ async function run(tool,v,ids,b){
+  const sc=state.scope
+  if(tool==='栏目教程'||tool==='教程上一步'||tool==='教程下一步'){
+   sc.tip=tool==='栏目教程'?(sc.tip?0:1):tool==='教程上一步'?sc.tip-1:(sc.tip===3?0:sc.tip+1)
+   bar();return
+  }
+  if(tool==='分组筛选'){sc.kind=v;sc.showCount=12;bar();drawGroups();window.scrollTo(0,0);return}
+  if(tool==='刷新分组'){if(!sc.loading)void fetchGroups(sc,true);return}
+  if(tool==='返回分组')return openScope(v,{mode:v})
+  if(tool==='保留这张'){
+   const g=groups[+b.dataset.group]
+   if(!g||!g.ids.includes(v))return
+   sc.keepers.set(g.ids[0],v)
+   for(const shot of b.closest('.strip').querySelectorAll('.shot'))shot.setAttribute('aria-pressed',String(b===shot))
+   return
+  }
+  if(tool==='查看组图'){
+   const keys=groups[+b.dataset.group].ids
+   openScope('查看分组',{mode:'查看分组',ids:new Set(keys),from:sc.title})
+   const j=filtered.findIndex(x=>x.id===v)
+   if(j>=0)openViewer(j)
+   return
+  }
+
   const info=state.info
   if(tool==='返回相册'){navigate('albums');return}
   if(tool==='打开相册')return openScope(v,{album:v})
   if(tool==='打开规则')return openScope(v,info.smart[v],true)
-  if(['资料库','日期修复','未整理','待删'].includes(tool))return openScope(tool,{mode:tool})
+  if(['资料库','日期修复','未整理','待删','重复与连拍','精选回忆'].includes(tool))return openScope(tool,{mode:tool})
   if(tool==='资料分类'||tool==='微信 / QQ'){
    const scope=state.scope,rule={...scope.rule}
    if(tool==='资料分类')rule.category=v==='全部资料'?'':v
@@ -3327,7 +3465,6 @@ var organizer=(()=>{
   if(tool==='搜索文字'){searchBar(true,true);return}
   await mount()
   if($('#deskTools').open)$('#deskTools').close()
-  if(['重复与连拍','精选回忆'].includes(tool))return suggestions(tool)
   if(tool==='更多分组')return more()
   if(tool==='人物修正')return persons()
   if(tool==='新建相册'){
@@ -3369,10 +3506,13 @@ var organizer=(()=>{
   }else if(tool==='看大图'){
    const x=row(v)
    await ask(x.name,'<img style="width:100%;max-height:55vh;object-fit:contain" src="/fit/1800x1200/'+resource(v)+'">'+hint(x.date+' · '+x.dateSource+' · '+x.path),'关闭');return
-  }else if(tool==='选中整组'||tool==='查看人物'){
-   const keys=tool==='选中整组'?groups[v].ids:people.find(x=>x.id===v).ids
-   dialog.close();openScope('查看分组',{mode:'查看分组',ids:new Set(keys)})
-   selected=new Set(keys);selecting=true;refreshSelection();return
+  }else if(tool==='选中整组'||tool==='查看人物'||tool==='比较分组'){
+   const fromGroup=tool!=='查看人物'
+   const keys=fromGroup?groups[v].ids:people.find(x=>x.id===v).ids
+   dialog.close();openScope('查看分组',{mode:'查看分组',ids:new Set(keys),from:fromGroup?sc.title:''})
+   selected=new Set(keys);selecting=true;refreshSelection()
+   if(tool==='比较分组')openPair()
+   return
   }else if(tool==='隐藏人物')await call('preferences',{person:v})
   else if(tool==='重置人物和时间排除'){
    if(!await ask(tool,hint('将恢复所有被隐藏的人物并清空回忆中的时间排除。')))return
@@ -3392,7 +3532,8 @@ var organizer=(()=>{
    if(!a)return
    await call('book',{name:a.name,...payload(items)})
   }else if(tool==='检查并清理'){
-   const g=groups[v],keep=body.querySelector('input[name=keep'+v+']:checked').value
+   const g=groups[v],keep=sc.keepers.get(g.ids[0])||g.ids[0]
+   if(!g.ids.includes(keep))throw Error('分组已更新，请重新选择保留项')
    if(!await ask('确认移入电脑回收站？','<b>保留 '+E(row(keep).path)+'</b>'+g.ids.filter(k=>k!==keep).map(k=>hint('移入回收站 · '+row(k).path)).join('')+hint('合并收藏、虚拟相册和标签。回收站保留 30 天。不会删除手机和 U 盘上的文件。'),'确认清理'))return
    await call('dedup',{keep,confirm:'TRASH_COPIES',...payload(g.ids)})
   }else return
@@ -3402,7 +3543,7 @@ var organizer=(()=>{
   const b=e.target.closest('[data-tool],[data-scope]')
   if(!b||writing||touring)return
   const ids=b.closest('#fileMenu')?[filtered[viewIndex]?.id]:[...selected]
-  try{writing=true;await run(b.dataset.tool||b.dataset.scope,b.dataset.value,ids)}
+  try{writing=true;await run(b.dataset.tool||b.dataset.scope,b.dataset.value,ids,b)}
   catch(err){
    if(dialog?.open)body.prepend(Object.assign(document.createElement('p'),{textContent:err.message,role:'alert'}))
    else if($('#viewer').open)$('#details').textContent=err.message
