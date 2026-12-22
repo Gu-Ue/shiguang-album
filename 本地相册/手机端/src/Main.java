@@ -2614,6 +2614,7 @@ public class Main extends Activity {
  class Zoom extends ImageView {
   volatile boolean detached;
   final PhotoMotion pose=new PhotoMotion();
+  float twistScale,twistX,twistY;
   int turns;
   boolean mirrored;
   // A view-only transform. Original, preview and share bytes remain untouched.
@@ -2666,7 +2667,7 @@ public class Main extends Activity {
    super.onSizeChanged(w,h,ow,oh);
    if(ow>0&&oh>0){
     boolean exit=closing;
-    stopTween();pinching=dragging=false;
+    stopTween();setRotation(0);pinching=dragging=false;
     if(pose.scale<1||exit)pose.reset();
     if(this==photo)backdrop(0);
    }
@@ -2783,7 +2784,7 @@ public class Main extends Activity {
    if(closing)return true;
    int code=e.getActionMasked(),count=e.getPointerCount();
    if(code==MotionEvent.ACTION_DOWN){
-    lifting=false;animate().cancel();setTranslationY(0);
+    lifting=false;animate().cancel();setTranslationY(0);setRotation(0);
     boolean opening=entering;
     resumedDrag=!opening&&tween!=null&&(pose.scale<1||dragging);
     stopTween();pinching=multi=dragging=false;
@@ -2797,6 +2798,7 @@ public class Main extends Activity {
    }
    if(code==MotionEvent.ACTION_CANCEL){
     if(lifting){lifting=false;setTranslationY(0);}
+    setRotation(0);
     if(!multi)gesture.onTouchEvent(e);
     if(pinching||dragging||pose.scale<1)zoomTo(1,0,0);
     multi=pinching=false;return true;
@@ -2807,28 +2809,37 @@ public class Main extends Activity {
      MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
      gesture.onTouchEvent(cancel);cancel.recycle();multi=true;
     }
-    if(code==MotionEvent.ACTION_POINTER_UP&&count==2){
-     if(pinching){
-      pinching=false;
-      int turn=pose.quarterTurn(dp(42));
-     if(turn!=0&&sequence!=null&&!sequence.get(at).video)orient(turn,false);
-     else if(pose.dismiss(false))returnToGrid();
-      else if(pose.scale<1.02f)zoomTo(1,0,0);
-     }
-     return true;
-    }
-    if(count>2){pinching=false;return true;}
+    if(count>2){pinching=false;setRotation(0);return true;}
     float x=(e.getX(0)+e.getX(1)-getWidth())*.5f;
     float y=(e.getY(0)+e.getY(1)-getHeight())*.5f;
     float span=(float)Math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1));
     float angle=(float)Math.toDegrees(Math.atan2(e.getY(1)-e.getY(0),e.getX(1)-e.getX(0)));
+    boolean canTurn=sequence!=null&&!sequence.get(at).video;
+    if(code==MotionEvent.ACTION_POINTER_UP){
+     setRotation(0);
+     if(pinching){
+      pinching=false;
+      // The last part of a quick turn may arrive with the lift itself.
+      if(canTurn)pose.twist(angle,span);
+      int turn=canTurn?pose.quarterTurn(dp(28)):0;
+      if(turn!=0)orient(turn,false);
+      else if(pose.dismiss(false))returnToGrid();
+      else if(pose.scale<1.02f)zoomTo(1,0,0);
+     }
+     return true;
+    }
     if(!pinching){
+     twistScale=pose.scale;twistX=pose.x;twistY=pose.y;
      pose.beginTwist(angle,span);
      stopTween();dragging=false;pinching=true;pose.begin(span,x,y);
      chrome(chromeHidden,false);backdrop(pose.reveal());
     }else if(code==MotionEvent.ACTION_MOVE){
-     pose.twist(angle,span);
-     pose.pinch(span,x,y);adjust();backdrop(pose.reveal());
+     if(canTurn)pose.twist(angle,span);
+     if(canTurn&&pose.turning(dp(28))){
+      pose.scale=twistScale;pose.x=twistX;pose.y=twistY;
+      setRotation(pose.previewAngle());
+     }else pose.pinch(span,x,y);
+     adjust();backdrop(pose.reveal());
     }
     return true;
    }

@@ -6,18 +6,29 @@ final class PhotoMotion {
  float scale=1, x, y;
  private float previousSpan,focusX,focusY;
  private boolean startedZoomed;
- // Suppress rotation once the two fingers clearly pinch or spread.
+ // Lock the dominant gesture. Finger spacing often changes while turning.
  private float startAngle,twistSpan,angleDelta;
+ private boolean zoomOnly,rotating;
  void beginTwist(float angle,float span){
-  startAngle=angle;twistSpan=span;angleDelta=0;
+  startAngle=angle;twistSpan=span;angleDelta=0;zoomOnly=rotating=false;
  }
  void twist(float angle,float span){
-  if(span<twistSpan*.76f||span>twistSpan*1.32f)twistSpan=0;
-  angleDelta=(angle-startAngle+540)%360-180;
+  if(zoomOnly||twistSpan<=0)return;
+  float delta=(angle-startAngle+540)%360-180;
+  if(!rotating){
+   float ratio=span/twistSpan;
+   if(ratio<.45f||ratio>2f||(Math.abs(delta)<14&&(ratio<.73f||ratio>1.4f))){
+    zoomOnly=true;return;
+   }
+   rotating=Math.abs(delta)>=16;
+  }
+  if(rotating&&span>twistSpan*.25f)angleDelta=delta;
  }
+ boolean turning(float minSpan){return rotating&&twistSpan>=minSpan;}
+ float previewAngle(){return angleDelta;}
  int quarterTurn(float minSpan){
-  if(twistSpan<minSpan||Math.abs(angleDelta)<52||Math.abs(angleDelta)>=155)return 0;
-  return angleDelta>0?1:-1;
+  if(!turning(minSpan)||Math.abs(angleDelta)<35)return 0;
+  return (angleDelta>0?1:-1)*(Math.abs(angleDelta)>=135?2:1);
  }
  void begin(float span,float fx,float fy){
   previousSpan=span;focusX=fx;focusY=fy;
