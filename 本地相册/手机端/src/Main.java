@@ -86,7 +86,7 @@ public class Main extends Activity {
   deck.remember();v.slot=deck.slot;v.detail=deck.detail;v.rows=deck.rows.clone();v.tops=deck.tops.clone();
   v.tab=tab;v.day=dayFilter;v.folder=album;v.query=search.getText().toString();v.title=resultTitle;
   v.result=new HashMap<>(results);v.find=find.getVisibility()==View.VISIBLE;
-  v.row=grid.getFirstVisiblePosition();v.top=grid.getChildCount()>0?grid.getChildAt(0).getTop():0;
+  v.row=grid.getFirstVisiblePosition();v.top=grid.getChildCount()>0?grid.getChildAt(0).getTop()-grid.getPaddingTop():0;
   if(guide!=null)v.step=guide.step;
   if(sectionDialog!=null&&sectionDialog.isShowing())v.section=sectionKind;
   if(sequence!=null&&viewer!=null&&viewer.isShowing())v.open=sequence.get(at).tag;
@@ -97,11 +97,8 @@ public class Main extends Activity {
  void resumeBrowse(BrowseState v){
   if(v==null){filter();return;}
   System.arraycopy(v.rows,0,deck.rows,0,5);System.arraycopy(v.tops,0,deck.tops,0,5);
-  deck.slot=v.slot;
-  if(v.detail>=0)deck.openDetail(v.detail);
-  else if(v.slot!=0&&v.slot!=3)deck.open(v.slot);
   album=v.folder;dayFilter=v.day;tab=v.tab;resultTitle=v.title;results.putAll(v.result);
-  setQuery(v.query);
+  setQuery(v.query);deck.restore(v.slot,v.detail);
   if(v.find){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
   if(v.selecting&&!shown.isEmpty()){
    startSelection(-1);for(String key:v.selected)selection.toggle(key);refreshSelection();
@@ -485,7 +482,10 @@ public class Main extends Activity {
  }
  void manage(){deck.open(4);}
  View managementHome(){
-  ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);scroll.setBackgroundColor(bg);
+  ScrollView scroll=new ScrollView(this){
+   @Override protected void onMeasure(int w,int h){if(getPaddingBottom()!=dockInset)setPadding(0,0,0,dockInset);super.onMeasure(w,h);}
+  };
+  scroll.setClipToPadding(false);scroll.setForeground(new Mist(0));scroll.setVerticalScrollBarEnabled(false);scroll.setBackgroundColor(bg);
   LinearLayout body=row(true);pad(body,16,0);scroll.addView(body);
   homeTitle(body,"相册管理");
   TextView stat=text(vault.list.size()+" 项预览  ·  "+(online?"电脑已连接":"离线浏览"),16,green,false);pad(stat,2,2);body.addView(stat);
@@ -605,7 +605,9 @@ public class Main extends Activity {
  void directorySearch(LinearLayout parent,EditText edit,String hint){
   edit.setTag("query");styleInput(edit,hint);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-  lp.topMargin=dp(6);lp.bottomMargin=dp(10);parent.addView(edit,lp);
+  lp.topMargin=dp(6);lp.bottomMargin=-dp(36);
+  edit.setTranslationZ(1);edit.setBackground(fill(((night?placeholder:aurora?0xffeaedff:0xffeaf0ee)&0xffffff)|0xdd000000,16));
+  parent.addView(edit,lp);
  }
  void pad(View v,int x,int y){v.setPadding(dp(x),dp(y),dp(x),dp(y));}
  TextView text(String s,int size,int color,boolean bold){
@@ -642,7 +644,8 @@ public class Main extends Activity {
   int icons=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
   View decor=getWindow().getDecorView();
   decor.setSystemUiVisibility(night?decor.getSystemUiVisibility()&~icons:decor.getSystemUiVisibility()|icons);
-  deck=new HomeDeck(this);add(root,deck,-1,0,1,0);
+  FloatHost host=new FloatHost();add(root,host,-1,0,1,0);
+  deck=new HomeDeck(this);host.addView(deck);
   head=row(false);
   if(aurora){
    light=new Aurora(this,night,null);head.setBackground(light);
@@ -692,9 +695,8 @@ public class Main extends Activity {
   fitTiles=vault.pref.getBoolean("fitTiles",false);
   cols=GridScale.restore(vault.pref.getInt("columns",3));
   filters=new Motion.Dock(this);
-  if(aurora){
-   GradientDrawable rail=fill(surface,26);rail.setStroke(Math.max(1,dp(1)),line);filters.setBackground(rail);
-  }else filters.setBackgroundColor(surface);
+  GradientDrawable rail=fill((surface&0xffffff)|0xe0000000,30);
+  rail.setStroke(Math.max(1,dp(1)),line);filters.setBackground(rail);filters.setClickable(true);
   pad(filters,6,4);
   group=text("",14,muted,false);pad(group,0,6);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
   group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4){if(resultTitle.startsWith("资料库 · ")||resultTitle.startsWith("相册 · "))chooseAlbum();else sceneDialog();}else if(tab==1)chooseAlbum();});
@@ -702,11 +704,12 @@ public class Main extends Activity {
   extra=button("视频",false,()->{});extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,6);extra.setMinimumHeight(dp(40));strip.addView(extra);
   colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(touchSurface(pale,20));
   add(strip,colButton,-2,lineHeight(34,15,8),0,0);
-  deck.timeline.addView(strip);
-  progress=counter("",13,green,true);pad(progress,16,6);progress.setVisibility(View.GONE);deck.timeline.addView(progress);
+  LinearLayout.LayoutParams stripParams=new LinearLayout.LayoutParams(-1,-2);
+  stripParams.bottomMargin=-dp(32);strip.setTranslationZ(1);deck.timeline.addView(strip,stripParams);
+  progress=counter("",13,green,true);progress.setTranslationZ(2);pad(progress,16,6);progress.setVisibility(View.GONE);deck.timeline.addView(progress);
   FrameLayout stack=new FrameLayout(this);stack.setMotionEventSplittingEnabled(false);add(deck.timeline,stack,-1,0,1,0);
-  grid=new PinchGrid();grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
-  grid.setVerticalScrollBarEnabled(false);grid.setPadding(dp(4),dp(2),dp(GridScale.compact(cols)?20:4),dp(2));
+  grid=new PinchGrid();grid.setClipToPadding(false);grid.setForeground(new Mist(dp(34)));grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
+  grid.setVerticalScrollBarEnabled(false);grid.setPadding(dp(4),dp(34),dp(GridScale.compact(cols)?20:4),dp(2)+dockInset);
   colButton.setContentDescription(GridScale.title(cols)+"，调整网格");grid.setAdapter(adapter);stack.addView(grid);
   ScrollView emptyScroll=new ScrollView(this);emptyScroll.setFillViewport(true);
   LinearLayout message=row(true);message.setGravity(Gravity.CENTER);pad(message,20,10);
@@ -715,17 +718,18 @@ public class Main extends Activity {
   message.addView(emptyTitle);add(message,empty,-1,-2,0,7);
   emptyAction=button("",false,()->{});emptyAction.setMinimumHeight(dp(48));emptyAction.setBackground(fill(pale,25));
   add(message,emptyAction,-2,-2,0,5);
-  emptyScroll.addView(message);stack.addView(emptyScroll);grid.setEmptyView(emptyScroll);
+  emptyScroll.setPadding(0,dp(32),0,dp(82));emptyScroll.addView(message);stack.addView(emptyScroll);grid.setEmptyView(emptyScroll);
   pinned=new FrameLayout(this);
-  pinned.setBackgroundColor(bg);pinned.setClickable(true);pinned.setVisibility(View.GONE);
-  pinned.setClipToPadding(false);pinned.setPadding(dp(4),0,dp(4),0);
-  stack.addView(pinned,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+  pinned.setClickable(true);pinned.setVisibility(View.GONE);
+  pinned.setClipToPadding(false);pinned.setPadding(dp(4),0,dp(4),dp(14));
+  FrameLayout.LayoutParams dateParams=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP);
+  dateParams.topMargin=dp(32);stack.addView(pinned,dateParams);
   months=new MonthRail(this,stack);
+  FrameLayout.LayoutParams track=(FrameLayout.LayoutParams)months.getLayoutParams();
+  track.topMargin=dp(32);
   grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){skeletons.scrolling(s!=SCROLL_STATE_IDLE);}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));pinDay();}});
-  if(aurora){
-   LinearLayout.LayoutParams dock=new LinearLayout.LayoutParams(-1,-2);
-   dock.setMargins(dp(8),dp(2),dp(8),dp(5));root.addView(filters,dock);
-  }else root.addView(filters);
+  FrameLayout.LayoutParams dock=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+  dock.setMargins(dp(12),0,dp(12),dp(8));host.addView(filters,dock);
   selectionBottom=row(false);selectionBottom.setBackgroundColor(surface);pad(selectionBottom,10,9);
   markSelected=icon(HEART,"加入个人收藏",this::selectFavorites);
   markSelected.setBackground(fill(pale,24));add(selectionBottom,markSelected,dp(48),dp(48),0,3);
@@ -788,6 +792,10 @@ public class Main extends Activity {
    new android.view.animation.PathInterpolator(.22f,.78f,.25f,1);
  boolean motionEnabled(){return android.animation.ValueAnimator.areAnimatorsEnabled();}
  class PinchGrid extends ListView{
+  @Override protected void onMeasure(int width,int height){
+   if(getPaddingBottom()!=dp(2)+dockInset)setPadding(getPaddingLeft(),dp(34),getPaddingRight(),dp(2)+dockInset);
+   super.onMeasure(width,height);
+  }
   float startSpan;
   int spread=-1;
   boolean pinching,opened;
@@ -973,7 +981,8 @@ public class Main extends Activity {
     if(!moved)cancelChild(event);
     endDrag(action==MotionEvent.ACTION_CANCEL);return true;
    }
-   return super.dispatchTouchEvent(event);
+   // Keep a first finger that lands in the space between tiles.
+   return super.dispatchTouchEvent(event)||action==MotionEvent.ACTION_DOWN;
   }
  }
  int gap(int count){return dp(GridScale.compact(count)?1:2);}
@@ -995,13 +1004,13 @@ public class Main extends Activity {
   if(!g.pinching||g.blocked)vault.pref.edit().putInt("columns",cols).apply();
   colButton.setText(cols+" 列");
   colButton.setContentDescription(GridScale.title(cols)+"，调整网格");
-  grid.setPadding(dp(4),dp(2),dp(GridScale.compact(cols)?20:4),dp(2));
+  grid.setPadding(dp(4),dp(34),dp(GridScale.compact(cols)?20:4),dp(2)+dockInset);
   adapter.rebuild();adapter.notifyDataSetChanged();
   if(!shown.isEmpty()){
    int row=adapter.rowAt(pos);
    if(y>=0&&adapter.rows.get(row).heading)row++;
    int top=Math.max(dp(41),Math.min(y-cellSize(cols)/2,grid.getHeight()-cellSize(cols)));
-   grid.setSelectionFromTop(row,y>=0?top:0);
+   grid.setSelectionFromTop(row,y>=0?top-grid.getPaddingTop():0);
    if(!g.pinching&&motionEnabled()&&g.getHeight()>0&&y>=0){
     g.focusX=g.getWidth()*.5f;g.focusY=y;
     g.zoomFactor=previous>count?.96f:1.05f;
@@ -1104,18 +1113,156 @@ public class Main extends Activity {
   }
   ui(()->{people=all;named=names;deck.invalidatePage(2);});
  }
+ int dockInset;
+ // Keep the bottom controls outside the page gesture handler. Only the controls intercept taps.
+ final class FloatHost extends FrameLayout{
+  FloatHost(){super(Main.this);}
+  @Override protected void onMeasure(int w,int h){
+   dockInset=0;
+   if(filters!=null&&filters.getVisibility()==VISIBLE){
+    measureChildWithMargins(filters,w,0,h,0);
+    dockInset=filters.getMeasuredHeight()+dp(18);
+   }
+   if(months!=null)((FrameLayout.LayoutParams)months.getLayoutParams()).bottomMargin=dockInset;
+   super.onMeasure(w,h);
+  }
+ }
+ // Two narrow, cached gradients. No layer, backdrop blur or frame timer.
+ final class Mist extends Drawable{
+  final int depth;
+  final GradientDrawable top,bottom,date;
+  Mist(int size){
+   depth=size;
+   int clear=bg&0xffffff;
+   top=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{bg,clear|0xc4000000,clear});
+   date=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{bg,clear|0xda000000,clear|0xc8000000,clear|0xb0000000,clear});
+   bottom=new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,new int[]{clear|0xb0000000,clear|0x58000000,clear});
+  }
+  @Override public void draw(Canvas c){
+   Rect b=getBounds();
+   if(depth>0){
+    if(getCallback()==grid&&pinned!=null&&pinned.getVisibility()==View.VISIBLE){
+     date.setBounds(b.left,b.top,b.right,b.top+depth+pinned.getHeight());date.draw(c);
+    }else{
+     top.setBounds(b.left,b.top,b.right,b.top+depth);top.draw(c);
+    }
+   }
+   if(dockInset>0){
+    bottom.setBounds(b.left,b.bottom-dockInset,b.right,b.bottom);bottom.draw(c);
+   }
+  }
+  public void setAlpha(int a){}
+  public void setColorFilter(ColorFilter f){}
+  public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+ }
+ final class CategoryRail extends HorizontalScrollView{
+  final GradientDrawable left=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{bg,bg&0xffffff});
+  final GradientDrawable right=new GradientDrawable(GradientDrawable.Orientation.RIGHT_LEFT,new int[]{bg,bg&0xffffff});
+  CategoryRail(){super(Main.this);setHorizontalScrollBarEnabled(false);setClipToPadding(false);pad(this,16,0);}
+  @Override protected void dispatchDraw(Canvas c){
+   super.dispatchDraw(c);
+   int x=getScrollX(),end=x+getWidth();
+   if(canScrollHorizontally(-1)){left.setBounds(x,0,x+dp(30),getHeight());left.draw(c);}
+   if(canScrollHorizontally(1)){right.setBounds(end-dp(30),0,end,getHeight());right.draw(c);}
+  }
+ }
  // Column count must be final before GridView lays out recycled children.
  final class DirectoryGrid extends GridView{
-  final boolean faces; int columns;
+  final boolean faces;
+  final String pref;
+  int columns,choice,limit;
+  float span;
+  int anchor,offset;
+  boolean scaling,changed;
+  TextView control;
   DirectoryGrid(boolean portraits){
-   super(Main.this);faces=portraits;setTag("directory");setVerticalScrollBarEnabled(false);
+   super(Main.this);faces=portraits;pref=faces?"peopleColumns":"albumColumns";
+   choice=vault.pref.getInt(pref,0);
+   setTag("directory");setVerticalScrollBarEnabled(false);setClipToPadding(false);
+   setForeground(new Mist(dp(46)));
+  }
+  void attach(LinearLayout body){
+   LinearLayout title=(LinearLayout)body.getChildAt(0);
+   control=button("列数",false,this::picker);pad(control,12,6);
+   control.setBackground(touchSurface(pale,22));control.setMinimumHeight(dp(42));
+   title.addView(control);
+  }
+  void picker(){
+   if(limit<2)return;
+   String[] labels=new String[limit];labels[0]="自动";
+   for(int i=1;i<limit;i++)labels[i]=(i+1)+" 列";
+   new AlertDialog.Builder(Main.this).setTitle(faces?"人物排列":"相册排列")
+     .setSingleChoiceItems(labels,choice==0?0:columns-1,(d,i)->{
+      capture(getWidth()/2f,getPaddingTop()+dp(10));resize(i==0?0:i+1);persist();d.dismiss();
+     }).show();
+  }
+  int automatic(int width){
+   int unit=faces?(getResources().getConfiguration().fontScale>1.2f?128:108):158;
+   return Math.max(2,Math.min(limit,width/dp(unit)));
   }
   @Override protected void onMeasure(int width,int height){
-   int unit=faces?(getResources().getConfiguration().fontScale>1.2f?128:108):158;
-   int n=Math.max(2,Math.min(faces?6:5,MeasureSpec.getSize(width)/dp(unit)));
-   if(columns!=n){columns=n;setNumColumns(n);}
+   int w=MeasureSpec.getSize(width);
+   limit=Math.max(2,Math.min(faces?8:6,(w+dp(6))/dp(faces?68:86)));
+   int n=choice==0?automatic(w):Math.max(2,Math.min(limit,choice));
+   if(columns!=n){
+    columns=n;setNumColumns(n);
+    if(control!=null){
+     control.setText(n+" 列");control.setContentDescription((faces?"人物":"相册")+"每行 "+n+" 个，点按选择或双指缩放");
+    }
+   }
+   if(getPaddingBottom()!=dockInset||getPaddingTop()!=dp(46))setPadding(0,dp(46),0,dockInset);
    super.onMeasure(width,height);
   }
+  void capture(float x,float y){
+   anchor=pointToPosition((int)x,(int)y);
+   if(anchor<0){
+    anchor=getFirstVisiblePosition();
+    for(int j=0;j<getChildCount();j++){
+     View v=getChildAt(j);
+     if(v.getTop()<=y&&v.getBottom()>=y){anchor+=j;break;}
+    }
+   }
+   View v=getChildAt(anchor-getFirstVisiblePosition());
+   offset=v==null?0:v.getTop()-getPaddingTop();
+  }
+  void resize(int n){
+   choice=n;
+   int count=n==0?automatic(getWidth()):n;
+   if(count!=columns){
+    // Invalidate recycled rows even if the data and window size did not change.
+    ((BaseAdapter)getAdapter()).notifyDataSetChanged();
+    setSelectionFromTop(anchor,offset);
+    requestLayout();
+   }
+  }
+  void persist(){vault.pref.edit().putInt(pref,choice).apply();}
+  @Override public boolean dispatchTouchEvent(MotionEvent e){
+   int action=e.getActionMasked();
+   if(action==MotionEvent.ACTION_DOWN)scaling=false;
+   if(!scaling&&e.getPointerCount()==2&&action==MotionEvent.ACTION_POINTER_DOWN){
+    MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
+    super.dispatchTouchEvent(cancel);cancel.recycle();
+    getParent().requestDisallowInterceptTouchEvent(true);
+    capture((e.getX(0)+e.getX(1))/2,(e.getY(0)+e.getY(1))/2);
+    span=distance(e);scaling=true;changed=false;
+   }
+   if(!scaling)return super.dispatchTouchEvent(e)||action==MotionEvent.ACTION_DOWN;
+   if(action==MotionEvent.ACTION_MOVE&&e.getPointerCount()==2&&span>0){
+    float now=distance(e),threshold=Math.max(dp(20),span*.19f);
+    if(Math.abs(now-span)>=threshold){
+     int n=Math.max(2,Math.min(limit,columns+(now<span?1:-1)));
+     if(n!=columns){resize(n);changed=true;}
+     span=now;
+    }
+   }
+   if(action==MotionEvent.ACTION_POINTER_UP)span=0;
+   if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+    if(changed)persist();
+    scaling=false;getParent().requestDisallowInterceptTouchEvent(false);
+   }
+   return true;
+  }
+  float distance(MotionEvent e){return (float)Math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1));}
  }
  // Reuse the same path for every draw, including software rendering.
  final class Cover extends ImageView{
@@ -1135,10 +1282,10 @@ public class Main extends Activity {
   Map<String,Vault.Item> files=new HashMap<>();
   for(Vault.Item x:vault.list)files.put(x.id,x);
   List<Person> matches=new ArrayList<>(people);
-  LinearLayout body=row(true);pad(body,16,0);body.setBackgroundColor(bg);
+  LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);body.setBackgroundColor(bg);
   homeTitle(body,"人物相册");
   EditText query=new EditText(this);directorySearch(body,query,"查找已命名的人物");
-  GridView faces=new DirectoryGrid(true);
+  DirectoryGrid faces=new DirectoryGrid(true);faces.attach(body);
   faces.setHorizontalSpacing(dp(6));faces.setVerticalSpacing(dp(10));
   BaseAdapter fa=new BaseAdapter(){
    public int getCount(){return matches.size();}
@@ -1147,7 +1294,7 @@ public class Main extends Activity {
    public View getView(int pos,View old,ViewGroup parent){
     Person p=matches.get(pos);
     LinearLayout card=(LinearLayout)old;
-    int avatarSize=Math.max(dp(40),Math.min(dp(94),faces.getColumnWidth()-dp(8)));
+    int avatarSize=Math.max(dp(40),Math.min(dp(148),faces.getColumnWidth()-dp(8)));
     if(card==null){
      card=row(true);card.setGravity(Gravity.CENTER);pad(card,1,5);
      ImageView avatar=new Cover(true);
@@ -1247,7 +1394,7 @@ public class Main extends Activity {
   all.sort(Comparator.comparingInt((String path)->path.endsWith("/DCIM/Camera")?0:path.contains("/MyAlbums/")?1:2)
     .thenComparing(this::albumLabel,java.text.Collator.getInstance(Locale.CHINA)));
   List<String> visible=new ArrayList<>(all);
-  LinearLayout body=row(true);pad(body,16,0);body.setBackgroundColor(bg);
+  LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);body.setBackgroundColor(bg);
   homeTitle(body,"我的相册");
   Books manager=new Books(this);
   Map<String,List<String>> books=new LinkedHashMap<>();
@@ -1260,16 +1407,17 @@ public class Main extends Activity {
   body.addView(tools);
   TextView status=text(manager.status(),13,muted,false);pad(status,6,4);body.addView(status);
   if(!books.isEmpty()){
-   HorizontalScrollView bar=new HorizontalScrollView(this);bar.setHorizontalScrollBarEnabled(false);
+   HorizontalScrollView bar=new CategoryRail();
    LinearLayout names=row(false);bar.addView(names);
    for(Map.Entry<String,List<String>> entry:books.entrySet()){
     TextView item=button(entry.getKey()+"  "+entry.getValue().size(),false,()->{setResults(4,entry.getKey(),entry.getValue());});
     item.setSingleLine();item.setMaxWidth(dp(230));item.setEllipsize(TextUtils.TruncateAt.END);add(names,item,-2,-2,0,3);
    }
-   body.addView(bar);
+   LinearLayout.LayoutParams edge=new LinearLayout.LayoutParams(-1,-2);
+   edge.setMargins(-dp(16),0,-dp(16),0);body.addView(bar,edge);
   }
   EditText input=new EditText(this);directorySearch(body,input,"搜索相册名或目录");
-  GridView list=new DirectoryGrid(false);
+  DirectoryGrid list=new DirectoryGrid(false);list.attach(body);
   list.setHorizontalSpacing(dp(12));list.setVerticalSpacing(dp(14));
   list.setSelector(new ColorDrawable(Color.TRANSPARENT));
   BaseAdapter items=new BaseAdapter(){
@@ -1300,7 +1448,7 @@ public class Main extends Activity {
     if(duplicate)hint.setText(path.contains("/")?path.substring(0,path.lastIndexOf('/')):"根目录");
     ((TextView)cell.getChildAt(2)).setText(counts.get(path)+" 项");
     ImageView art=(ImageView)cell.getChildAt(0);
-    art.getLayoutParams().height=Math.max(dp(80),Math.round(list.getColumnWidth()*.79f));
+    art.getLayoutParams().height=Math.max(dp(54),Math.round(list.getColumnWidth()*.79f));
     Vault.Item cover=covers.get(path);
     if(cover==null||label.matches(".*(证件|卡包|卡证|钱包).*")){
      art.setTag(null);art.setImageDrawable(null);
@@ -1388,8 +1536,11 @@ public class Main extends Activity {
   if(pinned==null)return;
   int first=grid.getFirstVisiblePosition();
   List<GridAdapter.DayRow> rows=adapter.rows;
-  if(tab==4||first>=rows.size()||grid.getChildCount()==0||
-     rows.get(first).heading&&grid.getChildAt(0).getTop()>=0){
+  int start=0;
+  while(start+1<grid.getChildCount()&&grid.getChildAt(start).getBottom()<=dp(32))start++;
+  first+=start;
+  if(tab==4||first<0||first>=rows.size()||grid.getChildCount()==0||
+     rows.get(first).heading&&grid.getChildAt(start).getTop()>=dp(32)){
    pinned.setVisibility(View.GONE);return;
   }
   int header=rows.get(first).header;
@@ -1402,8 +1553,8 @@ public class Main extends Activity {
   }
   pinned.setVisibility(View.VISIBLE);
   int shift=0;
-  for(int j=1;j<grid.getChildCount()&&first+j<rows.size();j++){
-   if(rows.get(first+j).heading){shift=Math.min(0,grid.getChildAt(j).getTop()-pinned.getHeight());break;}
+  for(int j=1;start+j<grid.getChildCount()&&first+j<rows.size();j++){
+   if(rows.get(first+j).heading){shift=Math.min(0,grid.getChildAt(start+j).getTop()-dp(32)-pinned.getHeight()+dp(14));break;}
   }
   pinned.setTranslationY(shift);
  }
@@ -2507,7 +2658,7 @@ public class Main extends Activity {
   if(grid.getHeight()==0)return;
   View cell=gridCell();
   int top=cell==null?-1:((View)cell.getParent()).getTop();
-  if(cell!=null&&top>=(pinned.isShown()?pinned.getHeight():0)&&top+cell.getHeight()<=grid.getHeight())return;
+  if(cell!=null&&top>=grid.getPaddingTop()+(pinned.isShown()?pinned.getHeight():0)&&top+cell.getHeight()<=grid.getHeight()-grid.getPaddingBottom())return;
   Vault.Item current=sequence.get(at);
   int index=at<shown.size()&&shown.get(at).key().equals(current.key())?at:shown.indexOf(current);
   if(index<0)return;
@@ -3045,7 +3196,7 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","左右滑动可切换五个主页，点底栏也能直达。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->filters.getChildAt(4)),
+   new Tip("相册管理","左右滑动切换主页。相册和人物页可双指捏合增加列数，张开放大，也可点右上角选列数。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->filters.getChildAt(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),

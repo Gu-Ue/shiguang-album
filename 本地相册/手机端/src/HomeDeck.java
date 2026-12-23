@@ -29,6 +29,7 @@ final class HomeDeck extends FrameLayout {
  void remember(){
   if(detail>=0)return;
   View v=pages[slot];
+  if(v==null)return;
   if(v==timeline){
    if(m.tab!=(slot==3?6:0)||!m.q.isEmpty()||v.getVisibility()!=VISIBLE)return;
    v=m.grid;
@@ -69,7 +70,10 @@ final class HomeDeck extends FrameLayout {
   EditText input=v.findViewWithTag("query");
   if(input!=null&&!term.isEmpty())input.setText(term);
   GridView grid=v.findViewWithTag("directory");
-  if(grid!=null)grid.setSelectionFromTop(rows[i],tops[i]);
+  if(grid!=null&&(rows[i]!=0||tops[i]!=0)){
+   int first=rows[i],offset=tops[i];
+   grid.post(()->{if(pages[i]==v)grid.setSelectionFromTop(first,offset);});
+  }
   if(v instanceof ScrollView)v.post(()->v.scrollTo(0,tops[i]));
  }
  void showOnly(View v){
@@ -77,6 +81,16 @@ final class HomeDeck extends FrameLayout {
    View child=getChildAt(j);
    child.setTranslationX(0);child.setVisibility(child==v?VISIBLE:GONE);
   }
+ }
+ // No outgoing page exists during activity recreation.
+ void restore(int i,int parent){
+  slot=i;detail=parent;
+  if(parent>=0){
+   m.backHome.setVisibility(VISIBLE);m.filters.setVisibility(GONE);
+  }else if(!mainGrid()){
+   prepare(i);showOnly(pages[i]);
+  }
+  refresh();
  }
  void openDetail(int parent){
   remember();clearFocus();detail=parent;showOnly(timeline);
