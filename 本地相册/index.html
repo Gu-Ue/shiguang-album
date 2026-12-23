@@ -883,6 +883,8 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 #viewer #zoom button{pointer-events:auto;box-shadow:var(--elev);border-radius:18px}
 #viewer #zoom button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
 @media(max-width:420px){#viewer #zoom button{padding-inline:8px;font-size:14px}#zoomReset{min-width:58px}}
+
+.photoSheet .tile.lastViewed{outline:3px solid var(--green);outline-offset:-4px;box-shadow:inset 0 0 0 6px #1119}
 </style>
 
 <body class="starting">
@@ -1827,6 +1829,7 @@ window.albumNavigate=async forward=>{
  if(selecting&&!$('#viewer').open){if(!forward)$('#cancelSelect').click();return}
  const dest=(forward?h.forward:h.back).pop()
  if(!dest){if(!forward&&$('#viewer').open)closeViewer();return}
+ const returning=!forward&&$('#viewer').open&&!dest.media?viewerPhotoId:null
  const stack=forward?h.back:h.forward;stack.push(currentPage());h.restoring=true
  try{
   if($('#viewer').open)closeViewer()
@@ -1838,6 +1841,7 @@ window.albumNavigate=async forward=>{
   if(mode==='trash')await loadTrash();else render()
   $('#folders').open=dest.folders;$('.navScroll').scrollTop=dest.side;searchBar(dest.searching)
   window.scrollTo({top:dest.y,behavior:'instant'})
+  if(returning)revealViewedPhoto(returning)
   if(dest.media){const j=filtered.findIndex(x=>x.id===dest.media);if(j>=0)openViewer(j);else toast('文件已不在当前相册中')}
  }finally{h.restoring=false}
 }
@@ -3016,6 +3020,21 @@ window.addEventListener('wheel',e=>{
  e.preventDefault()
  e.stopImmediatePropagation()
 },{capture:true,passive:false})
+document.addEventListener('keydown',e=>{
+ if(!['ArrowUp','ArrowDown'].includes(e.key)||e.defaultPrevented||e.isComposing||
+    e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||touring||busy)return
+ if(e.target.isContentEditable||e.target.closest?.('input,select,textarea,video,[role="slider"],#calendarRail'))return
+ if(document.querySelector('dialog[open]:not(#viewer)')||$('#boxLayer')||!$('#displayOptions').hidden||!$('#fileMenu').hidden)return
+ const up=e.key==='ArrowUp'
+ if($('#viewer').open){
+  if(!$('#stage img'))return
+  e.preventDefault();zoomTo(scalePhoto*(up?1.2:1/1.2))
+ }else{
+  e.preventDefault()
+  window.scrollBy({top:up?-108:108,behavior:'instant'})
+  followScroll()
+ }
+})
 $('#stage').addEventListener('wheel',e=>{
  if($('#boxLayer')||!$('#stage img')||!e.deltaY)return
  e.preventDefault()
@@ -3101,7 +3120,28 @@ function presentPhoto(x){
   im.src='/fit/'+pixels(stage.clientWidth-130)+'x'+pixels(stage.clientHeight)+'/'+resource(x.id)
  }else im.src=original
 }
-function openViewer(index,compatible=false){similarRequest++;$('#similarPhoto').disabled=false;if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="turnPhoto" title="顺时针旋转 90°，只影响当前查看" aria-label="顺时针旋转 90 度">旋转</button><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复原方向并适应窗口" aria-label="恢复原方向并适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button><button id="mirrorPhoto" aria-pressed="false" title="左右翻转，再点一次还原">镜像</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open){$('#viewer').inert=false;$('#viewer').showModal()}
+let viewerPhotoId=null
+function revealViewedPhoto(id){
+ if(!id||touring||$('#viewer').open||!sheet?.node.isConnected)return
+ const i=filtered.findIndex(x=>x.id===id)
+ if(i<0)return
+ updateSheet(false)
+ const row=sheet.rows[sheet.indices[i]]
+ if(!row)return
+ const top=sheet.node.getBoundingClientRect().top+row.y
+ const safe=sheet.dates?46:4,size=row.h-sheet.gap
+ if(top<safe||top+size>innerHeight-4){
+  const y=scrollY+top-safe-Math.max(0,(innerHeight-size-safe)/2)
+  window.scrollTo({top:Math.max(0,y),behavior:'instant'})
+  updateSheet(false);followScroll()
+ }
+ const tile=sheet.node.querySelector('.tile[data-id="'+CSS.escape(id)+'"]')
+ if(!tile)return
+ tile.focus({preventScroll:true})
+ tile.classList.add('lastViewed')
+ setTimeout(()=>tile.classList.remove('lastViewed'),1050)
+}
+function openViewer(index,compatible=false){similarRequest++;$('#similarPhoto').disabled=false;if(!$('#viewer').open&&filtered.length)rememberPage();exitSample();stopMedia();viewIndex=Math.max(0,Math.min(index,filtered.length-1));const x=filtered[viewIndex];if(!x)return;viewerPhotoId=x.id;$('#newFace').hidden=x.video;$('#viewerAdd').hidden=x.video||!!person;$('#viewerAdd').textContent='添加到人物';$('#native').hidden=$('#compat').hidden=!x.video;$('#filename').textContent=x.name;$('#position').textContent=(viewIndex+1)+' / '+filtered.length;$('#stage').innerHTML=`<button class="arrow prev" aria-label="上一张">‹</button>${x.video?`<video muted controls playsinline></video>`:`<img style="visibility:hidden" draggable="false" decoding="async" fetchpriority="high" alt="${esc(x.name)}">`}<button class="arrow next" aria-label="下一张">›</button>${x.video?'':'<div id="zoom"><button id="turnPhoto" title="顺时针旋转 90°，只影响当前查看" aria-label="顺时针旋转 90 度">旋转</button><button id="zoomOut" aria-label="缩小">−</button><button id="zoomReset" title="恢复原方向并适应窗口" aria-label="恢复原方向并适应窗口">100%</button><button id="zoomIn" aria-label="放大">＋</button><button id="mirrorPhoto" aria-pressed="false" title="左右翻转，再点一次还原">镜像</button></div>'}`;fileMenu(false);$('#details').textContent='';$('#fileFacts').textContent=x.date+(x.place?' · '+x.place:'')+'（'+x.dateSource+'） · '+size(x.size)+'\n'+fullPath(x);$('#details').style.whiteSpace='pre-line';if(!$('#viewer').open){$('#viewer').inert=false;$('#viewer').showModal()}
  heartLabel();$('#similarPhoto').hidden=x.video
  $('#reveal').textContent='打开并选中文件'
  if(!x.video){bindZoom();presentPhoto(x)}
@@ -3111,7 +3151,16 @@ $('#compat').onclick=()=>{
  const v=$('#stage video')
  if(v)playMode(v,filtered[viewIndex],!/^\/(play|webm)\//.test(v.getAttribute('src')||''))
 }
-function closeViewer(){viewerReturn();exitSample();if(/^#(video|play)-/.test(location.hash))history.replaceState(null,'',location.pathname);stopMedia();$('#stage').innerHTML='';$('#viewer').close()}
+function closeViewer(){
+ const id=viewerPhotoId, origin=sheet
+ viewerPhotoId=null
+ viewerReturn();exitSample();if(/^#(video|play)-/.test(location.hash))history.replaceState(null,'',location.pathname);stopMedia();$('#stage').innerHTML='';$('#viewer').close()
+ if(id&&!albumTrail.restoring&&!touring){
+  filterHearts()
+  const target=sheet
+  requestAnimationFrame(()=>{if(origin&&sheet===target)revealViewedPhoto(id)})
+ }
+}
 function moveDialog(){
  if(!selected.size)return
  const list=$('#albumSelect'),search=$('#findAlbum'),create=$('#newAlbum'),confirm=$('#confirmMove')

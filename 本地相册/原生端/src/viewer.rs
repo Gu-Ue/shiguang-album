@@ -75,6 +75,18 @@ impl App {
         }
         self.clip = None;
     }
+    // Only a real exit should reposition the underlying grid. open() also
+    // calls close_view() when replacing the previous image.
+    pub(super) fn leave_viewer(&mut self) {
+        let id = self.view.and_then(|j| self.filtered.get(j))
+            .map(|&i| self.photos[i].id.clone());
+        self.close_view();
+        let want_favorite = !self.search.split_whitespace().any(|s| s == "未收藏");
+        if self.favorite_filter() && self.filtered.iter().any(|i| self.favorites.contains(&self.photos[*i].id) != want_favorite) {
+            self.rebuild();
+        }
+        self.return_id = id;
+    }
     pub fn close_view(&mut self) {
         self.stop_player();
         self.images.clear_large();
@@ -203,6 +215,10 @@ impl App {
             if !self.sample {
                 if !video && c.input(|i| i.key_pressed(Key::F) && i.modifiers.is_none()) {
                     self.toggle_favorites(vec![id.clone()]);
+                }
+                if !video && c.input(|i| i.modifiers.is_none()) {
+                    if c.input(|i| i.key_pressed(Key::ArrowUp)) { scale = 1.2; }
+                    if c.input(|i| i.key_pressed(Key::ArrowDown)) { scale = 1. / 1.2; }
                 }
                 if c.input(|i| i.key_pressed(Key::ArrowLeft)) {
                     next = j.checked_sub(1)
@@ -359,11 +375,7 @@ impl App {
                 });
         }
         if quit {
-            self.close_view();
-            let want_favorite = !self.search.split_whitespace().any(|s| s == "未收藏");
-            if self.favorite_filter() && self.filtered.iter().any(|i| self.favorites.contains(&self.photos[*i].id) != want_favorite) {
-                self.rebuild();
-            }
+            self.leave_viewer();
             c.request_repaint();
             return;
         }

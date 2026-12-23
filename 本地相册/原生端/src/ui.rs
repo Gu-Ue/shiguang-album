@@ -304,7 +304,26 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
+pub(super) fn reveal_offset(y: f32, size: f32, top: f32, height: f32, pinned: f32, total: f32) -> Option<f32> {
+    if y >= top + pinned && y + size <= top + height { return None; }
+    let room = (height - pinned - size).max(0.);
+    Some((y - pinned - room / 2.).clamp(0., (total - height).max(0.)))
+}
+
 impl App {
+    pub(super) fn scroll_keys(u: &Ui, enabled: bool) {
+        let c = u.ctx();
+        if !enabled || c.wants_keyboard_input()
+            || c.memory(|m| m.any_popup_open()) { return; }
+        let dy = c.input_mut(|i| {
+            if !i.modifiers.is_none() { return 0.; }
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) { -108. }
+            else if i.consume_key(Modifiers::NONE, Key::ArrowUp) { 108. }
+            else { 0. }
+        });
+        if dy != 0. { u.scroll_with_delta(vec2(0., dy)); }
+    }
+
     pub fn draw(&mut self, c: &Context) {
         self.images.previews.tick(c.cumulative_pass_nr());
         self.focus_rect = None;
@@ -1223,6 +1242,21 @@ impl App {
             };
         self.arrange(width);
         let h = u.available_height();
+        if let Some(id) = self.return_id.take() {
+            self.return_mark = None;
+            if let Some(j) = self.filtered.iter().position(|&i| self.photos[i].id == id) {
+                let lay = &mut self.layout;
+                if let Some(row) = lay.rows.iter().find(|r| r.3.is_empty() && r.0 <= j && j < r.1) {
+                    let head = if lay.days.is_empty() { 0. } else { 49. };
+                    if let Some(y) = reveal_offset(row.2, lay.cell, lay.jump.unwrap_or(lay.top), h, head, lay.height) {
+                        lay.jump = Some(y);
+                    }
+                    self.return_mark = Some((j, Instant::now()));
+                    u.ctx().request_repaint_after(Duration::from_millis(1050));
+                }
+            }
+        }
+        let mark = self.return_mark.filter(|(_,t)| t.elapsed() < Duration::from_secs(1)).map(|(j,_)| j);
         let mut open = None;
         u.horizontal_top(|u| {
             let mut scroll = ScrollArea::vertical()
@@ -1235,6 +1269,7 @@ impl App {
             let mut pinned = None;
             let mut change_day = None;
             let out = scroll.show_viewport(u, |u, v| {
+                Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
                 u.set_min_size(vec2(width, self.layout.height));
                 let origin = u.min_rect().min;
                 let lay = &self.layout;
@@ -1431,6 +1466,10 @@ impl App {
                                     Color32::WHITE,
                                 );
                         }
+                        if mark == Some(j) {
+                            u.painter().rect_stroke(r.shrink(1.), 12, Stroke::new(5_f32, Color32::BLACK), StrokeKind::Inside);
+                            u.painter().rect_stroke(r.shrink(2.), 11, Stroke::new(3_f32, accent(u)), StrokeKind::Inside);
+                        }
                         if response.clicked() || response.secondary_clicked() {
                             if response.secondary_clicked()
                                 || self.selecting
@@ -1620,4 +1659,37 @@ fn navigation_keeps_full_size_rows_and_fixed_footer() {
         if height >= 825. { assert!(list >= 12.*h + 11.*NAV_GAP + 36.); }
         assert!(list + 3.*h + 4.*NAV_GAP + NAV_DIVIDER < avail);
     }
+}
+
+#[test]
+fn viewer_return_preserves_visible_tiles_and_centers_distant_ones() {
+    assert_eq!(reveal_offset(250.,130.,150.,600.,49.,4000.),None);
+    assert_eq!(reveal_offset(2300.,151.,0.,600.,49.,4000.),Some(2051.));
+    assert_eq!(reveal_offset(49.,180.,35.,600.,49.,4000.),Some(0.));
+    assert_eq!(reveal_offset(3800.,180.,0.,600.,49.,4000.),Some(3400.));
+}
+
+#[test]
+fn gallery_arrows_drive_the_scroll_area_without_hover() {
+    let c = Context::default();
+    let mut offset = 0.;
+    for frame in 0..65 {
+        let mut raw = RawInput { time: Some(frame as f64 / 60.), ..Default::default() };
+        if matches!(frame, 2 | 22 | 43) {
+            raw.events.push(Event::Key {
+                key: if frame == 2 { Key::ArrowDown } else { Key::ArrowUp },
+                physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+            });
+        }
+        let _ = c.run(raw, |c| {
+            CentralPanel::default().show(c, |u| {
+                offset = ScrollArea::vertical().max_height(240.).show(u, |u| {
+                    App::scroll_keys(u, frame != 22);
+                    u.set_min_height(4000.);
+                }).state.offset.y;
+            });
+        });
+        if frame == 20 || frame == 41 { assert!(offset > 90., "frame {frame} offset {offset}"); }
+    }
+    assert!(offset < 1.);
 }

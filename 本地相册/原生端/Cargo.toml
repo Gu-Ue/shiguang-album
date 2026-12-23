@@ -1,6 +1,6 @@
 [package]
 name="shiguang"
-version="1.5.1"
+version="1.5.2"
 edition="2021"
 [dependencies]
 raw-window-handle='0.6'

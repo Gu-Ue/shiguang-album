@@ -1577,6 +1577,7 @@ public class Main extends Activity {
   ((PinchGrid)grid).resetZoom();shown=next;nav();
   updateTimes();if(next.isEmpty())emptyState();
   group.setText(tab==ON_DAY?dayFilter+" · "+next.size()+" 项":tab==3||tab==4?resultTitle+"   ·   "+next.size()+" 项":tab==1?albumLabel(album)+"  ·  "+next.size()+" 项":next.size()+" 项");
+  ((PinchGrid)grid).signal=-1;
   adapter.rebuild();months.reset();adapter.notifyDataSetChanged();grid.setSelectionFromTop(0,0);
  }
  FrameLayout pinned;
@@ -2473,6 +2474,7 @@ public class Main extends Activity {
  List<Vault.Item> sequence;
  void show(int i){
   if(viewer!=null||i<0||i>=shown.size())return;
+  final int openedTab=tab;
   sequence=shown;chromeHidden=false;reveal=0;
   viewer=new Dialog(this,albumTheme());
   Window window=viewer.getWindow();
@@ -2518,10 +2520,18 @@ public class Main extends Activity {
   });
   viewer.setOnDismissListener(d->{
    endInfo();heartButton=null;
+   Vault.Item last=sequence!=null&&at>=0&&at<sequence.size()?sequence.get(at):null;
    if(favoritesChanged&&tab==FAVORITES&&!isDestroyed()){
     int row=grid.getFirstVisiblePosition();filter();grid.setSelection(Math.min(row,Math.max(0,adapter.getCount()-1)));
    }
    favoritesChanged=false;
+   if(last!=null&&openedTab==tab&&!isDestroyed()&&!isFinishing()){
+    int target=photoIndex(last,at);
+    if(target>=0){
+     revealPhoto(target);
+     ((PinchGrid)grid).hint(target);
+    }
+   }
    restoreTile();filmGeneration++;epoch++;release();stage.clearPages();sequence=null;viewer=null;
    film.removeAllViews();stage=null;viewerBody=null;viewerTop=viewerBottom=viewerTitle=viewerNav=film=null;
    backButton=infoButton=previousButton=nextButton=null;action=details=viewerDate=status=pause=null;timeline=null;
@@ -2704,17 +2714,26 @@ public class Main extends Activity {
   }
   return null;
  }
+ int photoIndex(Vault.Item item,int guess){
+  if(guess>=0&&guess<shown.size()&&item.id.equals(shown.get(guess).id))return guess;
+  for(int i=0;i<shown.size();i++)if(item.id.equals(shown.get(i).id))return i;
+  return -1;
+ }
  void followPhoto(){
-  if(grid.getHeight()==0)return;
-  View cell=gridCell();
-  int top=cell==null?-1:((View)cell.getParent()).getTop();
-  if(cell!=null&&top>=grid.getPaddingTop()+(pinned.isShown()?pinned.getHeight():0)&&top+cell.getHeight()<=grid.getHeight()-grid.getPaddingBottom())return;
-  Vault.Item current=sequence.get(at);
-  int index=at<shown.size()&&shown.get(at).key().equals(current.key())?at:shown.indexOf(current);
-  if(index<0)return;
+  if(sequence!=null&&at>=0&&at<sequence.size())revealPhoto(photoIndex(sequence.get(at),at));
+ }
+ void revealPhoto(int index){
+  if(index<0||index>=shown.size()||grid.getHeight()==0)return;
   int row=adapter.rowAt(index);
   if(row<adapter.rows.size()&&adapter.rows.get(row).heading)row++;
-  grid.setSelectionFromTop(row,Math.max(dp(42),(grid.getHeight()-cellSize(cols))/2));
+  if(row>=adapter.rows.size())return;
+  View line=grid.getChildAt(row-grid.getFirstVisiblePosition());
+  int header=pinned.getVisibility()==View.VISIBLE?pinned.getHeight():0;
+  int lo=grid.getPaddingTop()+header,hi=grid.getHeight()-grid.getPaddingBottom();
+  if(line!=null&&line.getTop()>=lo&&line.getBottom()<=hi&&!grid.isLayoutRequested())return;
+  int reserve=tab==4?0:Math.max(header,dp(44));
+  int free=hi-grid.getPaddingTop()-reserve-cellSize(cols);
+  grid.setSelectionFromTop(row,reserve+Math.max(0,free/2));
  }
  Zoom preview(int i){
   if(i<0||i>=sequence.size())return null;
@@ -2980,6 +2999,7 @@ public class Main extends Activity {
   }
   void returnToGrid(){
    if(closing)return;
+   followPhoto();
    if(getDrawable()==null||fitWidth<=0||!isAttachedToWindow()){viewer.dismiss();return;}
    RectF tile=tileRect();
    if(tile==null){

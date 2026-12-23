@@ -166,6 +166,16 @@ impl App {
             }
             return;
         }
+        if !forward && self.view.is_some() {
+            let mut underlying = self.route();
+            underlying.media = None;
+            if self.nav.back.last().is_some_and(|page| page.route == underlying) {
+                self.nav.back.pop();
+                self.nav.forward.push(self.page());
+                self.leave_viewer();
+                return;
+            }
+        }
         let dest = if forward {
             self.nav.forward.pop()
         } else {
@@ -180,7 +190,7 @@ impl App {
             }
             self.restore_page(v)
         } else if !forward && self.view.is_some() {
-            self.close_view()
+            self.leave_viewer()
         }
     }
     pub fn draw_navigable(&mut self, c: &Context) {

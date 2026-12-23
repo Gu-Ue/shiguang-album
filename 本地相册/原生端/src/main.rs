@@ -387,6 +387,8 @@ struct App {
     last: Instant,
     phone_at: Instant,
     view: Option<usize>,
+    return_id: Option<String>,
+    return_mark: Option<(usize, Instant)>,
     orientation: viewer::Orientation,
     zoom: f32,
     pan: Vec2,
@@ -524,6 +526,8 @@ impl App {
             last: now,
             phone_at: now,
             view: None,
+            return_id: None,
+            return_mark: None,
             orientation: Default::default(),
             zoom: 1.,
             pan: Vec2::ZERO,
@@ -770,6 +774,8 @@ impl App {
         if self.mode == Albums {
             self.rebuild_album_cards();
         }
+        self.return_mark = None;
+        self.return_id = None;
         self.layout = LayoutData {
             jump: Some(0.),
             ..Default::default()

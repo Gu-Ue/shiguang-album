@@ -986,8 +986,24 @@ impl App {
         let count=self.work.visible.len();
         let row_height=h+105.;
         u.add_space(4.);
-        ScrollArea::vertical().id_salt(("curated",title,self.work.filter))
+        let mut area = ScrollArea::vertical().id_salt(("curated",title,self.work.filter));
+        if let Some(id) = self.return_id.take() {
+            for (row, &index) in self.work.visible.iter().enumerate() {
+                let g = &self.work.groups[index];
+                let ids = if events { arr(&g["picks"]) } else { arr(&g["ids"]) };
+                if let Some(pos) = ids.iter().position(|v| v.as_str() == Some(&id)) {
+                    self.work.pages.insert(index, pos / cols);
+                    let y = row as f32 * (row_height + u.spacing().item_spacing.y);
+                    if let Some(offset) = super::ui::reveal_offset(y, row_height, self.layout.top, u.available_height(), 0., count as f32 * (row_height + u.spacing().item_spacing.y)) {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    break;
+                }
+            }
+        }
+        let list = area
             .auto_shrink([false,false]).show_rows(u,row_height,count,|u,range|{
+                Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
                 for j in range {
                     let i=self.work.visible[j];
                     let g=self.work.groups[i].clone();
@@ -1004,6 +1020,7 @@ impl App {
                     if !self.work.grouped(){break;}
                 }
             });
+        self.layout.top = list.state.offset.y;
     }
     fn group_row(&mut self,u:&mut Ui,i:usize,g:&Value,events:bool,cols:usize,size:f32,h:f32) {
         let ids=arr(&g["ids"]);
