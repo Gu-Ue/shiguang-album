@@ -52,6 +52,7 @@ final class Books {
     if(!v.pref.edit().putString(LOCAL,queue.toString()).commit())throw new IOException();
    }
    if(m.selection.active)m.stopSelection();
+   m.deck.invalidatePage(1);
    m.toast("已保存到「"+title+"」"+(m.online?"":"，等待连接电脑"));
    if(m.online)request(false);
   }catch(Exception e){m.toast("相册保存失败，请检查剩余空间");}
@@ -109,6 +110,7 @@ final class Books {
    if(sent&&waiting.equals(v.pref.getString(LOCAL,"{}")))edit.remove(LOCAL);
    if(!edit.commit())throw new IOException("本地相册写入失败");
   }
+  m.ui(()->m.deck.invalidatePage(1));
   if(read(LOCAL).length()>0)return "已取回电脑相册。请在电脑「连接手机 → Wi-Fi 备份」允许同步相册";
   return "相册已同步 · "+all().size()+" 本";
  }

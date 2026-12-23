@@ -52,8 +52,14 @@ final class Motion {
     ((TextView)item.getChildAt(1)).setTextColor(i==slot?owner.white:owner.muted);
    }
   }
+  void follow(float value){
+   if(slide.isStarted())slide.cancel();
+   position=value;stretch=0;
+   if(owner.aurora)contrast(Math.round(value));
+   invalidate();
+  }
   void select(int target,boolean initial){
-   if(!initial&&selected==target)return;
+   if(!initial&&selected==target&&position==target&&!slide.isRunning())return;
    slide.cancel();selected=target;hovered=-1;
    if(initial||!enabled()||!isAttachedToWindow()||getWidth()==0){
     position=target;stretch=0;invalidate();return;

@@ -74,7 +74,7 @@ public class Main extends Activity {
   return panel;
  }
  static class BrowseState{
-  int tab,row,top,section,step=-1;
+  int tab,row,top,section,step=-1,slot,detail; int[] rows,tops;
   String folder,query,title,open,day;
   boolean find,selecting;
   Map<String,Integer> result;
@@ -83,6 +83,7 @@ public class Main extends Activity {
  public Object onRetainNonConfigurationInstance(){
   if(grid==null)return null;
   BrowseState v=new BrowseState();
+  deck.remember();v.slot=deck.slot;v.detail=deck.detail;v.rows=deck.rows.clone();v.tops=deck.tops.clone();
   v.tab=tab;v.day=dayFilter;v.folder=album;v.query=search.getText().toString();v.title=resultTitle;
   v.result=new HashMap<>(results);v.find=find.getVisibility()==View.VISIBLE;
   v.row=grid.getFirstVisiblePosition();v.top=grid.getChildCount()>0?grid.getChildAt(0).getTop():0;
@@ -95,6 +96,10 @@ public class Main extends Activity {
  }
  void resumeBrowse(BrowseState v){
   if(v==null){filter();return;}
+  System.arraycopy(v.rows,0,deck.rows,0,5);System.arraycopy(v.tops,0,deck.tops,0,5);
+  deck.slot=v.slot;
+  if(v.detail>=0)deck.openDetail(v.detail);
+  else if(v.slot!=0&&v.slot!=3)deck.open(v.slot);
   album=v.folder;dayFilter=v.day;tab=v.tab;resultTitle=v.title;results.putAll(v.result);
   setQuery(v.query);
   if(v.find){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
@@ -103,15 +108,13 @@ public class Main extends Activity {
   }
   grid.setSelectionFromTop(v.row,v.top);
   if(v.open!=null)for(int i=0;i<shown.size();i++)if(v.open.equals(shown.get(i).tag)){show(i);break;}
-  if(v.section==1)manage();
-  if(v.section==2)choosePerson();
   if(v.section==3)connectDialog();
-  if(v.section==4)chooseAlbum();
   if(v.step>=0)root.post(()->{tour();guide.page(v.step);});
  }
  final ExecutorService jobs=Executors.newSingleThreadExecutor(),images=Executors.newFixedThreadPool(3),media=Executors.newFixedThreadPool(2);
  final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(18000){protected int sizeOf(String key,Bitmap value){return Math.max(1,(value.getAllocationByteCount()+1023)/1024);}};
  Vault vault;
+ HomeDeck deck; TextView backHome;
  LinearLayout root,columns,filters;
  ListView grid;
  volatile JSONObject areas=new JSONObject();
@@ -345,7 +348,9 @@ public class Main extends Activity {
  LinearLayout head,find,strip,selectionTop,selectionBottom;
  TextView selectionCount;
  void go(int target){
-  stopSelection();tab=target;
+  stopSelection();if(target==1)deck.openDetail(1);
+  else if(target==0&&deck.detail>=0){deck.open(0);return;}
+  tab=target;
   if(target==5||target==6)resultTitle=target==5?"疑似证件":"手机保留";
   hideSearch();setQuery("");note("");
  }
@@ -378,16 +383,16 @@ public class Main extends Activity {
   }
   heading.setTextSize(side?22:26);
  }
- int renderedTab=-1;
+ int renderedTab=-1,renderedSlot=-1;
  // Rounded touch feedback stays in the navigation control. Nothing runs on the photo grid.
  RippleDrawable touchSurface(int base,int radius){
   return new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),
     fill(base,radius),fill(white,radius));
  }
  void nav(){
-  if(renderedTab==tab&&filters.getChildCount()==5)return;
+  if(renderedSlot==deck.current()&&renderedTab==tab&&filters.getChildCount()==5)return;
   final boolean build=renderedTab<0||filters.getChildCount()!=5;
-  renderedTab=tab;
+  renderedTab=tab;renderedSlot=deck.current();
   if(build){
    filters.removeAllViews();
    String[] labels={"照片","相册","人物","保留","管理"};
@@ -402,17 +407,11 @@ public class Main extends Activity {
     label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);
     if(side)label.setPadding(dp(6),0,0,0);
     add(dest,label,side?-2:-1,-2,0,0);dest.setContentDescription(labels[i]);
-    dest.setOnClickListener(z->{switch(slot){
-     case 0:go(0);break;
-     case 1:chooseAlbum();break;
-     case 2:choosePerson();break;
-     case 3:go(6);break;
-     default:manage();
-    }});
+    dest.setOnClickListener(z->deck.open(slot));
     add(filters,dest,0,side?dp(46):lineHeight(54,13,32),1,2);
    }
   }
-  int current=tab==1?1:tab==3?2:tab==5||tab==6?3:0;
+  int current=deck.current();
   for(int i=0;i<5;i++){
    LinearLayout dest=(LinearLayout)filters.getChildAt(i);
    boolean active=current==i;
@@ -425,17 +424,17 @@ public class Main extends Activity {
    label.setTypeface(active?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
   }
   ((Motion.Dock)filters).select(current,build);
-  if(aurora&&light!=null&&!build)light.flash();
+  if(aurora&&light!=null&&!build&&deck.mainGrid())light.flash();
   heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
   extra.setVisibility(tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
   extra.setText(tab==6?"疑似证件":tab==5?"全部保留":tab==0&&vault.pref.getBoolean("hideShots",false)?"已筛选 ▾":"筛选 ▾");
   extra.setOnClickListener(v->{if(tab==5||tab==6)go(tab==6?5:6);else collections();});
  }
- void toolRow(LinearLayout box,Dialog d,String title,Runnable fn){
+ void toolRow(LinearLayout box,String title,Runnable fn){
   LinearLayout r=row(false);pad(r,16,11);r.setMinimumHeight(dp(54));
   add(r,text(title,16,fg,false),0,-2,1,0);r.addView(text("›",21,green,false));
   r.setBackground(touchSurface(Color.TRANSPARENT,16));
-  r.setOnClickListener(v->{d.dismiss();fn.run();});box.addView(r);
+  r.setOnClickListener(v->fn.run());box.addView(r);
  }
  LinearLayout section(LinearLayout container,String label){
   TextView title=text(label,15,muted,true);title.setPadding(dp(2),dp(19),0,dp(8));container.addView(title);
@@ -484,26 +483,26 @@ public class Main extends Activity {
    recreate();
   });
  }
- void manage(){
-  Dialog d=sectionDialog(1);
-  ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(bg);
-  LinearLayout body=row(true);pad(body,16,12);scroll.addView(body);
-  subHeader(body,d,"相册管理");
+ void manage(){deck.open(4);}
+ View managementHome(){
+  ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);scroll.setBackgroundColor(bg);
+  LinearLayout body=row(true);pad(body,16,0);scroll.addView(body);
+  homeTitle(body,"相册管理");
   TextView stat=text(vault.list.size()+" 项预览  ·  "+(online?"电脑已连接":"离线浏览"),16,green,false);pad(stat,2,2);body.addView(stat);
-  TextView linkCard=button(online?"电脑已连接    ·    更新预览  ›":"连接电脑  ›",true,()->{d.dismiss();connectDialog();});
+  TextView linkCard=button(online?"电脑已连接    ·    更新预览  ›":"连接电脑  ›",true,this::connectDialog);
   linkCard.setMinimumHeight(dp(54));
   LinearLayout.LayoutParams linkParams=new LinearLayout.LayoutParams(-1,-2);linkParams.topMargin=dp(14);
   body.addView(linkCard,linkParams);
-  TextView wifi=button("Wi-Fi 增量备份  ›",false,()->{d.dismiss();new Wireless(this).dialog();});
+  TextView wifi=button("Wi-Fi 增量备份  ›",false,()->new Wireless(this).dialog());
   wifi.setMinimumHeight(dp(48));add(body,wifi,-1,-2,0,4);
   appearancePicker(body);
   LinearLayout safe=section(body,"手机空间");
-  toolRow(safe,d,"手机保留",()->go(6));toolRow(safe,d,"疑似证件",()->go(5));toolRow(safe,d,"释放空间",this::spaceDialog);
+  toolRow(safe,"手机保留",()->deck.open(3));toolRow(safe,"疑似证件",()->{deck.open(3);go(5);});toolRow(safe,"释放空间",this::spaceDialog);
   LinearLayout link=section(body,"离线浏览");
-  toolRow(link,d,"导入离线包",this::pick);
+  toolRow(link,"导入离线包",this::pick);
   LinearLayout help=section(body,"使用帮助");
-  toolRow(help,d,"使用教程",()->{root.post(this::tour);});
-  d.setContentView(scroll);d.show();
+  toolRow(help,"使用教程",()->{deck.open(0);root.post(this::tour);});
+  return scroll;
  }
  void startSelection(int first){
   if(busy||shown.isEmpty()){toast(busy?"正在同步，请稍候":"当前没有可选择的照片");return;}
@@ -514,7 +513,7 @@ public class Main extends Activity {
  void stopSelection(){
   if(!selection.active)return;((PinchGrid)grid).endDrag(false);selection.end();
   selectionTop.setVisibility(View.GONE);selectionBottom.setVisibility(View.GONE);
-  head.setVisibility(View.VISIBLE);strip.setVisibility(View.VISIBLE);filters.setVisibility(View.VISIBLE);
+  head.setVisibility(View.VISIBLE);strip.setVisibility(View.VISIBLE);filters.setVisibility(deck.detail<0?View.VISIBLE:View.GONE);
   if(!q.isEmpty()){find.setVisibility(View.VISIBLE);findButton.setText("收起");updateTimes();}
   adapter.updateVisible();
  }
@@ -585,6 +584,16 @@ public class Main extends Activity {
   field.setBackground(fill(night?placeholder:(aurora?0xffeaedff:0xffeaf0ee),16));pad(field,14,6);
   field.setMinimumHeight(lineHeight(48,16,10));
  }
+ void homeTitle(LinearLayout body,String label){
+  LinearLayout bar=row(false);bar.setGravity(Gravity.CENTER_VERTICAL);
+  bar.setPadding(dp(16),dp(8),dp(16),0);
+  if(aurora)bar.setBackground(new Aurora(this,night,light.field));
+  TextView title=text(label,shortWide()?22:26,fg,true);title.setSingleLine();
+  add(bar,title,0,lineHeight(46,15,12),1,0);
+  LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+  params.setMargins(-dp(16),0,-dp(16),dp(8));
+  body.setClipToPadding(false);body.addView(bar,params);
+ }
  void subHeader(LinearLayout body,Dialog dialog,String title){
   LinearLayout bar=row(false);
   if(aurora&&light!=null){bar.setBackground(new Aurora(this,night,light.field));pad(bar,0,4);}
@@ -594,7 +603,7 @@ public class Main extends Activity {
   add(bar,name,0,-2,1,12);body.addView(bar);
  }
  void directorySearch(LinearLayout parent,EditText edit,String hint){
-  styleInput(edit,hint);
+  edit.setTag("query");styleInput(edit,hint);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
   lp.topMargin=dp(6);lp.bottomMargin=dp(10);parent.addView(edit,lp);
  }
@@ -629,20 +638,27 @@ public class Main extends Activity {
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
   root=row(true);root.setBackgroundColor(bg);setContentView(root);
+  getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(surface);
+  int icons=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+  View decor=getWindow().getDecorView();
+  decor.setSystemUiVisibility(night?decor.getSystemUiVisibility()&~icons:decor.getSystemUiVisibility()|icons);
+  deck=new HomeDeck(this);add(root,deck,-1,0,1,0);
   head=row(false);
   if(aurora){
    light=new Aurora(this,night,null);head.setBackground(light);
    head.post(()->{if(head.isAttachedToWindow())light.flash();});
   }
   head.setPadding(dp(16),dp(8),dp(16),0);
+  backHome=button("‹",false,()->deck.open(deck.detail));backHome.setContentDescription("返回上一级");
+  pad(backHome,0,0);backHome.setTextSize(26);backHome.setVisibility(View.GONE);add(head,backHome,dp(42),dp(44),0,0);
   heading=text("时光相册",26,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
   findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(aurora?(night?0xea181c38:0xeaffffff):Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
-  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));if(aurora)chooseButton.setTextColor(white);pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);root.addView(head);
+  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));if(aurora)chooseButton.setTextColor(white);pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);deck.timeline.addView(head);
   selectionTop=row(false);pad(selectionTop,16,8);selectionTop.setVisibility(View.GONE);
   selectionTop.addView(button("取消",false,this::stopSelection));
   selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);selectionCount.setSingleLine();selectionCount.setEllipsize(TextUtils.TruncateAt.END);add(selectionTop,selectionCount,0,-2,1,1);
   allButton=button("全选",false,()->{List<String> tags=new ArrayList<>();for(Vault.Item x:shown)tags.add(x.tag);selection.all(tags);refreshSelection();});
-  selectionTop.addView(allButton);root.addView(selectionTop);
+  selectionTop.addView(allButton);deck.timeline.addView(selectionTop);
   find=row(true);pad(find,13,0);find.setVisibility(View.GONE);
   LinearLayout queryBar=row(false);find.addView(queryBar);
   search=new EditText(this);styleInput(search,"名字、日期、地点");
@@ -672,7 +688,7 @@ public class Main extends Activity {
    add(quick,v,-2,lineHeight(40,14,10),0,3);
   }
   HorizontalScrollView dates=new HorizontalScrollView(this);
-  dates.setHorizontalScrollBarEnabled(false);dates.addView(quick);find.addView(dates);alignSearch();root.addView(find);
+  dates.setHorizontalScrollBarEnabled(false);dates.addView(quick);find.addView(dates);alignSearch();deck.timeline.addView(find);
   fitTiles=vault.pref.getBoolean("fitTiles",false);
   cols=GridScale.restore(vault.pref.getInt("columns",3));
   filters=new Motion.Dock(this);
@@ -686,9 +702,9 @@ public class Main extends Activity {
   extra=button("视频",false,()->{});extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,6);extra.setMinimumHeight(dp(40));strip.addView(extra);
   colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(touchSurface(pale,20));
   add(strip,colButton,-2,lineHeight(34,15,8),0,0);
-  root.addView(strip);
-  progress=counter("",13,green,true);pad(progress,16,6);progress.setVisibility(View.GONE);root.addView(progress);
-  FrameLayout stack=new FrameLayout(this);stack.setMotionEventSplittingEnabled(false);add(root,stack,-1,0,1,0);
+  deck.timeline.addView(strip);
+  progress=counter("",13,green,true);pad(progress,16,6);progress.setVisibility(View.GONE);deck.timeline.addView(progress);
+  FrameLayout stack=new FrameLayout(this);stack.setMotionEventSplittingEnabled(false);add(deck.timeline,stack,-1,0,1,0);
   grid=new PinchGrid();grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
   grid.setVerticalScrollBarEnabled(false);grid.setPadding(dp(4),dp(2),dp(GridScale.compact(cols)?20:4),dp(2));
   colButton.setContentDescription(GridScale.title(cols)+"，调整网格");grid.setAdapter(adapter);stack.addView(grid);
@@ -729,7 +745,7 @@ public class Main extends Activity {
    try{loadAreas(false);}catch(Exception ignored){}
    try{updateDocs(false);}catch(Exception ignored){}
    try{loadPeople(vault.savedPeople());}catch(Exception ignored){}
-   ui(()->{resumeBrowse(savedBrowse);if(!busy&&!vault.token().isEmpty())checkOnline();});
+   ui(()->{resumeBrowse(savedBrowse);deck.invalidatePage(1);deck.invalidatePage(4);if(!busy&&!vault.token().isEmpty())checkOnline();});
   });
   usbSync(getIntent());
  }
@@ -1086,26 +1102,44 @@ public class Main extends Activity {
    Person p=new Person(a.getJSONObject(i));all.add(p);
    if(!p.name.isEmpty())for(String id:p.ids)names.put(id,names.getOrDefault(id,"")+" "+p.name);
   }
-  ui(()->{people=all;named=names;});
+  ui(()->{people=all;named=names;deck.invalidatePage(2);});
  }
- void choosePerson(){
-  if(people.isEmpty()){toast("请先连接电脑同步人物分组");return;}
+ // Column count must be final before GridView lays out recycled children.
+ final class DirectoryGrid extends GridView{
+  final boolean faces; int columns;
+  DirectoryGrid(boolean portraits){
+   super(Main.this);faces=portraits;setTag("directory");setVerticalScrollBarEnabled(false);
+  }
+  @Override protected void onMeasure(int width,int height){
+   int unit=faces?(getResources().getConfiguration().fontScale>1.2f?128:108):158;
+   int n=Math.max(2,Math.min(faces?6:5,MeasureSpec.getSize(width)/dp(unit)));
+   if(columns!=n){columns=n;setNumColumns(n);}
+   super.onMeasure(width,height);
+  }
+ }
+ // Reuse the same path for every draw, including software rendering.
+ final class Cover extends ImageView{
+  final Path outline=new Path();final boolean circle;
+  Cover(boolean portrait){super(Main.this);circle=portrait;setBackgroundColor(circle?pale:placeholder);}
+  @Override protected void onSizeChanged(int w,int h,int ow,int oh){
+   super.onSizeChanged(w,h,ow,oh);outline.rewind();
+   float radius=circle?Math.min(w,h)*.5f:dp(aurora?18:14);
+   outline.addRoundRect(0,0,w,h,radius,radius,Path.Direction.CW);
+  }
+  @Override public void draw(Canvas c){
+   int save=c.save();c.clipPath(outline);super.draw(c);c.restoreToCount(save);
+  }
+ }
+ void choosePerson(){deck.open(2);}
+ View peopleHome(){
   Map<String,Vault.Item> files=new HashMap<>();
   for(Vault.Item x:vault.list)files.put(x.id,x);
   List<Person> matches=new ArrayList<>(people);
-  Dialog dlg=sectionDialog(2);
-  LinearLayout body=row(true);pad(body,16,12);body.setBackgroundColor(bg);
-  subHeader(body,dlg,"人物相册");
+  LinearLayout body=row(true);pad(body,16,0);body.setBackgroundColor(bg);
+  homeTitle(body,"人物相册");
   EditText query=new EditText(this);directorySearch(body,query,"查找已命名的人物");
-  GridView faces=new GridView(this);
-  Configuration screen=getResources().getConfiguration();
-  int columns=Math.max(2,Math.min(6,(screen.screenWidthDp-32)/(screen.fontScale>1.2f?128:94)));
-  faces.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-   if(r-l<=0||r-l==or-ol)return;
-   int count=Math.max(2,Math.min(6,(r-l)/dp(getResources().getConfiguration().fontScale>1.2f?128:94)));
-   if(faces.getNumColumns()!=count)faces.setNumColumns(count);
-  });
-  faces.setNumColumns(columns);faces.setHorizontalSpacing(dp(6));faces.setVerticalSpacing(dp(10));
+  GridView faces=new DirectoryGrid(true);
+  faces.setHorizontalSpacing(dp(6));faces.setVerticalSpacing(dp(10));
   BaseAdapter fa=new BaseAdapter(){
    public int getCount(){return matches.size();}
    public Object getItem(int pos){return matches.get(pos);}
@@ -1113,11 +1147,10 @@ public class Main extends Activity {
    public View getView(int pos,View old,ViewGroup parent){
     Person p=matches.get(pos);
     LinearLayout card=(LinearLayout)old;
-    int avatarSize=Math.max(dp(40),Math.min(dp(82),faces.getColumnWidth()-dp(8)));
+    int avatarSize=Math.max(dp(40),Math.min(dp(94),faces.getColumnWidth()-dp(8)));
     if(card==null){
      card=row(true);card.setGravity(Gravity.CENTER);pad(card,1,5);
-     ImageView avatar=new ImageView(Main.this);
-     avatar.setBackground(fill(pale,80));avatar.setClipToOutline(true);
+     ImageView avatar=new Cover(true);
      add(card,avatar,avatarSize,avatarSize,0,3);
      TextView title=text("",14,fg,true);title.setGravity(Gravity.CENTER);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);add(card,title,-1,-2,0,0);
      TextView amount=text("",12,muted,false);amount.setGravity(Gravity.CENTER);card.addView(amount);
@@ -1130,7 +1163,7 @@ public class Main extends Activity {
     pic.setTag(p);pic.setImageDrawable(null);
     Vault.Item file=files.get(p.cover);
     // GridView asks for the image before the row has been attached to the window.
-    if(file!=null)requestPreview(file,false,()->dlg.isShowing()&&pic.getTag()==p,im->{
+    if(file!=null)requestPreview(file,false,()->deck.pages[2]==body&&pic.getTag()==p,im->{
      if(im==null)return;
      int w=im.getWidth(),h=im.getHeight();
      int side=Math.max(1,Math.min(Math.min(w,h),(int)(Math.max(w*p.w,h*p.h)*1.65)));
@@ -1146,16 +1179,17 @@ public class Main extends Activity {
   };
   faces.setAdapter(fa);
   faces.setOnItemClickListener((p,v,i,id)->{
-   if(i<0||i>=matches.size())return;Person a=matches.get(i);dlg.dismiss();setResults(3,a.name.isEmpty()?"未命名人物":a.name,a.ids);
+   if(i<0||i>=matches.size())return;Person a=matches.get(i);setResults(3,a.name.isEmpty()?"未命名人物":a.name,a.ids);
   });
   query.addTextChangedListener(new TextWatcher(){
    public void onTextChanged(CharSequence s,int start,int before,int count){matches.clear();for(Person p:people)if(p.name.toLowerCase(Locale.ROOT).contains(s.toString().trim().toLowerCase(Locale.ROOT)))matches.add(p);fa.notifyDataSetChanged();}
    public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void afterTextChanged(Editable e){}
   });
-  TextView noFace=text("没有匹配的人物，试试其他名字",16,muted,false);noFace.setGravity(Gravity.CENTER);
-  add(body,faces,-1,0,1,0);add(body,noFace,-1,0,1,0);faces.setEmptyView(noFace);dlg.setContentView(body);dlg.show();
+  TextView noFace=text(people.isEmpty()?"连接电脑后同步人物分组":"没有匹配的人物，试试其他名字",16,muted,false);noFace.setGravity(Gravity.CENTER);
+  add(body,faces,-1,0,1,0);add(body,noFace,-1,0,1,0);faces.setEmptyView(noFace);return body;
  }
  void setResults(int type,String title,List<String> ids){
+  if(type==3||(type==4&&deck.slot==1))deck.openDetail(type==3?2:1);
   hideSearch();tab=type;resultTitle=title;results.clear();int rank=0;for(String id:ids)results.put(id,rank++);
   setQuery("");note("");
  }
@@ -1199,7 +1233,8 @@ public class Main extends Activity {
    default:return leaf;
   }
  }
- void chooseAlbum(){
+ void chooseAlbum(){deck.open(1);}
+ View albumHome(){
   Map<String,Integer> counts=new TreeMap<>();
   Map<String,Vault.Item> covers=new HashMap<>();
   for(Vault.Item item:vault.list){
@@ -1212,29 +1247,31 @@ public class Main extends Activity {
   all.sort(Comparator.comparingInt((String path)->path.endsWith("/DCIM/Camera")?0:path.contains("/MyAlbums/")?1:2)
     .thenComparing(this::albumLabel,java.text.Collator.getInstance(Locale.CHINA)));
   List<String> visible=new ArrayList<>(all);
-  Dialog dlg=sectionDialog(4);
-  LinearLayout body=row(true);pad(body,16,12);body.setBackgroundColor(bg);
-  subHeader(body,dlg,"我的相册");
+  LinearLayout body=row(true);pad(body,16,0);body.setBackgroundColor(bg);
+  homeTitle(body,"我的相册");
   Books manager=new Books(this);
   Map<String,List<String>> books=new LinkedHashMap<>();
   for(Map.Entry<String,Set<String>> e:manager.all().entrySet())books.put("相册 · "+e.getKey(),new ArrayList<>(e.getValue()));
   for(Vault.Item x:vault.list)if(!x.category.isEmpty())
     books.computeIfAbsent("资料库 · "+x.category,k->new ArrayList<>()).add(x.id);
   LinearLayout tools=row(false);
-  add(tools,button("＋ 新建相册",true,()->{dlg.dismiss();manager.create(Collections.emptyList());}),0,-2,1,3);
-  add(tools,button("同步相册",false,()->{dlg.dismiss();manager.request(true);}),0,-2,1,3);
+  add(tools,button("＋ 新建相册",true,()->{manager.create(Collections.emptyList());}),0,-2,1,3);
+  add(tools,button("同步相册",false,()->{manager.request(true);}),0,-2,1,3);
   body.addView(tools);
   TextView status=text(manager.status(),13,muted,false);pad(status,6,4);body.addView(status);
   if(!books.isEmpty()){
-   HorizontalScrollView bar=new HorizontalScrollView(this);LinearLayout names=row(false);bar.addView(names);
+   HorizontalScrollView bar=new HorizontalScrollView(this);bar.setHorizontalScrollBarEnabled(false);
+   LinearLayout names=row(false);bar.addView(names);
    for(Map.Entry<String,List<String>> entry:books.entrySet()){
-    TextView item=button(entry.getKey()+"  "+entry.getValue().size(),false,()->{dlg.dismiss();setResults(4,entry.getKey(),entry.getValue());});
+    TextView item=button(entry.getKey()+"  "+entry.getValue().size(),false,()->{setResults(4,entry.getKey(),entry.getValue());});
     item.setSingleLine();item.setMaxWidth(dp(230));item.setEllipsize(TextUtils.TruncateAt.END);add(names,item,-2,-2,0,3);
    }
    body.addView(bar);
   }
   EditText input=new EditText(this);directorySearch(body,input,"搜索相册名或目录");
-  ListView list=new ListView(this);list.setDivider(null);list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+  GridView list=new DirectoryGrid(false);
+  list.setHorizontalSpacing(dp(12));list.setVerticalSpacing(dp(14));
+  list.setSelector(new ColorDrawable(Color.TRANSPARENT));
   BaseAdapter items=new BaseAdapter(){
    public int getCount(){return visible.size();}
    public String getItem(int i){return visible.get(i);}
@@ -1243,17 +1280,15 @@ public class Main extends Activity {
     String path=getItem(i),label=albumLabel(path);
     LinearLayout cell=(LinearLayout)old;
     if(cell==null){
-     cell=row(false);pad(cell,6,7);
-     ImageView art=new ImageView(Main.this);art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-     art.setBackground(fill(placeholder,aurora?17:13));art.setClipToOutline(true);
+     cell=row(true);
+     ImageView art=new Cover(false);art.setScaleType(ImageView.ScaleType.CENTER_CROP);
      art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-     add(cell,art,dp(54),dp(54),0,0);
-     LinearLayout names=row(true);names.setPadding(dp(12),0,dp(6),0);add(cell,names,0,-2,1,0);
+     add(cell,art,-1,dp(120),0,0);
+     LinearLayout names=row(true);names.setPadding(dp(3),dp(7),dp(3),0);add(cell,names,-1,-2,0,0);
      TextView name=text("",16,fg,true);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);names.addView(name);
      TextView sub=text("",13,muted,false);sub.setSingleLine();sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
      names.addView(sub);
-     cell.addView(text("",14,muted,false));
-     TextView arrow=text("›",20,green,false);arrow.setPadding(dp(9),0,dp(4),0);cell.addView(arrow);
+     TextView amount=text("",14,muted,false);amount.setPadding(dp(3),dp(2),0,0);cell.addView(amount);
     }
     boolean picked=tab==1&&path.equals(album);
     cell.setBackground(picked?fill(pale,16):null);
@@ -1265,18 +1300,19 @@ public class Main extends Activity {
     if(duplicate)hint.setText(path.contains("/")?path.substring(0,path.lastIndexOf('/')):"根目录");
     ((TextView)cell.getChildAt(2)).setText(counts.get(path)+" 项");
     ImageView art=(ImageView)cell.getChildAt(0);
+    art.getLayoutParams().height=Math.max(dp(80),Math.round(list.getColumnWidth()*.79f));
     Vault.Item cover=covers.get(path);
     if(cover==null||label.matches(".*(证件|卡包|卡证|钱包).*")){
      art.setTag(null);art.setImageDrawable(null);
     }else if(!cover.key().equals(art.getTag())){
      String key=cover.key();art.setTag(key);art.setImageBitmap(fallback(key));
-     requestPreview(cover,false,()->dlg.isShowing()&&key.equals(art.getTag()),art::setImageBitmap);
+     requestPreview(cover,false,()->deck.pages[1]==body&&key.equals(art.getTag()),art::setImageBitmap);
     }
     return cell;
    }
   };
   list.setAdapter(items);
-  list.setOnItemClickListener((v,c,i,id)->{if(i>=0&&i<visible.size()){album=visible.get(i);dlg.dismiss();go(1);}});
+  list.setOnItemClickListener((v,c,i,id)->{if(i>=0&&i<visible.size()){album=visible.get(i);go(1);}});
   TextView none=text("没有匹配的相册",16,muted,false);none.setGravity(Gravity.CENTER);
   add(body,list,-1,0,1,0);add(body,none,-1,0,1,0);list.setEmptyView(none);
   input.addTextChangedListener(new TextWatcher(){
@@ -1288,7 +1324,7 @@ public class Main extends Activity {
    public void beforeTextChanged(CharSequence s,int a,int b,int c){}
    public void afterTextChanged(Editable v){}
   });
-  dlg.setContentView(body);dlg.show();
+  return body;
  }
  void emptyState(){
   String title,hint,action;
@@ -1433,6 +1469,7 @@ public class Main extends Activity {
   Bitmap b=tiles.get(key);return b==null?microTiles.get(key):b;
  }
  void clearPreviews(){
+  deck.invalidatePage(1);deck.invalidatePage(2);deck.invalidatePage(4);
   tinyEpoch++;tinyPending.clear();loading.clear();pending.clear();
   microTiles.evictAll();tiles.evictAll();cache.evictAll();
  }
@@ -1950,7 +1987,7 @@ public class Main extends Activity {
   cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
   callback=new android.net.ConnectivityManager.NetworkCallback(){
    public void onLinkPropertiesChanged(android.net.Network network,android.net.LinkProperties p){ui(()->scheduleReconnect());}
-   public void onLost(android.net.Network network){ui(()->{online=false;scheduleReconnect();});}
+   public void onLost(android.net.Network network){ui(()->{online=false;deck.invalidatePage(4);scheduleReconnect();});}
   };
   try{cm.registerDefaultNetworkCallback(callback);}catch(Exception ignored){}
   scheduleReconnect();
@@ -1961,7 +1998,7 @@ public class Main extends Activity {
   jobs.execute(()->{
    boolean good=false;
    try{vault.autoConnect();good=true;}catch(Exception ignored){}
-   if(good)try{String old=docs.toString();updateDocs(true);if(!old.equals(docs.toString()))ui(()->{if(selection.active)refreshSelection();else if(tab>=5)filter();else adapter.updateVisible();});}catch(Exception ignored){}
+   if(good)try{String old=docs.toString();updateDocs(true);if(!old.equals(docs.toString()))ui(()->{deck.invalidatePage(1);if(selection.active)refreshSelection();else if(tab>=5)filter();else adapter.updateVisible();});}catch(Exception ignored){}
    if(good)new Books(this).refresh(null);
    if(good)try{loadAreas(true);}catch(Exception ignored){}
    if(good)try{loadPeople(vault.people());}catch(Exception ignored){}
@@ -1969,7 +2006,7 @@ public class Main extends Activity {
    ui(()->{
     checking=false;
     if(!foreground){vault.tunnel.stop();return;}
-    online=ok;
+    if(online!=ok){online=ok;deck.invalidatePage(4);}
     if(!ok){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,++routeFailures==1?2500:25000);}
     else{routeFailures=0;new Wireless(this).schedule(true);}
    });
@@ -1982,7 +2019,7 @@ public class Main extends Activity {
   boolean paired=!vault.token().isEmpty();
   Dialog d=sectionDialog(3);
   ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(bg);
-  LinearLayout body=row(true);pad(body,16,12);scroll.addView(body);
+  LinearLayout body=row(true);pad(body,16,0);scroll.addView(body);
   subHeader(body,d,"连接电脑");
   LinearLayout hero=row(true);hero.setBackground(fill(pale,20));pad(hero,20,21);
   TextView state=text(online?"电脑已连接":paired?"已保存配对":"首次连接",21,green,true);
@@ -2986,7 +3023,7 @@ public class Main extends Activity {
  void endTour(){
   if(guide!=null){Guide old=guide;guide=null;if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
  }
- @Override public void onBackPressed(){if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(tab!=0)go(0);else super.onBackPressed();}
+ @Override public void onBackPressed(){if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=0||tab!=0)deck.open(0);else super.onBackPressed();}
  class Guide extends FrameLayout{
   int step;
   final class Tip {
@@ -3008,7 +3045,7 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->filters.getChildAt(4)),
+   new Tip("相册管理","左右滑动可切换五个主页，点底栏也能直达。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->filters.getChildAt(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),

@@ -29,6 +29,9 @@
 !/本地相册/手机端/res/drawable-nodpi/aurora.png
 !/本地相册/手机端/src/Aurora.java
 !/本地相册/手机端/src/Motion.java
+!/本地相册/手机端/src/HomeDeck.java
+!/本地相册/手机端/src/HomeSwipe.java
+!/本地相册/手机端/HomeSwipeTest.java
 !/本地相册/手机端/res/values/
 !/本地相册/手机端/res/values-night/
 !/本地相册/手机端/AndroidManifest.xml
