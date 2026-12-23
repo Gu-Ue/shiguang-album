@@ -24,18 +24,33 @@ public class Main extends Activity {
  boolean night,galleryNight;
  Appearance appearance=Appearance.SYSTEM;
  static final String LOOK="appearance";
+ // Keep the activity's base configuration tied to Android. Only this window's
+ // widgets and dialogs see the manual light/dark override.
+ private android.content.res.Resources skinResources;
+ private android.content.res.Resources.Theme skinTheme;
  @Override protected void attachBaseContext(Context base){
   appearance=Appearance.read(base.getSharedPreferences(LOOK,MODE_PRIVATE).getString("mode",null));
-  if(appearance!=Appearance.SYSTEM){
-   // Scope the night qualifier to this activity, including dialogs and system widgets.
-   Configuration override=new Configuration();
-   override.uiMode=appearance==Appearance.DARK?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO;
-   base=base.createConfigurationContext(override);
-  }
   super.attachBaseContext(base);
  }
+ @Override public android.content.res.Resources getResources(){
+  return skinResources==null?super.getResources():skinResources;
+ }
+ @Override public android.content.res.Resources.Theme getTheme(){
+  return skinTheme==null?super.getTheme():skinTheme;
+ }
  boolean darkNow(){
-  return appearance.dark((getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
+  return appearance.dark((super.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
+ }
+ void applySkin(){
+  palette();galleryNight=night;
+  skinResources=null;
+  if(appearance!=Appearance.SYSTEM){
+   Configuration override=new Configuration();
+   override.uiMode=night?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO;
+   skinResources=getBaseContext().createConfigurationContext(override).getResources();
+  }
+  skinTheme=getResources().newTheme();
+  skinTheme.applyStyle(albumTheme(),true);
  }
  boolean aurora;
  Aurora light;
@@ -446,7 +461,7 @@ public class Main extends Activity {
     if(aurora==effect)return;
     if(busy){toast("请等当前操作完成后再切换外观");return;}
     getSharedPreferences(LOOK,MODE_PRIVATE).edit().putBoolean("aurora",effect).apply();
-    recreate();
+    switchSkin(appearance);
    });
    v.setSelected(selected);v.setTextColor(selected?(aurora?white:accentInk):fg);v.setMinimumHeight(dp(44));
    v.setBackground(selected?(aurora?Aurora.button(dp(16)):touchSurface(green,16)):touchSurface(surface,16));
@@ -476,13 +491,17 @@ public class Main extends Activity {
    if(busy){g.check(g.getChildAt(appearance.ordinal()).getId());toast("请等当前操作完成后再切换外观");return;}
    g.setOnCheckedChangeListener(null);
    getSharedPreferences(LOOK,MODE_PRIVATE).edit().putString("mode",next.key).apply();
-   // Recreate even when the colors match, so system following is enabled or removed.
-   recreate();
+   switchSkin(next);
   });
  }
  void manage(){deck.open(4);}
  View managementHome(){
   ScrollView scroll=new ScrollView(this){
+   boolean first=true;
+   @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+    super.onLayout(changed,l,t,r,b);
+    if(first){first=false;scrollTo(0,deck.tops[4]);}
+   }
    @Override protected void onMeasure(int w,int h){if(getPaddingBottom()!=dockInset)setPadding(0,0,0,dockInset);super.onMeasure(w,h);}
   };
   scroll.setClipToPadding(false);scroll.setForeground(new Mist(0));scroll.setVerticalScrollBarEnabled(false);scroll.setBackgroundColor(bg);
@@ -634,12 +653,51 @@ public class Main extends Activity {
  }
  void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
  public void onCreate(Bundle b){
-  palette();
-  if(aurora)setTheme(albumTheme());
-  super.onCreate(b);galleryNight=night;
+  applySkin();
+  super.onCreate(b);
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
-  root=row(true);root.setBackgroundColor(bg);setContentView(root);
+  buildHome(savedBrowse==null);
+  if(savedBrowse!=null&&savedBrowse.slot==4)deck.restore(4,-1);
+  setContentView(root);
+  filter();
+  jobs.execute(()->{
+   try{vault.load();}catch(Exception e){ui(()->toast(reason(e)));}
+   try{loadAreas(false);}catch(Exception ignored){}
+   try{updateDocs(false);}catch(Exception ignored){}
+   try{loadPeople(vault.savedPeople());}catch(Exception ignored){}
+   ui(()->{resumeBrowse(savedBrowse);deck.invalidatePage(1);deck.invalidatePage(4);if(!busy&&!vault.token().isEmpty())checkOnline();});
+  });
+  usbSync(getIntent());
+ }
+ // Manual appearance controls live on the management page. Replace its themed
+ // view tree synchronously, without relaunching, rereading the catalog or
+ // briefly selecting Photos. Keep the existing adapter, caches and session.
+ void switchSkin(Appearance next){
+  handler.removeCallbacks(checkAppearance);
+  deck.remember();
+  int[] rows=deck.rows.clone(),tops=deck.tops.clone();
+  CharSequence count=group.getText(),status=progress.getText();
+  appearance=next;
+  applySkin();
+  ((PinchGrid)grid).resetZoom();
+  grid.setOnScrollListener(null);
+  grid.setAdapter(null);
+  renderedTab=renderedSlot=pinnedIndex=-1;
+  timeChips.clear();light=null;
+  buildHome(false);
+  System.arraycopy(rows,0,deck.rows,0,rows.length);
+  System.arraycopy(tops,0,deck.tops,0,tops.length);
+  deck.restore(4,-1);
+  group.setText(count);
+  if(status.length()>0)note(status.toString());
+  if(shown.isEmpty())emptyState();
+  months.reset();
+  getWindow().setBackgroundDrawable(new ColorDrawable(bg));
+  setContentView(root);
+ }
+ void buildHome(boolean initial){
+  root=row(true);root.setBackgroundColor(bg);
   getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(surface);
   int icons=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
   View decor=getWindow().getDecorView();
@@ -649,7 +707,7 @@ public class Main extends Activity {
   head=row(false);
   if(aurora){
    light=new Aurora(this,night,null);head.setBackground(light);
-   head.post(()->{if(head.isAttachedToWindow())light.flash();});
+   if(initial)head.post(()->{if(head.isShown()&&deck.mainGrid()&&light!=null)light.flash();});
   }
   head.setPadding(dp(16),dp(8),dp(16),0);
   backHome=button("‹",false,()->deck.open(deck.detail));backHome.setContentDescription("返回上一级");
@@ -743,15 +801,6 @@ public class Main extends Activity {
   }
   pad(removeKeep,3,6);pad(addKeep,3,6);
   selectionBottom.setVisibility(View.GONE);root.addView(selectionBottom);
-  filter();
-  jobs.execute(()->{
-   try{vault.load();}catch(Exception e){ui(()->toast(reason(e)));}
-   try{loadAreas(false);}catch(Exception ignored){}
-   try{updateDocs(false);}catch(Exception ignored){}
-   try{loadPeople(vault.savedPeople());}catch(Exception ignored){}
-   ui(()->{resumeBrowse(savedBrowse);deck.invalidatePage(1);deck.invalidatePage(4);if(!busy&&!vault.token().isEmpty())checkOnline();});
-  });
-  usbSync(getIntent());
  }
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);usbSync(intent);}
  void usbSync(Intent intent){
@@ -2109,7 +2158,8 @@ public class Main extends Activity {
    }
    if(dark==galleryNight){if(night!=dark)palette();return;}
    if(busy){handler.postDelayed(this,750);return;}
-   recreate();
+   if(deck.slot==4&&deck.detail<0&&sectionDialog==null&&!selection.active&&guide==null)switchSkin(appearance);
+   else recreate();
   }
  };
  @Override public void onConfigurationChanged(Configuration cfg){

@@ -74,7 +74,7 @@ final class HomeDeck extends FrameLayout {
    int first=rows[i],offset=tops[i];
    grid.post(()->{if(pages[i]==v)grid.setSelectionFromTop(first,offset);});
   }
-  if(v instanceof ScrollView)v.post(()->v.scrollTo(0,tops[i]));
+
  }
  void showOnly(View v){
   for(int j=0;j<getChildCount();j++){
