@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>时光相册 · 在线体验</title>
+<link rel="icon" href="images/album.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="gallery.js"></script>
+</head>
+<body>
+<aside>
+<header><img src="images/album.svg" alt="" width="36" height="36">时光相册</header>
+<nav aria-label="图库"></nav>
+<footer>在线体验 · 16 张示例图<br>仅使用 AI 生成的图片<br>刷新后恢复初始状态</footer>
+</aside>
+<main>
+<div class="tools">
+<h1>全部照片</h1>
+<div class="switch" aria-label="外观"><button id="aurora">极光</button><button id="classic">经典</button></div>
+<button id="light" aria-label="切换深浅色"></button>
+</div>
+<div class="bar">
+<label><span id="glass"></span><input id="search" type="search" placeholder="搜「日落」" aria-label="搜索示例图片"></label>
+<button id="cols">4 列</button>
+<button id="play">幻灯片</button>
+</div>
+<p id="summary" aria-live="polite"></p>
+<section id="grid"></section>
+<noscript>请启用 JavaScript 浏览示例图库。</noscript>
+</main>
+<dialog aria-label="照片查看器">
+<div class="top"><button id="close" aria-label="关闭"></button><span id="counter"></span><button id="pause"></button><button id="like" aria-label="收藏"></button></div>
+<div class="stage"><img id="large" alt=""><button id="prev" aria-label="上一张"></button><button id="next" aria-label="下一张"></button></div>
+<div id="caption"></div>
+<div class="bottom"><button id="out" aria-label="缩小">−</button><button id="reset">100%</button><button id="in" aria-label="放大">+</button><button id="rotate">旋转</button><button id="flip">镜像</button></div>
+</dialog>
+</body>
+</html>
