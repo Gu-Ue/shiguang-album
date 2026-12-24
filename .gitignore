@@ -103,3 +103,4 @@ devices.json
 !/demo/images/aurora.png
 !/demo/images/[0-9].jpg
 !/demo/images/1[0-5].jpg
+!/docs/preview/try.svg

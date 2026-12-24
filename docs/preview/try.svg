@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="182" height="44" viewBox="0 0 182 44" role="img" aria-label="在线体验">
+  <defs>
+    <linearGradient id="sky"><stop stop-color="#1459b8"/><stop offset="1" stop-color="#7536bc"/></linearGradient>
+  </defs>
+  <rect width="182" height="44" rx="13" fill="url(#sky)"/>
+  <path d="M26 9Q27 20 39 21Q27 22 26 34Q25 22 13 21Q25 20 26 9" fill="#9df6ff"/>
+  <path d="M37 6L38 11L43 12L38 13L37 18L36 13L31 12L36 11Z" fill="#fff"/>
+  <text x="55" y="28" fill="white" font-family="system-ui, sans-serif" font-weight="bold" font-size="17" letter-spacing="2">在线体验</text>
+  <path d="M146 22H163M156 15L163 22L156 29" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
