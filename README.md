@@ -1,5 +1,31 @@
 # 时光相册
 
+在 Windows 上整理照片，在 Android 上随身浏览。原件保存在自己的电脑上，手机可以离线看预览，连上电脑后再取原图。支持按时间、地点、人物和画面查找照片，也可以把同一张照片放进多本相册。
+
+[界面预览](#界面预览) · [体验示例图库](#体验示例图库) · [Windows 运行指南](#运行) · [Android 客户端](#android-客户端) · [本地依赖与隐私](#本地依赖与隐私)
+
+## 界面预览
+
+下图来自 Windows 原生版和 Android 客户端的模拟运行。两个主题使用同一组 AI 生成的旅行图片，日期与地点均为模拟数据。点击图片可查看大图。
+
+| Windows · 极光深色 | Android · 极光深色 |
+| :---: | :---: |
+| [![极光深色下的电脑时间线和侧栏](docs/preview/pc-aurora.png)](docs/preview/pc-aurora.png) | [![极光深色下的手机四列网格](docs/preview/android-aurora.png)](docs/preview/android-aurora.png) |
+| **Windows · 经典浅色** | **Android · 经典浅色** |
+| [![经典浅色下的电脑时间线和侧栏](docs/preview/pc-classic.png)](docs/preview/pc-classic.png) | [![经典浅色下的手机四列网格](docs/preview/android-classic.png)](docs/preview/android-classic.png) |
+
+## 体验示例图库
+
+下载或克隆仓库后，保留 [demo 目录](demo/) 的完整结构，双击 `demo/index.html` 即可在浏览器中体验。无需安装依赖、启动服务或授予照片权限。GitHub 文件页只显示源码，当前未部署公开网站。
+
+- 选择「极光」或「经典」，再点太阳或月亮切换明暗。点「4 列」调整网格密度。
+- 搜索「日落」或「云湖」，打开照片后点爱心收藏。按左右键或在手机上左右滑动翻页，按 Esc 或点关闭返回最后浏览的位置。
+- 打开「我的相册」浏览四组旅行照片，点「幻灯片」播放当前结果。
+
+网页只展示浏览与整理交互。16 张示例图随页面提供，收藏和外观选择在刷新后重置。页面不会读取本机图库或连接相册服务。备份、设备同步和模型分析需要使用客户端。
+
+## 客户端
+
 Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版用 Qt WebEngine 加载网页，原生版用 Rust 和 egui 绘制界面，常用视频优先通过 Windows 播放，兼容播放使用 Qt。两版使用同一份原件、人物分组和索引。
 
 ## 切换外观
