@@ -44,3 +44,31 @@ def crisp(rgb):
     """Fast CPU-only fallback, independent of the neural runtime."""
     return rgb.resize((rgb.width * 2, rgb.height * 2), Image.Resampling.BICUBIC).filter(
         ImageFilter.UnsharpMask(radius=1.5, percent=82, threshold=4))
+
+
+def guided(base, enhanced, strength="balanced"):
+    """Reduce changes that erase or reverse local brightness contrast.
+
+    Use the original screenshot as evidence. The proposed change is strongest
+    where the input already contains a matching edge. This does not establish
+    the real shape of any object.
+    """
+    import numpy as np
+
+    if strength not in ("balanced", "strong"):
+        raise ValueError("Unknown landscape strength")
+    if base.size != enhanced.size or base.mode != "RGB" or enhanced.mode != "RGB":
+        raise ValueError("Expected aligned RGB images")
+    y = base.convert("L")
+    a = np.asarray(base, dtype=np.int16)
+    delta = np.asarray(enhanced, dtype=np.int16)[:, :, 0] - a[:, :, 0]
+    blurred = np.asarray(y.filter(ImageFilter.GaussianBlur(1.6)), dtype=np.float32)
+    signal = np.asarray(y, dtype=np.float32) - blurred
+    strong = strength == "strong"
+    same = delta * signal > 0
+    # Opposing changes are only allowed to attenuate part of the input detail.
+    gain = np.where(same, 1.7 if strong else 1.15, .44 if strong else .30)
+    limit = np.minimum(29 if strong else 17, np.abs(signal) * gain)
+    change = np.sign(delta) * np.minimum(np.abs(delta), np.floor(limit))
+    np.clip(change, -a.min(axis=2), 255 - a.max(axis=2), out=change)
+    return Image.fromarray((a + change[:, :, None]).astype("uint8"))
