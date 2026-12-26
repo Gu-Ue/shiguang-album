@@ -15,7 +15,7 @@ import file_versions as fv
 FOLDER = "增强版本"
 _ID = re.compile(r"[a-f0-9]{24}")
 _VERSION = re.compile(r"[a-f0-9]{32}")
-_TICKET = re.compile(r"[a-f0-9]{32}-(?:basic|balanced|strong)")
+_TICKET = re.compile(r"[a-f0-9]{32}-(?:basic|balanced|strong|archive|denoise)")
 _DRAFT = re.compile(r"\.draft-[a-f0-9]{32}")
 _RECORD = re.compile(r"([a-f0-9]{24})-([a-f0-9]{32})")
 _DRAFTS = {}

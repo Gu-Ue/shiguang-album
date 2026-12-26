@@ -2756,6 +2756,7 @@ public class Main extends Activity {
  ImageButton backButton,infoButton,previousButton,nextButton;
  FrameLayout viewerBody;
  LinearLayout controls,viewerTop,viewerBottom,viewerTitle,film,viewerNav;
+ TextView enhanceButton;
  ColorDrawable viewerBackdrop;
  boolean chromeHidden;
  float reveal;
@@ -2813,6 +2814,7 @@ public class Main extends Activity {
   int glass=(surface&0xffffff)|0xf2000000;
   viewerTitle.setBackground(fill(glass,26));viewerNav.setBackgroundColor(Color.TRANSPARENT);action.setBackground(fill(glass,24));
   status.setBackground(fill(glass,18));action.setTextColor(green);
+  enhanceButton.setBackground(fill(glass,24));enhanceButton.setTextColor(green);
   for(ImageButton b:new ImageButton[]{backButton,infoButton,previousButton,nextButton,heartButton}){
    b.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x26000000),
     fill(glass,26),fill(white,26)));
@@ -2895,6 +2897,11 @@ public class Main extends Activity {
   viewerTitle.addView(viewerDate);viewerTitle.addView(details,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout center=row(false);center.setGravity(Gravity.CENTER);center.addView(viewerTitle);
   add(viewerTop,center,0,-2,1,0);
+  enhanceButton=button("增强",false,()->{
+   if(sequence!=null&&player==null&&stage.idle())new Enhancement(this,sequence.get(at)).show();
+  });
+  pad(enhanceButton,6,0);enhanceButton.setTextSize(14);
+  add(viewerTop,enhanceButton,dp(56),dp(46),0,2);
   add(viewerTop,infoButton=icon(INFO,"照片详情",this::showInfo),dp(48),dp(48),0,0);
   viewerTitle.setOnClickListener(v->showInfo());
   viewerBody.addView(viewerTop,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
@@ -3005,6 +3012,7 @@ public class Main extends Activity {
   updateViewerDate();
   details.setText((at+1)+" / "+sequence.size());
   retryClip=null;
+  enhanceButton.setVisibility(x.video||x.enhanced()?View.GONE:View.VISIBLE);
   nextEnhanced=x.enhanced();
   action.setEnabled(true);action.setText(x.video?"播放视频":nextEnhanced?"查看增强版":"查看原图");
   previousButton.setEnabled(at>0);nextButton.setEnabled(at+1<sequence.size());
@@ -3719,7 +3727,7 @@ public class Main extends Activity {
     this.title=title;this.description=description;this.target=target;
    }
   }
-  int newsCount=9;
+  int newsCount=visiblePage(HomeSwipe.AI)?11:10;
   final Tip[] tips;
   final Tip[] allTips={
    new Tip("把几年的照片放进一屏","跨照片双指捏合，或点「列」。8 至 12 列按月，16 和 20 列按年。12 列以上轻点小图，会展开到 5 列并框出刚才的位置。多选时轻点仍是勾选。",()->colButton),
@@ -3731,6 +3739,8 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
+   new Tip("用 AI 挑照片","在电脑「连接手机 → Wi-Fi 备份」授权此手机。点底部「AI」，试试“找海边日落”，再说“只看去年”。点候选看大图，长按排除。授权模型后发送文字可能计费。",()->destination(HomeSwipe.AI)),
+   new Tip("从手机增强照片","连接同一局域网，在电脑「连接手机 → Wi-Fi 备份」点「允许本机助手」。单张照片点右上角「增强」。选模式、开始预览，点图切换对比，确认后保存到电脑。关闭后从同一张照片取回。",this::photoTarget),
    new Tip("相册管理","照片、相册和管理始终显示。在「页面显示」里可以开关人物、保留和 AI。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
@@ -3749,7 +3759,7 @@ public class Main extends Activity {
   Guide(){
    super(Main.this);setClickable(true);setWillNotDraw(false);
    ArrayList<Tip> list=new ArrayList<>();
-   final int[] target={-1,-1,-1,-1,-1,-1,-1,-1,-1,4,-1,-1,1,2,-1,-1,3,4,4,-1};
+   final int[] target={-1,-1,-1,-1,-1,-1,-1,-1,-1,HomeSwipe.AI,-1,4,-1,-1,1,2,-1,-1,3,4,4,-1};
    for(int i=0;i<allTips.length;i++){
     int id=target[i];
     if(id>=0&&!visiblePage(id))continue;

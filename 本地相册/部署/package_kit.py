@@ -8,16 +8,16 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PC = """album_batch app assistant_connections assistant_selection assistant_desk assistant_chat assistant_ideas assistant_actions assistant_local assistant_mcp assistant_mobile books catalog cross_review face_worker file_versions import_checks
-fidelity scenery scenery_gpu scenery_model scenery_worker scenery_preview scenery_saved
+fidelity scenery scenery_gpu scenery_model scenery_worker scenery_preview scenery_saved scenery_mobile
 insights organizer_history people phone_control places recovery studio trash_cleanup
 visual_search wireless standby 一键同步 相册备份""".split()
 PHONE = "audit bridge build compact documents previews".split()
-JAVA = """AlbumAssistant AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
+JAVA = """Enhancement AlbumAssistant AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
 HomeDeck HomeSwipe KeepSelection Main MonthRail Mosaic Motion NavIcon PageMotion PhotoFilter
 PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wake Wireless""".split()
 FILES = (
     [name + ".py" for name in PC]
-    + ["index.html", "studio.html", "import-phone.ps1", "桌面端/album.ico", "桌面端/album.png"]
+    + ["使用手册.md", "index.html", "studio.html", "import-phone.ps1", "桌面端/album.ico", "桌面端/album.png"]
     + ["手机端/" + name + ".py" for name in PHONE]
     + ["手机端/src/" + name + ".java" for name in JAVA]
     + ["手机端/AndroidManifest.xml", "手机端/res/drawable-nodpi/aurora.png",

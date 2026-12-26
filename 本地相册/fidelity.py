@@ -47,6 +47,25 @@ def light(rgb):
     return bicubic(Image.fromarray((total / weight).round().clip(0, 255).astype("uint8")))
 
 
+def archival(rgb, prediction=None):
+    """Denoise an old print. AI may reinforce measured changes, never draw edges."""
+    import numpy as np
+    from scenery import _contrast
+    base = bicubic(rgb)
+    original = np.asarray(base, dtype=np.float32)
+    delta = np.asarray(light(rgb), dtype=np.float32) - original
+    contrast = _contrast(base.convert("L"))
+    # Keep text, window frames and facial contours unchanged. Avoid chroma shifts.
+    gain = np.clip((70 - contrast) / 45, 0, 1)
+    if prediction is not None:
+        suggested = np.asarray(prediction, dtype=np.float32) - original
+        # A model-only detail (or disagreement with the measured filter) has no weight.
+        ratio = np.clip(np.sign(delta) * suggested / np.maximum(1, np.abs(delta)), 0, 2)
+        delta *= .75 + .25 * ratio
+    residual = np.clip(delta, -8, 8) * gain[..., None]
+    return Image.fromarray(np.rint(original + residual).clip(0, 255).astype("uint8"))
+
+
 def tiled(rgb, operation, *, scale=2, core=112, halo=32, cancel=None, progress=None):
     """Discard overlapping halos. Keep global edges at the same location as full inference."""
     if rgb.mode != "RGB" or scale not in (1, 2, 4) or core < 1 or halo < 0:

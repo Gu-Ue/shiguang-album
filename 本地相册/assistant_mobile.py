@@ -16,6 +16,8 @@ def revoke(state):
         active=getattr(state,'assistant',None)
         state.assistant=None
         if active:
+            if getattr(active,"enhancement",None):
+                active.enhancement.close()
             active.desk.stop.set()
             active.desk.store.cancel()
 
@@ -119,7 +121,16 @@ def post(handler,app):
         active=getattr(st,'assistant',None)
         if not active:
             raise PermissionError
-        result=active.run(st,key,b)
+        if isinstance(b,dict) and b.get("action")=="enhance":
+            import scenery_mobile
+            with GATE:
+                if not active.valid(st) or key!=active.key:
+                    raise PermissionError
+                if not getattr(active,"enhancement",None):
+                    active.enhancement=scenery_mobile.Session(app)
+                result=active.enhancement.request(st,b)
+        else:
+            result=active.run(st,key,b)
     except PermissionError:
         return handler.reply(dict(error='请在电脑为本机开启助手授权'),status=403)
     except ValueError as exc:

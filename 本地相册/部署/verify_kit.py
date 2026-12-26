@@ -42,7 +42,7 @@ def verify(path):
         script = """
 from pathlib import Path
 from PIL import Image
-import app, hashlib, importlib.util, imageio_ffmpeg
+import app, hashlib, importlib.util, imageio_ffmpeg, cv2, onnxruntime, scenery_mobile, assistant_mobile
 assert importlib.util.find_spec("PySide6") is None
 assert Path(imageio_ffmpeg.get_ffmpeg_exe()).is_file()
 root = app.ROOT

@@ -89,7 +89,7 @@ def setup_acceleration(python, app, env, source):
              "--no-cache-dir", "--only-binary=:all:", "--no-deps", "--target", ".tmp/gpu",
              *source, "onnxruntime-directml==1.24.4"], cwd=app, env=env, timeout=180)
         run([python, "-I", "-B", "-c", "import sys;sys.path.insert(0,'.tmp/gpu');"
-             "import onnxruntime as ort;sys.exit(0 if 'DmlExecutionProvider' in ort.get_available_providers() else 1)"],
+             "sys.path.append('.');import visual_search;import onnxruntime as ort;sys.exit(0 if 'DmlExecutionProvider' in ort.get_available_providers() else 1)"],
             cwd=app, env=env, timeout=30)
         (app / ".tmp/gpu").rename(app / "增强依赖")
     except (OSError, subprocess.SubprocessError):
@@ -109,8 +109,10 @@ def setup_runtime(app):
     run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "check"], cwd=app, env=env)
     run([python, "-I", "-c", "import PIL, numpy, cryptography, psutil"],
         cwd=app, env=env)
-    probe = subprocess.run([python, "-I", "-c", "import cv2, onnxruntime"], cwd=app, env=env,
-                           capture_output=True)
+    # Match the app's DLL preload order before OpenCV loads its own runtime.
+    probe = subprocess.run([python, "-I", "-B", "-c",
+                            "import sys;sys.path.insert(0,'.');import visual_search, cv2, onnxruntime"],
+                           cwd=app, env=env, capture_output=True)
     setup_acceleration(python, app, env, source)
     if probe.returncode:
         print("视觉组件未就绪，仍可浏览照片。请检查 x64 Visual C++ 运行库与 Python 版本。")

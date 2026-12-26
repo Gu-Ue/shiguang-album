@@ -182,6 +182,8 @@ fn unpack(data: &[u8]) -> Render {
     let mut label = match meta["method"].as_str() {
         Some("strong") => "C 细节加强".to_owned(),
         Some("balanced") => "B 自然增强".to_owned(),
+        Some("archive") => "旧照保真 · 保边降噪".to_owned(),
+        Some("denoise") => "旧照保真 · 本机降噪（未用模型）".to_owned(),
         Some("basic") => format!("基础轻锐化  ·  {}", st(&meta["message"])),
         _ => return Err(err.into()),
     };
@@ -215,6 +217,7 @@ pub(super) struct Preview {
     model: bool,
     dimensions: [usize; 2],
     strong: bool,
+    archive: bool,
     local: bool,
     center: [f32; 2],
     split: f32,
@@ -234,6 +237,7 @@ impl Preview {
             model,
             dimensions: [0, 0],
             strong: true,
+            archive: false,
             local: true,
             center: [0.5, 0.5],
             split: 0.5,
@@ -260,7 +264,7 @@ impl Preview {
         self.id == p.id && self.version == p.version
     }
     fn request(&self) -> Value {
-        json!({"id":self.id,"version":self.version,"strength":if self.strong{"strong"}else{"balanced"},"center":self.local.then_some(self.center)})
+        json!({"id":self.id,"version":self.version,"strength":if self.archive{"archive"}else if self.strong{"strong"}else{"balanced"},"center":self.local.then_some(self.center)})
     }
     fn change(&self, action: &str, ticket: &str) -> Value {
         json!({"action":action, "id":self.id, "version":self.version, "ticket":ticket})
@@ -350,7 +354,11 @@ impl Preview {
             });
             u.add_space(6.);
             if let Some(ticket) = saved {
-                let method = if ticket.ends_with("-strong") {
+                let method = if ticket.ends_with("-archive") {
+                    "旧照保真"
+                } else if ticket.ends_with("-denoise") {
+                    "旧照保真 · 本机降噪"
+                } else if ticket.ends_with("-strong") {
                     "C 细节加强"
                 } else if ticket.ends_with("-balanced") {
                     "B 自然增强"
@@ -376,20 +384,25 @@ impl Preview {
                 return;
             }
             let busy = self.pending.is_some();
-            let old = (self.local, self.strong);
+            let old = (self.local, self.strong, self.archive);
             u.horizontal_wrapped(|u| {
                 u.add_enabled_ui(!busy, |u| {
                     u.selectable_value(&mut self.local, true, "局部");
                     u.selectable_value(&mut self.local, false, "整图");
                     u.separator();
-                    if self.model {
-                        u.selectable_value(&mut self.strong, true, "C 细节加强");
-                        u.selectable_value(&mut self.strong, false, "B 自然增强");
-                    } else {
-                        u.label("未安装 AI 模型 · 仅基础轻锐化");
+                    for (label, strong) in if self.model {
+                        vec![("C 细节加强", true), ("B 自然增强", false)]
+                    } else { vec![("基础轻锐化", true)] } {
+                        if u.selectable_label(!self.archive && self.strong == strong, label).clicked() {
+                            self.archive = false;
+                            self.strong = strong;
+                        }
+                    }
+                    if u.selectable_label(self.archive, "旧照保真").on_hover_text("减轻颗粒与压缩噪声，保护轮廓，不补画五官和文字").clicked() {
+                        self.archive = true;
                     }
                 });
-                if old != (self.local, self.strong) {
+                if old != (self.local, self.strong, self.archive) {
                     self.reset();
                 }
                 if let Some(job) = &self.pending {

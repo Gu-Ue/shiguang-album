@@ -20,7 +20,7 @@ final class VersionKey {
  }
  static String display(String original,String saved)throws IOException{
   if(saved.isEmpty())return original;
-  if(original.length()!=65||!saved.matches("[a-f0-9]{32}-(basic|balanced|strong)"))
+  if(original.length()!=65||!saved.matches("[a-f0-9]{32}-(basic|balanced|strong|archive|denoise)"))
    throw new IOException("增强版本信息无效，请重新同步");
   return original+"~"+saved;
  }

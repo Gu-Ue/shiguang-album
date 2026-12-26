@@ -1,6 +1,7 @@
 *
 !/.gitignore
 !/README.md
+!/本地相册/使用手册.md
 !/requirements.txt
 !/requirements-legacy-qt.txt
 !/本地相册/
@@ -53,6 +54,7 @@
 !/本地相册/手机端/src/KeepSelection.java
 !/本地相册/手机端/src/Main.java
 !/本地相册/手机端/src/AlbumAssistant.java
+!/本地相册/手机端/src/Enhancement.java
 !/本地相册/手机端/src/Appearance.java
 !/本地相册/手机端/AppearanceTest.java
 !/本地相册/手机端/src/MonthRail.java

@@ -105,7 +105,7 @@ def display_row(tags, value):
     key, sep, ticket = value.partition("~")
     row = catalog_row(tags, key)
     if not row or sep and ("-" not in key or row["video"] or not re.fullmatch(
-        r"[0-9a-f]{32}-(?:basic|strong|balanced)", ticket
+        r"[0-9a-f]{32}-(?:basic|strong|balanced|archive|denoise)", ticket
     )):
         return None
     return row, ticket

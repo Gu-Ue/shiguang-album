@@ -25,14 +25,14 @@ if __name__ == "__main__":
         import ctypes
 
         _deps = Path(__file__).resolve().parent / "数据" / "搜索依赖"
+        _system = Path(os.environ["SystemRoot"]) / "System32"
+        try:
+            _dlls = [ctypes.WinDLL(str(_system / name)) for name in (
+                "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"
+            )]
+        except OSError:
+            raise SystemExit(UNAVAILABLE)
         if (_deps / "onnxruntime").is_dir():
-            _system = Path(os.environ["SystemRoot"]) / "System32"
-            try:
-                _dlls = [ctypes.WinDLL(str(_system / name)) for name in (
-                    "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"
-                )]
-            except OSError:
-                raise SystemExit(UNAVAILABLE)
             sys.path.insert(0, str(_deps))
 
 from PIL import Image, ImageOps
@@ -170,6 +170,11 @@ def _relay(path, send, device):
 
 def _render(rgb, region, engine, strength, progress=None):
     def operation(tile):
+        if strength == "archive":
+            from fidelity import archival
+            pred = None if engine is None else engine.apply(tile).resize(
+                (tile.width * 2, tile.height * 2), Image.Resampling.LANCZOS)
+            return archival(tile, pred)
         if engine is None:
             return crisp(tile)
         base = bicubic(tile)
@@ -269,7 +274,7 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
     """Return volatile PNG bytes, actual method and any fallback notice."""
     if stage is not None and (not pair or center is not None or region is not None):
         raise ValueError("只能保存整图")
-    if strength not in ("balanced", "strong"):
+    if strength not in ("balanced", "strong", "archive"):
         raise ValueError("未知增强强度")
     if cancel.is_set():
         raise CancelledError()
@@ -356,6 +361,8 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
                 raise CancelledError()
             if execution is not None and method != "basic":
                 execution["device"] = device
+            if strength == "archive" and method == "basic":
+                return raw, "denoise", "模型不可用，已用本机保边降噪"
             return raw, method, notice
     raise RuntimeError("未生成预览")
 
