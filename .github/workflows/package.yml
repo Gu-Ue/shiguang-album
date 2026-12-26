@@ -1,0 +1,39 @@
+name: Build Windows first-run kit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kit:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Check installer guards
+        run: python 本地相册/部署/test_setup.py -v
+      - name: Compile native client
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'native'
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=builder --remap-path-prefix=$env:CARGO_TARGET_DIR=target"
+          cargo test --locked --manifest-path 本地相册/原生端/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo build --release --locked --manifest-path 本地相册/原生端/Cargo.toml
+      - name: Collect locked wheels and assemble sanitized kit
+        run: |
+          Get-Content requirements.txt | Where-Object { $_ -notmatch '^(PySide6|shiboken6)' } | Set-Content -Encoding ascii native.txt
+          python -m pip download --only-binary=:all: --dest wheels -r native.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python 本地相册/部署/package_kit.py "$env:RUNNER_TEMP/native/release/shiguang.exe" Shiguang-Windows.zip wheels
+      - name: Verify installation with synthetic media
+        run: python 本地相册/部署/verify_kit.py Shiguang-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shiguang-Windows
+          path: Shiguang-Windows.zip
+          if-no-files-found: error

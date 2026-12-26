@@ -14,10 +14,11 @@ pub fn base() -> PathBuf {
             }
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_owned()
+    // A detached release must never start a service in the builder's gallery.
+    #[cfg(debug_assertions)]
+    return PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned();
+    #[cfg(not(debug_assertions))]
+    panic!("请从本地相册目录内启动原生版");
 }
 pub fn prefs() -> PathBuf {
     base().join("原生端/preferences.json")

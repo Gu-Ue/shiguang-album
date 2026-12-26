@@ -110,3 +110,11 @@ devices.json
 !/本地相册/手机端/src/PromptCard.java
 !/本地相册/手机端/tests/
 !/本地相册/手机端/tests/PromptTest.java
+
+!/本地相册/部署/
+!/本地相册/部署/Setup.cmd
+!/本地相册/部署/setup_album.py
+!/本地相册/部署/package_kit.py
+!/本地相册/部署/test_setup.py
+!/.github/workflows/package.yml
+!/本地相册/部署/verify_kit.py

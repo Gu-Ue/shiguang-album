@@ -6,9 +6,11 @@ java_home=os.environ.get('ALBUM_JAVA') or os.environ.get('JAVA_HOME')
 if not java_home:raise SystemExit('请先设置 ALBUM_JAVA 或 JAVA_HOME')
 jdk=Path(java_home)/'bin'
 tools=Path(os.environ.get('ALBUM_ANDROID_TOOLS','tools')).resolve()
-bt=tools/'android-13'
-lib=str(tools/'platform.jar')
+bt=Path(os.environ.get('ALBUM_BUILD_TOOLS',tools/'android-13'))
 Path('build').mkdir(exist_ok=True)
+# aapt2 on Windows needs an ASCII path for the platform archive.
+lib='build/platform.jar'
+shutil.copyfile(os.environ.get('ALBUM_PLATFORM_JAR',tools/'platform.jar'),lib)
 RELEASE.mkdir(exist_ok=True)
 def run(*args):
     subprocess.run([str(x) for x in args],check=True)

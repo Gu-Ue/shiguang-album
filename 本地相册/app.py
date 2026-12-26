@@ -103,7 +103,7 @@ def media_files():
                     keep.append(name)
             except OSError: continue
         dirs[:]=keep
-        if base==ROOT: continue
+        if base==ROOT and not (APP/'部署配置.json').is_file(): continue
         for name in files:
             p=base/name
             if name.startswith('.') or p.suffix.lower() not in EXTS or p.is_symlink(): continue
@@ -171,7 +171,7 @@ def scan(resume_search=False):
             elif cached and cached.get('priorVersions'):extra['priorVersions']=cached['priorVersions']
             if cached and not cached.get('heifChecked') and p.suffix.lower() in ('.png','.heic','.heif'): cached=None
             if cached and cached.get('size') == st.st_size and cached.get('mtime') == st.st_mtime:
-                new[key] = dict(cached,version=stamp,path=rel,name=p.name,album=rel.rsplit('/',1)[0],**extra)
+                new[key] = dict(cached,version=stamp,path=rel,name=p.name,album=rel.rsplit('/',1)[0] if '/' in rel else '图库根目录',**extra)
                 continue
             date = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
             source = '文件修改时间'
@@ -195,7 +195,7 @@ def scan(resume_search=False):
                         date = datetime(int(vals[0]), int(vals[1]), int(vals[2]), *[int(x or 0) for x in vals[3:]]).strftime('%Y-%m-%d %H:%M:%S')
                         source = '文件名日期'
                     except ValueError: pass
-            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix(), size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True,**extra)
+            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix() if p.parent!=ROOT else '图库根目录', size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True,**extra)
         for row in new.values():
             if row['video'] and 'seconds' not in row:row['seconds']=movie_length(ROOT/row['path'])
         if DATA==APP/'数据' and ROOT==APP.parent:

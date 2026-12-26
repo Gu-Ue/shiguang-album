@@ -1,0 +1,123 @@
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import setup_album as s
+
+
+class SetupChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.kit = base / "安装包"
+        self.kit.mkdir()
+        self.root = base / "模拟 照片"
+        self.root.mkdir()
+        self.app = self.root / "本地相册"
+        self.original = self.root / "原件.jpg"
+        self.original.write_bytes(b"synthetic")
+        with zipfile.ZipFile(self.kit / "payload.zip", "w") as z:
+            z.writestr("app.py", "# placeholder")
+        (self.kit / "setup_album.py").write_text("# test")
+        self.digest = hashlib.sha256((self.kit / "payload.zip").read_bytes()).hexdigest()
+        env = patch.dict(os.environ, LOCALAPPDATA=str(base / "profile"), ALBUM_ROOT="outside",
+                         ALBUM_DATA="outside", ALBUM_DEVICE="unrelated")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        self.assertEqual(self.original.read_bytes(), b"synthetic")
+
+    def install(self):
+        return s.install(self.root, self.kit, self.digest)
+
+    def test_wrong_bundle(self):
+        with self.assertRaises(ValueError):
+            s.install(self.root, self.kit, "wrong")
+        self.assertFalse(self.app.exists())
+
+    def test_protect_roots(self):
+        for path in [self.root.anchor, self.kit, self.kit.parent, Path.home()]:
+            with self.assertRaises(ValueError):
+                s.validate(path, self.kit)
+        (self.root / ".git").mkdir()
+        with self.assertRaises(ValueError):
+            self.install()
+
+    def test_existing(self):
+        self.app.mkdir()
+        with self.assertRaises(FileExistsError):
+            self.install()
+        self.assertFalse(list(self.app.iterdir()))
+
+    def test_retry(self):
+        with patch.object(s, "setup_runtime", side_effect=OSError), self.assertRaises(OSError):
+            self.install()
+        self.assertFalse(self.app.exists())
+        with patch.object(s, "setup_runtime"):
+            app = self.install()
+        cfg = json.loads((app / s.CONFIG).read_text("utf8"))
+        self.assertTrue((app / s.LAUNCH).exists() and (app / s.MOBILE).exists())
+        env = s.environment(app, cfg)
+        self.assertTrue(Path(env["LOCALAPPDATA"]).is_relative_to(self.root.parent))
+        for name in ("ALBUM_DATA", "ALBUM_ROOT", "ALBUM_DEVICE"):
+            self.assertNotIn(name, env)
+        with self.assertRaises(FileExistsError):
+            self.install()
+        with self.assertRaises(ValueError):
+            s.environment(app, dict(cfg, pairedBuild=True))
+
+    def test_unavailable(self):
+        with patch.object(s, "adb_text", return_value="abc unauthorized\ndef offline\n192.0.2.2:5555 device\nemulator-5554 device") as run:
+            with self.assertRaises(ValueError):
+                s.install_phone("adb", "abc", "mock.apk")
+            self.assertEqual(run.call_count, 1)
+
+    def test_existing_phone(self):
+        with patch.object(s, "adb_text", side_effect=["abc device", "package:" + s.PACKAGE]) as run:
+            with self.assertRaises(ValueError):
+                s.install_phone("adb", "abc", "mock.apk")
+            self.assertEqual(run.call_count, 2)
+
+    def test_multiple(self):
+        with patch.object(s, "adb_text", side_effect=["abc device\ndef device", "", "Success"]) as run:
+            s.install_phone("adb", "def", "mock.apk")
+            run.assert_called_with("adb", "-s", "def", "install", "mock.apk", timeout=180)
+
+    def test_decline_tools(self):
+        with patch.object(s, "java_sdk", side_effect=ValueError), patch.object(s, "ask", return_value=False), patch.object(s, "fetch_tools") as fetch:
+            with self.assertRaises(ValueError):
+                s.phone_tools(self.root)
+            fetch.assert_not_called()
+
+    def test_portable_tools(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            for _, _, _, path in s.ARCHIVES:
+                z.writestr("mock/" + path, "test")
+        digest = hashlib.sha256(data.getvalue()).hexdigest()
+        tools = [(name, url, digest, path) for name, url, _, path in s.ARCHIVES]
+
+        def response(url, **kwargs):
+            stream = io.BytesIO(data.getvalue())
+            stream.url = url
+            return stream
+
+        with patch("urllib.request.urlopen", side_effect=response) as request:
+            with self.assertRaises(ValueError):
+                s.fetch_tools(self.root)
+            with patch.object(s, "ARCHIVES", tools):
+                first = s.fetch_tools(self.root)
+                self.assertEqual(first, s.fetch_tools(self.root))
+                self.assertEqual(request.call_count, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
