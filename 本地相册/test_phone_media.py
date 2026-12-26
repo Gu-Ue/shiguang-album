@@ -118,6 +118,13 @@ class PhoneMediaTests(unittest.TestCase):
                     status, kind, data = self.request(("/play/" if pc else "/compat/") + key, pc=pc)
                     self.assertEqual((status, kind), (200, "video/mp4"))
                     self.assertIn(b"avc1", data)
+                    if not pc:
+                        # Android seeks to an earlier sync frame. A long GOP can rewind
+                        # a whole short clip to zero on every timeline drag.
+                        keys = self.ffmpeg("-skip_frame", "nokey", "-i", "pipe:0", "-map", "0:v:0",
+                                           "-fps_mode", "passthrough", "-pix_fmt", "gray",
+                                           "-f", "rawvideo", "pipe:1", data=data)
+                        self.assertGreaterEqual(len(keys), 176 * 144 * 4)
                     if audio:
                         self.assertIn(b"mp4a", data)
                     frames = self.ffmpeg("-i", "pipe:0", "-map", "0:v:0", "-pix_fmt", "gray",

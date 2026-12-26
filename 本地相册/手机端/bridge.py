@@ -120,7 +120,8 @@ def phone_clip(p):
               *app.movie_input(p),'-map','0:V:0','-map','0:a:0?','-map_metadata','-1',
               '-vf',r'scale=min(854\,iw):min(854\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2',
               '-c:v','libx264','-profile:v','baseline','-pix_fmt','yuv420p','-preset','veryfast',
-              '-threads','2','-crf','21','-c:a','aac','-ar','44100','-ac','2','-b:a','96k',
+              '-threads','2','-crf','21','-force_key_frames','expr:gte(t,n_forced*0.5)',
+              '-c:a','aac','-ar','44100','-ac','2','-b:a','96k',
               '-fs',str(CLIP_LIMIT+1),'-movflags','+faststart','-f','mp4',str(out)]
         subprocess.run(args,check=True,timeout=18,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                        creationflags=0x08000000 if os.name=='nt' else 0)
