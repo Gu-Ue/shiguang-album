@@ -104,6 +104,7 @@ impl App {
         let can_enhance = enhance::supported(p);
         let has_saved = self.images.enhanced.contains_key(&p.id);
         let preview_version = p.version.clone();
+        let dimensions = p.dimensions;
         let id = p.id.clone();
         let video = p.video;
         let name = p.name.clone();
@@ -641,7 +642,9 @@ impl App {
                         let button = u.put(at, Button::new(if has_saved {"增强管理"} else {"画质增强"})).on_hover_text("本机处理，原图保留");
                         self.mark("画质增强",button.rect);
                         if button.clicked() {
-                            self.enhance = Some(enhance::Preview::new(photo_id.clone(), preview_version.clone(), self.scenery_model));
+                            self.enhance = Some(enhance::Preview::new(
+                                photo_id.clone(), preview_version.clone(), self.scenery_model,
+                            ).with_dimensions(dimensions));
                             c.request_repaint();
                         }
                     }

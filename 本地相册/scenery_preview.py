@@ -50,7 +50,7 @@ def compare(app, body, cancel):
         raw, mode, message = worker.preview(
             path, key, stamp, app.DATA, app.DATA / "models", cancel,
             strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True,
-            center=center, timeout=360, stage=folder,
+            center=center, timeout=worker.FULL_TIMEOUT if center is None else 360, stage=folder,
         )
         with app.LOCK:
             if app.checked_item(key, stamp)[1] != path:

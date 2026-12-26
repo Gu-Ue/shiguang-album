@@ -131,6 +131,7 @@ struct Photo {
     video: bool,
     secs: usize,
     aspect: f32,
+    dimensions: [usize; 2],
     key: Vec<u16>,
     letter: char,
     search: String,
@@ -170,6 +171,7 @@ impl Photo {
         )
         .to_lowercase();
         Self {
+            dimensions: [n(&v["width"]), n(&v["height"])],
             aspect: match (n(&v["width"]),n(&v["height"])) {
                 (0,_) | (_,0) => 1.,
                 (w,h) => w as f32 / h as f32,

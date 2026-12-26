@@ -43,13 +43,15 @@ from scenery import DEFAULT_STRENGTH, crisp, landscape, guided
 _SLOT = OneAtATime()
 WEIGHT_NAME = "realesr-general-x4v3.pth"
 HALO = 44  # 34 convolutions plus resampling, contrast and luminance filters
-MAX_PIXELS = 12_000_000
+# Include the full 4624 x 3468 sensor frame, in either orientation.
+MAX_PIXELS = 4624 * 3468
+FULL_TIMEOUT = 12 * 60
 NO_SPACE = 43
 TOO_LARGE, ANIMATED, TRANSPARENT, COLOR, DECODE, REGION, MEMORY, ACCESS = range(44, 52)
 # Only fixed diagnostics cross the worker boundary. Never expose image paths or tracebacks.
 ERRORS = {
     NO_SPACE: "电脑临时空间不足，请释放磁盘空间后重试",
-    TOO_LARGE: "原图超过 1200 万像素，请选择较小的图片",
+    TOO_LARGE: f"原图超过 {MAX_PIXELS:,} 像素，请使用缩小后的副本",
     ANIMATED: "暂不支持动图，请先另存为静态图片",
     TRANSPARENT: "图片有透明像素，请先在副本中填充背景",
     COLOR: "暂不支持这种色彩模式，请使用 RGB 图片",
@@ -187,7 +189,7 @@ def _child(job):
     return 0
 
 
-def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENGTH, region=None, timeout=180,
+def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENGTH, region=None, timeout=FULL_TIMEOUT,
             pair=False, center=None, stage=None):
     """Return volatile PNG bytes, actual method and any fallback notice."""
     if stage is not None and (not pair or center is not None or region is not None):

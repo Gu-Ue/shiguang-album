@@ -36,6 +36,12 @@ class PreviewTests(TestCase):
             compare(self.app, dict(self.body, strength='balanced'), self.stop)
             self.assertEqual(call.call_args.kwargs['strength'], 'balanced')
 
+    def test_full_frame_deadline_keeps_local_budget(self):
+        with mock.patch.object(worker, "preview", return_value=(b"", "strong", "")) as render:
+            for center, timeout in [(None, 720), ([.5, .5], 360)]:
+                compare(self.app, dict(self.body, center=center), self.stop)
+                self.assertEqual(render.call_args.kwargs["timeout"], timeout)
+
     def test_edges_whole_fallback_and_cleanup(self):
         before = self.src.read_bytes()
         for center, size in [([0, 1], (640, 320)), (None, (1080, 342))]:

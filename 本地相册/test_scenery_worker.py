@@ -139,14 +139,24 @@ class WorkerTests(TestCase):
             self.run_preview(pair=True, stage=stage)
         self.assertFalse(list(stage.iterdir()))
 
+    def test_sensor_frame_inclusive_both_orientations_and_local_preview(self):
+        self.assertEqual(worker.MAX_PIXELS, 16_036_032)
+        for size in [(4624, 3468), (3468, 4624), (4000, 3001)]:
+            with self.subTest(size=size):
+                Image.new("1", size).save(self.path)
+                self.refresh()
+                raw, _, _ = self.run_preview(pair=True, center=[1, 0])
+                with Image.open(BytesIO(raw)) as im:
+                    self.assertEqual(im.size, (640, 320))
+
     def test_specific_worker_error_messages(self):
         self.path.write_bytes(b"not a photo")
         self.refresh()
         with self.assertRaisesRegex(ValueError, "解码"):
             self.run_preview()
-        Image.new("1", (4000, 3001)).save(self.path)
+        Image.new("1", (4624, 3469)).save(self.path)
         self.refresh()
-        with self.assertRaisesRegex(ValueError, "1200 万"):
+        with self.assertRaisesRegex(ValueError, "16,036,032"):
             self.run_preview()
         Image.new("RGB", (30, 31)).save(
             self.path, save_all=True, append_images=[Image.new("RGB", (30, 31), "white")]

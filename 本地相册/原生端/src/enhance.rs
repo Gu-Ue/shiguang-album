@@ -23,6 +23,7 @@ struct Link {
     socket: Option<TcpStream>,
 }
 struct Pending {
+    started: Instant,
     link: Arc<Mutex<Link>>,
     rx: mpsc::Receiver<Render>,
 }
@@ -48,8 +49,14 @@ fn fetch(link: Arc<Mutex<Link>>, body: Value, token: String) -> Render {
         }
         guard.socket = Some(socket.try_clone().map_err(|_| error)?);
     }
+    // Leave 15 seconds beyond the worker deadline for cleanup and delivery.
+    let timeout = if body["center"].is_null() {
+        12 * 60
+    } else {
+        6 * 60
+    };
     socket
-        .set_read_timeout(Some(Duration::from_secs(375)))
+        .set_read_timeout(Some(Duration::from_secs(timeout + 15)))
         .map_err(|_| error)?;
     let mut raw = Vec::new();
     socket
@@ -96,6 +103,7 @@ pub(super) struct Preview {
     id: String,
     version: String,
     model: bool,
+    dimensions: [usize; 2],
     strong: bool,
     local: bool,
     center: [f32; 2],
@@ -114,6 +122,7 @@ impl Preview {
             id,
             version,
             model,
+            dimensions: [0, 0],
             strong: true,
             local: true,
             center: [0.5, 0.5],
@@ -126,6 +135,15 @@ impl Preview {
             confirm_remove: false,
             command: None,
         }
+    }
+    pub(super) fn with_dimensions(mut self, dimensions: [usize; 2]) -> Self {
+        self.dimensions = dimensions;
+        self
+    }
+    fn source_label(&self) -> Option<String> {
+        let [w, h] = self.dimensions;
+        let pixels = w.checked_mul(h)?;
+        (pixels > 0).then(|| format!("原图 {w} × {h}  ·  {:.1} 万像素", pixels as f64 / 10_000.))
     }
     pub(super) fn matches(&self, p: &Photo) -> bool {
         self.id == p.id && self.version == p.version
@@ -163,6 +181,7 @@ impl Preview {
         let (tx, rx) = mpsc::channel();
         let link = Arc::new(Mutex::new(Link::default()));
         self.pending = Some(Pending {
+            started: Instant::now(),
             link: link.clone(),
             rx,
         });
@@ -212,7 +231,10 @@ impl Preview {
             u.horizontal_wrapped(|u| {
                 close |= u.button("‹ 返回照片").clicked();
                 u.heading("画质增强");
-                u.label("风景截图  ·  本机处理  ·  原图保留");
+                u.label("本机处理  ·  原图保留");
+                if let Some(label) = self.source_label() {
+                    u.label(label);
+                }
             });
             u.add_space(6.);
             if let Some(ticket) = saved {
@@ -258,9 +280,10 @@ impl Preview {
                 if old != (self.local, self.strong) {
                     self.reset();
                 }
-                if busy {
+                if let Some(job) = &self.pending {
                     u.spinner();
-                    u.label("正在处理…");
+                    let elapsed = job.started.elapsed().as_secs();
+                    u.label(format!("正在处理  {}:{:02}", elapsed / 60, elapsed % 60));
                     if u.button("取消").clicked() {
                         self.reset();
                         self.note = "已取消".into();
@@ -305,7 +328,7 @@ impl Preview {
                 u.label(if self.local {
                     "点选照片中的位置，预览附近 160 × 160 像素。"
                 } else {
-                    "按 2 倍处理，整图预览最长边 2048 像素。大图需要更多时间。"
+                    "整图按 2 倍保存，预览最长边 2048 像素。大图可能需要几分钟，可随时取消。"
                 });
             }
             u.add_space(6.);
@@ -391,6 +414,20 @@ impl Drop for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reports_source_dimensions_without_rounding_to_whole_megapixels() {
+        let p = Preview::new("id".into(), "rev".into(), true);
+        assert_eq!(p.source_label(), None);
+        let p = p.with_dimensions([4624, 3468]);
+        assert_eq!(
+            p.source_label().unwrap(),
+            "原图 4624 × 3468  ·  1603.6 万像素"
+        );
+        assert_eq!(
+            p.with_dimensions([1080, 2412]).source_label().unwrap(),
+            "原图 1080 × 2412  ·  260.5 万像素"
+        );
+    }
     #[test]
     fn starts_idle_with_local_c_and_switches_to_full_b() {
         let mut p = Preview::new("id".into(), "rev".into(), true);
