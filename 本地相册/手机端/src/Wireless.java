@@ -127,7 +127,7 @@ final class Wireless {
     if(checked++%25==0){String label="正在核对 "+checked+" / "+scanner.entries.size();m.ui(()->m.note(label));}
     check(host);
     String s=(x.folder+"/"+x.name).toLowerCase(Locale.ROOT);
-    if(x.size<=0||!x.ext.matches("JPG|JPEG|PNG|WEBP|GIF|BMP|HEIC|HEIF|DNG|NEF|MP4|MOV|3GP|MKV|AVI|M4V|WEBM|MPG|MPEG|TS")
+    if(x.size<=0||!x.ext.matches("JPG|JPEG|JPE|JFIF|TIF|TIFF|PNG|WEBP|GIF|BMP|HEIC|HEIF|DNG|NEF|MP4|MOV|3GP|3GPP|3G2|3GP2|3GPP2|MKV|AVI|M4V|WEBM|MPG|MPEG|TS")
      ||v.pref.getBoolean("wifi.noShots",true)&&PhotoFilter.screen(x.name,x.folder.replaceAll("/+$",""))
      ||v.pref.getBoolean("wifi.noChat",true)&&s.matches(".*(wechat|weixin|micromsg|mmexport|微信).*")){excluded++;continue;}
     try{x.hash=scanner.fingerprint(x,progress);unique.put(x.hash,x);}

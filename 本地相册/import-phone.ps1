@@ -27,8 +27,8 @@ $imported = [Collections.Generic.List[object]]::new()
 $failures = [Collections.Generic.List[string]]::new()
 $skipped = 0
 $scanned = 0
-$extensions = @('.jpg','.jpeg','.png','.webp','.gif','.bmp','.heic','.heif','.dng',
-    '.mp4','.mov','.3gp','.mkv','.avi','.m4v','.webm','.mpg','.mpeg','.ts')
+$extensions = @('.jpg','.jpeg','.jpe','.jfif','.tif','.tiff','.png','.webp','.gif','.bmp','.heic','.heif','.dng',
+    '.mp4','.mov','.3gp','.3gpp','.3g2','.3gp2','.3gpp2','.mkv','.avi','.m4v','.webm','.mpg','.mpeg','.ts')
 
 function Get-SourceRoot {
     if ($SourceFolder) {

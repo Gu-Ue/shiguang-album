@@ -18,7 +18,7 @@ def coordinates(p,video):
             def dms(part):
                 return sum(float(a)/scale for a,scale in zip(part,[1,60,3600]))
             return dms(gps[4])*(-1 if gps[3] in ('W',b'W') else 1),dms(gps[2])*(-1 if gps[1] in ('S',b'S') else 1)
-    if p.suffix.lower() not in ['.mp4','.mov','.m4v','.3gp']:return
+    if p.suffix.lower() not in ['.mp4','.mov','.m4v','.3gp','.3gpp','.3g2','.3gp2','.3gpp2']:return
     with p.open('rb') as f:
         end=p.stat().st_size
         while f.tell()+8<=end:

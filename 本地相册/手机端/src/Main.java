@@ -2885,7 +2885,13 @@ public class Main extends Activity {
   viewerNav.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
   GradientDrawable gap=fill(Color.TRANSPARENT,0);gap.setSize(dp(4),1);viewerNav.setDividerDrawable(gap);
   add(viewerNav,previousButton=icon(PREV,"上一项",()->stage.step(-1)),dp(48),dp(48),0,0);
-  action=button("",false,this::openOriginal);action.setBackgroundColor(Color.TRANSPARENT);
+  action=button("",false,this::openOriginal);
+  action.setOnLongClickListener(v->{
+   if(sequence==null||player!=null||!v.isEnabled()||!stage.idle())return false;
+   Vault.Item x=sequence.get(at);
+   if(!x.phoneMovie()||vault.token().isEmpty())return false;
+   compatible(x);return true;
+  });action.setBackgroundColor(Color.TRANSPARENT);
   action.setMaxLines(1);action.setEllipsize(TextUtils.TruncateAt.END);pad(action,6,0);add(viewerNav,action,dp(114),dp(48),0,0);
   add(viewerNav,heartButton=icon(HEART,"加入个人收藏",this::toggleFavorite),dp(48),dp(48),0,0);
   add(viewerNav,nextButton=icon(NEXT,"下一项",()->stage.step(1)),dp(48),dp(48),0,0);
@@ -2975,10 +2981,11 @@ public class Main extends Activity {
   markHeart(heartButton,favorite(x));
   updateViewerDate();
   details.setText((at+1)+" / "+sequence.size());
+  retryClip=null;
   action.setEnabled(true);action.setText(x.video?"播放视频":"查看原图");
   previousButton.setEnabled(at>0);nextButton.setEnabled(at+1<sequence.size());
   previousButton.setAlpha(at>0?1f:.3f);nextButton.setAlpha(at+1<sequence.size()?1f:.3f);
-  message("");backdrop(0);refreshFilm();
+  message(x.phoneMovie()?"若没有画面或声音，长按播放视频可兼容播放":"");backdrop(0);refreshFilm();
   if(!((FilmStrip)film).tracking)followPhoto();
  }
  void message(String s){
@@ -3240,7 +3247,7 @@ public class Main extends Activity {
   if(!stage.idle())return;
   if(vault.token().isEmpty()){viewer.dismiss();connectDialog();return;}
   Vault.Item x=sequence.get(at);
-  if(x.video){play(x);return;}
+  if(x.video){if(retryClip==x)compatible(x);else play(x);return;}
   int serial=epoch;action.setEnabled(false);message("正在连接电脑并读取原图…");
   media.execute(()->{
    try{Bitmap b=vault.original(x,()->epoch==serial);ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){online=true;deck.invalidatePage(4);photo.put(b);message("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
@@ -3550,7 +3557,34 @@ public class Main extends Activity {
    }catch(Exception ignored){}
   }
  };
- void play(Vault.Item x){
+ Vault.Item retryClip;
+ void compatible(Vault.Item x){
+  int serial=++epoch;
+  retryClip=null;action.setEnabled(false);
+  message("电脑正在转换这段视频，原件会保留…");
+  media.execute(()->{
+   try{
+    if(epoch!=serial)return;
+    byte[] clip=vault.get("compat/"+x.key(),16*1024*1024);
+    ui(()->{
+     if(epoch!=serial)return;
+     action.setEnabled(true);
+     if(foreground&&stage.idle())play(x,clip);else display(at);
+    });
+   }catch(Exception e){
+    ui(()->{if(epoch==serial){display(at);message(reason(e));}});
+   }
+  });
+ }
+ void playbackFailed(Vault.Item x,boolean converted){
+  display(at);
+  if(!converted&&x.phoneMovie()){
+   retryClip=x;action.setText("兼容播放");
+   message("手机未能直接播放，可让电脑临时转换这段视频");
+  }else message("视频读取失败，请检查连接或在电脑上播放");
+ }
+ void play(Vault.Item x){play(x,null);}
+ void play(Vault.Item x,byte[] clip){
   if(player!=null){display(at);return;}
   final int serial=++epoch;
   stage.clearPages();filmGeneration++;film.removeAllViews();film.setVisibility(View.GONE);
@@ -3579,17 +3613,17 @@ public class Main extends Activity {
     try{
      MediaPlayer p=player=new MediaPlayer();
      Surface s=new Surface(t);p.setSurface(s);s.release();
-     video=vault.new Video(x);p.setDataSource(video);
+     video=vault.new Video(x,clip);p.setDataSource(video);
      p.setOnPreparedListener(mp->{
       if(epoch!=serial||mp!=player)return;
       online=true;deck.invalidatePage(4);mp.setVolume(0f,0f);audio.setEnabled(true);fit(screen,mp);
       timeline.setMax(mp.getDuration());timeline.setEnabled(true);pause.setEnabled(true);
-      message("在线播放  ·  "+mp.getVideoWidth()+" × "+mp.getVideoHeight());mp.start();handler.post(tick);
+      message((clip==null?"在线播放":"兼容播放")+"  ·  "+mp.getVideoWidth()+" × "+mp.getVideoHeight());mp.start();handler.post(tick);
      });
      p.setOnCompletionListener(mp->{if(mp==player)pause.setText("重播");});
-     p.setOnErrorListener((mp,a,b)->{if(player==mp){display(at);message("视频读取失败，请检查连接或手机解码支持");}return true;});
+     p.setOnErrorListener((mp,a,b)->{if(epoch==serial&&player==mp)playbackFailed(x,clip!=null);return true;});
      p.prepareAsync();
-    }catch(Exception e){display(at);message(reason(e));}
+    }catch(Exception e){if(epoch==serial)playbackFailed(x,clip!=null);}
    }
    public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h){if(player!=null&&pause.isEnabled())fit(screen,player);}
    public void onSurfaceTextureUpdated(SurfaceTexture t){}

@@ -107,6 +107,27 @@ def catalog_row(tags,key):
     if row and row.get('version') and (not sep or stamp==row['version']):
         return row
 
+CLIP_LIMIT=16*1024*1024
+CLIP_SLOT=threading.BoundedSemaphore(1)
+
+def phone_clip(p):
+    # A seekable MP4 gives MediaPlayer a duration and a full sample table.
+    # Never add the transient stream to the photo library or sync it.
+    import imageio_ffmpeg,tempfile
+    with tempfile.TemporaryDirectory(prefix='play-',dir=app.DATA) as folder:
+        out=Path(folder)/'video.part'
+        args=[imageio_ffmpeg.get_ffmpeg_exe(),'-nostdin','-loglevel','error',
+              *app.movie_input(p),'-map','0:V:0','-map','0:a:0?','-map_metadata','-1',
+              '-vf',r'scale=min(854\,iw):min(854\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2',
+              '-c:v','libx264','-profile:v','baseline','-pix_fmt','yuv420p','-preset','veryfast',
+              '-threads','2','-crf','21','-c:a','aac','-ar','44100','-ac','2','-b:a','96k',
+              '-fs',str(CLIP_LIMIT+1),'-movflags','+faststart','-f','mp4',str(out)]
+        subprocess.run(args,check=True,timeout=18,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                       creationflags=0x08000000 if os.name=='nt' else 0)
+        if out.stat().st_size>CLIP_LIMIT:raise OverflowError
+        if not app.movie_length(out):raise ValueError('无法读取视频时长')
+        return out.read_bytes()
+
 class Handler(BaseHTTPRequestHandler):
     def upgrade(self):
         return self.reply(dict(ok=False,error='请升级手机端到 1.9.4 或更高版本后重新核对'),status=426)
@@ -195,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/wake/open':
             st.sessions.touch(key)
             return self.reply(dict(ok=True,device=standby.identifier(key),routes=getattr(st,'routes',None)))
-        if self.path.startswith(('/media/','/batch/','/share-image/','/similar/','/find?','/text?','/verify/start-v2')) or self.path=='/catalog':
+        if self.path.startswith(('/media/','/compat/','/batch/','/share-image/','/similar/','/find?','/text?','/verify/start-v2')) or self.path=='/catalog':
             with st.sessions.task(key):
                 return self.paired_get(st,key)
         return self.paired_get(st,key)
@@ -316,6 +337,25 @@ class Handler(BaseHTTPRequestHandler):
                         photo.save(out,'JPEG',quality=85)
                 return self.reply(out.getvalue(),'image/jpeg')
             except (OSError,ValueError):return self.reply(status=409)
+        if self.path.startswith('/compat/'):
+            tag=self.path[len('/compat/'):]
+            row=catalog_row(tags,tag)
+            if not row or '-' not in tag or not row['video']:return self.reply(status=409)
+            if not CLIP_SLOT.acquire(blocking=False):return self.reply(status=429)
+            try:
+                try:
+                    it,p=app.checked_item(row['id'],row['version'])
+                    if not it['video'] or p.suffix.lower() not in app.PHONE_MOVIES:return self.reply(status=415)
+                    with app.fv.Pin(p,row['id'],row['version'],modify=False):
+                        clip=phone_clip(p)
+                        app.fv.check(p,row['id'],row['version'])
+                except OverflowError:return self.reply(status=413)
+                except subprocess.TimeoutExpired:return self.reply(status=504)
+                except (subprocess.CalledProcessError,ImportError):return self.reply(status=422)
+                except (ValueError,OSError,KeyError):return self.reply(status=409)
+                st.sessions.media(key,tag,it.get('seconds',0))
+                return self.reply(clip,'video/mp4')
+            finally:CLIP_SLOT.release()
         if not self.path.startswith('/media/'):return self.reply(status=404)
         row=catalog_row(tags,self.path[7:])
         if not row:return self.reply(status=409)
@@ -326,11 +366,8 @@ class Handler(BaseHTTPRequestHandler):
         if not it['video']:
             if p.suffix.lower()=='.nef':return self.reply(app.visual_search.preview(p),'image/jpeg')
             with p.open('rb') as f:kind=f.read(12)[4:]
-            if kind.startswith(b'ftyp'):
-                with Image.open(p) as im:
-                    out=io.BytesIO()
-                    app.ImageOps.exif_transpose(im).convert('RGB').save(out,'JPEG',quality=94)
-                    return self.reply(out.getvalue(),'image/jpeg')
+            if p.suffix.lower() in app.TIFF_EXTS or kind.startswith(b'ftyp'):
+                return self.reply(app.display_jpeg(p),'image/jpeg')
         app.Handler.serve_file(self,p)
 def addresses():
     result=[]

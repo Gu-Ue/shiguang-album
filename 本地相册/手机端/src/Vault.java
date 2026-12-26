@@ -19,6 +19,9 @@ final class Vault {
  static class Item {
   String id,tag,name,album,date,previewKey,dateSource,category,searchNotes; boolean noMemory;
   String key(){return previewKey;}
+  boolean phoneMovie(){
+   return video&&previewKey.indexOf('-')>=0&&name.toLowerCase(Locale.ROOT).matches(".*\\.(3gp|3gpp|3g2|3gp2|3gpp2)");
+  }
   JSONArray virtualAlbums;
   long size,offset; boolean video; int bytes,seconds,width,height;
   Item(JSONObject j)throws Exception {
@@ -399,6 +402,12 @@ final class Vault {
   int n=c.getResponseCode();
   if(n!=((start>=0)?206:200)){
    c.disconnect();
+   if(path.startsWith("compat/")){
+    if(n==413||n==504)throw new IOException("视频较大或转换超时，请在电脑上播放");
+    if(n==429)throw new IOException("电脑正在转换其他视频，请稍后再试");
+    if(n==422||n==415)throw new IOException("无法转换这个视频，请在电脑上检查原件");
+    if(n==404)throw new IOException("请更新电脑端后使用兼容播放");
+   }
    throw new IOException(n==426?"请升级手机端后重新核对":n==503?"电脑正在准备画面索引，请稍后再试":n==401?"请用电脑上的新配对码连接":n==403?"配对码错误或过期，请在电脑上换新码":n==404||n==409?"目录有变化，请刷新同步":"连接失败 "+n);
   }
   return c;
@@ -529,16 +538,18 @@ final class Vault {
  }
  class Video extends MediaDataSource{
   final Item x; volatile boolean stopped;long start=-1;byte[] block;byte[] first;
-  Video(Item item){x=item;}
-  public long getSize(){return x.size;}
+  final long size;
+  Video(Item item){this(item,null);}
+  Video(Item item,byte[] clip){x=item;first=clip;size=clip==null?x.size:clip.length;}
+  public long getSize(){return size;}
   public synchronized int readAt(long p,byte[] buffer,int off,int len)throws IOException{
-   if(stopped||p>=x.size)return -1;if(len==0)return 0;
+   if(stopped||p<0||p>=size)return -1;if(len==0)return 0;
    try{
     if(first!=null&&p<first.length){
      int size=Math.min(len,first.length-(int)p);System.arraycopy(first,(int)p,buffer,off,size);return size;
     }
     if(block==null||p<start||p>=start+block.length){
-     long end=Math.min(x.size-1,p+1048575);
+     long end=Math.min(size-1,p+1048575);
      byte[] data=read(request(address(),"media/"+x.key(),token(),null,p,end).getInputStream(),1048576);
      if(data.length!=end-p+1)throw new EOFException();
      start=p;block=data;if(p==0)first=data;

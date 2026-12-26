@@ -20,8 +20,11 @@ DATA.mkdir(exist_ok=True)
 (DATA / '缩略图').mkdir(exist_ok=True)
 TRASH = DATA / '回收站'
 TRASH.mkdir(exist_ok=True)
-EXTS = {'.nef','.jpg','.jpeg','.png','.webp','.gif','.bmp','.heic','.heif','.dng','.mp4','.mov','.3gp','.mkv','.avi','.m4v','.webm','.mpg','.mpeg','.ts'}
-VIDEOS = {'.mp4','.mov','.3gp','.mkv','.avi','.m4v','.webm','.mpg','.mpeg','.ts'}
+PHONE_MOVIES = {'.3gp','.3gpp','.3g2','.3gp2','.3gpp2'}
+VIDEOS = PHONE_MOVIES | {'.mp4','.mov','.mkv','.avi','.m4v','.webm','.mpg','.mpeg','.ts'}
+JPEG_EXTS = {'.jpg','.jpeg','.jpe','.jfif'}
+TIFF_EXTS = {'.tif','.tiff'}
+EXTS = VIDEOS | JPEG_EXTS | TIFF_EXTS | {'.nef','.png','.webp','.gif','.bmp','.heic','.heif','.dng'}
 LOCK = threading.RLock()
 THUMBS = threading.Semaphore(3)
 TOKEN = secrets.token_urlsafe(32)
@@ -372,10 +375,22 @@ def similar(key,stamp):
     fv.check(safe_path(row['path']),key,stamp)
     return visual_search.similar_photos(items,key,stamp)
 
+def media_type(p):
+    ext=p.suffix.lower()
+    if ext in JPEG_EXTS:return 'image/jpeg'
+    if ext in PHONE_MOVIES:return 'video/3gpp2' if ext in {'.3g2','.3gp2','.3gpp2'} else 'video/3gpp'
+    return mimetypes.guess_type(p.name)[0] or 'application/octet-stream'
+
+def movie_input(p):
+    # Old phone files use the MOV demuxer, including when the extension is an alias.
+    if p.suffix.lower() in PHONE_MOVIES:
+        return ['-protocol_whitelist','file','-f','mov','-threads','2','-i',str(p)]
+    return ['-i',str(p)]
+
 def write_thumbnail(p, video, out, *, edge=480, quality=82):
     if video:
         import imageio_ffmpeg
-        result=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', '-i', str(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
+        result=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', *movie_input(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
         if result.returncode or not out.is_file() or not out.stat().st_size:
             raise ValueError('无法生成视频封面')
         return
@@ -439,9 +454,17 @@ def thumbnail(key, expected=None):
 
 FIT_SLOTS = threading.Semaphore(2)
 
+def display_jpeg(p, bounds=None):
+    with FIT_SLOTS, Image.open(p) as im, io.BytesIO() as out:
+        photo=ImageOps.exif_transpose(im)
+        if bounds:photo.thumbnail(bounds)
+        photo.convert('RGB').save(out,format='JPEG',quality=94)
+        return out.getvalue()
+
 def fit_jpeg(p, width, height):
+    if p.suffix.lower() in TIFF_EXTS:return display_jpeg(p,(width,height))
     # Only shrink at the JPEG decoder's native ratios. No persistent copies.
-    if p.suffix.lower() not in ('.jpg','.jpeg'): return None
+    if p.suffix.lower() not in JPEG_EXTS: return None
     with FIT_SLOTS, Image.open(p) as im:
         if im.format not in ('JPEG','MPO') or im.mode not in ('RGB','L'): return None
         if im.getexif().get(274,1) in (5,6,7,8):width,height=height,width
@@ -473,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             if start >= size or start > end:
                 self.send_error(416); return
         self.send_response(206 if range_header else 200)
-        self.send_header('Content-Type',mime or mimetypes.guess_type(p.name)[0] or 'application/octet-stream')
+        self.send_header('Content-Type',mime or media_type(p))
         self.send_header('Accept-Ranges','bytes')
         self.send_header('Content-Length',str(max(0,end-start+1)))
         if range_header: self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
@@ -489,9 +512,12 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError): pass
     def compatible_video(self,p,webm=False):
         import imageio_ffmpeg
-        args=[imageio_ffmpeg.get_ffmpeg_exe(),'-loglevel','error','-i',str(p),'-map','0:v:0','-map','0:a:0?',
+        args=[imageio_ffmpeg.get_ffmpeg_exe(),'-loglevel','error',*movie_input(p),'-map','0:v:0','-map','0:a:0?',
               '-vf','scale=min(1280\\,iw):min(1280\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,fps=30','-c:v','libx264','-threads','4','-preset','ultrafast','-pix_fmt','yuv420p',
               '-c:a','aac','-movflags','frag_keyframe+empty_moov+default_base_moof','-g','15','-f','mp4','pipe:1']
+        if not webm and p.suffix.lower() in PHONE_MOVIES:
+            audio=args.index('-movflags')
+            args[audio:audio]=['-ar','44100','-ac','2']
         if webm:
             args=args[:args.index('-c:v')]+['-c:v','libvpx','-deadline','realtime','-cpu-used','6','-threads','4','-b:v','2300k','-pix_fmt','yuv420p','-g','30','-c:a','libopus','-cluster_time_limit','500','-f','webm','pipe:1']
         with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=0x08000000 if os.name=='nt' else 0) as proc:
@@ -612,12 +638,10 @@ class Handler(BaseHTTPRequestHandler):
                 convert=False
                 if not it['video']:
                     with p.open('rb') as f:
-                        convert=f.read(12)[4:12] in (b'ftypheic',b'ftypheix',b'ftypmif1',b'ftyphevc')
+                        convert=p.suffix.lower() in TIFF_EXTS or f.read(12)[4:12] in (b'ftypheic',b'ftypheix',b'ftypmif1',b'ftyphevc')
                 if p.suffix.lower()=='.nef' or convert:
                     if convert:
-                        with Image.open(p) as im, io.BytesIO() as out:
-                            ImageOps.exif_transpose(im).convert('RGB').save(out,format='JPEG',quality=94)
-                            blob=out.getvalue()
+                        blob=display_jpeg(p)
                     else:
                         blob=visual_search.preview(p)
                     self.send_response(200)

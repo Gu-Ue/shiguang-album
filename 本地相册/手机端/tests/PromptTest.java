@@ -246,4 +246,27 @@ public class PromptTest {
    assertEquals(View.VISIBLE,m.filters.getVisibility());
   }
  }
+ @Test public void oldPhoneClipUsesConvertedLengthAndSupportsSeeking() throws Exception {
+  String key=String.format(java.util.Locale.ROOT,"%032x",1);
+  Vault.Item x=new Vault.Item(new org.json.JSONObject().put("id",key.substring(8)).put("tag",key)
+    .put("version",key).put("name","holiday.3Gp").put("album","test").put("size",2)
+    .put("date","2006-01-02 12:00:00").put("video",true));
+  for(String suffix:new String[]{"3Gp","3GPP","3g2","3gp2","3gpp2"}){
+   x.name="holiday."+suffix;assertTrue(x.phoneMovie());
+  }
+  x.name="holiday.3gp.mp4";assertFalse(x.phoneMovie());
+  x.name="holiday.3GP";x.video=false;assertFalse(x.phoneMovie());x.video=true;
+  Vault.Video v=m.vault.new Video(x,new byte[]{1,2,3,4,5});
+  byte[] b=new byte[5];assertEquals(5,v.getSize());
+  assertEquals(2,v.readAt(3,b,1,4));assertEquals(4,b[1]);assertEquals(5,b[2]);
+  assertEquals(-1,v.readAt(5,b,0,1));assertEquals(1,v.readAt(0,b,0,1));assertEquals(1,b[0]);
+  v.close();assertEquals(-1,v.readAt(1,b,0,1));
+  assertEquals(2,m.vault.new Video(x).getSize());
+  m.vault.list=java.util.Collections.singletonList(x);m.filter();
+  m.cache.put(x.key(),android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888));
+  m.show(0);idle();assertTrue(m.status.getText().toString().contains("长按"));
+  m.playbackFailed(x,false);assertSame(x,m.retryClip);assertEquals("兼容播放",m.action.getText().toString());
+  m.playbackFailed(x,true);assertNull(m.retryClip);assertEquals("播放视频",m.action.getText().toString());
+  m.viewer.dismiss();idle();
+ }
 }
