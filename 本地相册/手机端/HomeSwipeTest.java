@@ -19,7 +19,7 @@ public class HomeSwipeTest {
   check(HomeSwipe.valid(0)==63&&HomeSwipe.valid(-1)==63&&HomeSwipe.valid(63)==63);
   for(int mask=1;mask<=63;mask++){
    int safe=HomeSwipe.valid(mask);
-   check(safe==(mask|51)&&HomeSwipe.first(safe)==0);
+   check(safe==(mask|19)&&HomeSwipe.first(safe)==0);
    check(HomeSwipe.target(0,-1,safe)==1&&HomeSwipe.target(1,1,safe)==0);
    int last=-1,pos=0;
    for(int slot:HomeSwipe.ORDER){

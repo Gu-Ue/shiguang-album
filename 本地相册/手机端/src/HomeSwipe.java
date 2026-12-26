@@ -9,7 +9,7 @@ final class HomeSwipe {
  static final int AI=5, ALL=63;
  // Stable persisted bits. Keep management last in the visual order.
  static final int[] ORDER={0,1,2,3,AI,4};
- static final int FIXED=(1<<0)|(1<<1)|(1<<4)|(1<<AI); // 照片、相册、AI、管理
+ static final int FIXED=(1<<0)|(1<<1)|(1<<4); // 照片、相册、管理
  static int valid(int pages){return pages>0&&pages<=ALL?pages|FIXED:ALL;}
  static boolean shown(int pages,int slot){return slot>=0&&slot<ORDER.length&&(pages&(1<<slot))!=0;}
  static int first(int pages){return Integer.numberOfTrailingZeros(valid(pages));}

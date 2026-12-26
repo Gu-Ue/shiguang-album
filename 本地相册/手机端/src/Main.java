@@ -370,7 +370,7 @@ public class Main extends Activity {
  }
 
  final KeepSelection selection=new KeepSelection();
- TextView heading,findButton,chooseButton,extra,allButton,addKeep,removeKeep;
+ TextView heading,findButton,chooseButton,extra,allButton,assistantPick,addKeep,removeKeep;
  LinearLayout head,find,strip,selectionTop,selectionBottom;
  TextView selectionCount;
  void go(int target){
@@ -419,6 +419,8 @@ public class Main extends Activity {
   SharedPreferences prefs=getSharedPreferences(LOOK,0);
   Object raw=prefs.getAll().get("homePages");
   int pages=raw instanceof Integer?HomeSwipe.valid((int)raw):HomeSwipe.ALL;
+  // Older versions had no switch for AI, including five-page masks without the AI bit.
+  if(!prefs.contains("aiPageOptional"))pages|=1<<HomeSwipe.AI;
   if(prefs.contains("previousPages")||(raw!=null&&!Integer.valueOf(pages).equals(raw)))
    prefs.edit().remove("previousPages").putInt("homePages",pages).apply();
   return pages;
@@ -427,7 +429,7 @@ public class Main extends Activity {
   if(value<1||value>HomeSwipe.ALL||selection.active||viewer!=null)return;
   value=HomeSwipe.valid(value);
   if(value==homePages)return;
-  getSharedPreferences(LOOK,0).edit().putInt("homePages",value).apply();
+  getSharedPreferences(LOOK,0).edit().putBoolean("aiPageOptional",true).putInt("homePages",value).apply();
   homePages=value;
   renderedTab=renderedSlot=-1;
   for(int i:new int[]{1,2,4})deck.stale[i]=true;
@@ -484,17 +486,19 @@ public class Main extends Activity {
    add(preview,tab,0,-2,1,1);
   }
   body.addView(preview,-1,-2);
-  Prompt.line(this,body,"照片、相册、AI 和管理始终显示",muted,false);
+  Prompt.line(this,body,"照片、相册和管理始终显示",muted,false);
   LinearLayout choices=Prompt.group(this,body);
   Switch people=pageSwitch(choices,2,preview.getChildAt(2));
   Prompt.divider(this,choices);
   Switch kept=pageSwitch(choices,3,preview.getChildAt(3));
-  Prompt.line(this,body,"隐藏页面不影响人物分组和原件保护。",muted,false);
+  Prompt.divider(this,choices);
+  Switch ai=pageSwitch(choices,HomeSwipe.AI,preview.getChildAt(HomeSwipe.position(HomeSwipe.ALL,HomeSwipe.AI)));
+  Prompt.line(this,body,"隐藏页面会收起相关入口，保留人物分组、原件保护和对话记录。",muted,false);
   PromptCard dialog=new PromptCard(this,"页面显示",body,"恢复默认",()->{
-   people.setChecked(true);kept.setChecked(true);
+   people.setChecked(true);kept.setChecked(true);ai.setChecked(true);
   },"取消","保存",null);
   dialog.positive.setOnClickListener(v->{
-   int pages=HomeSwipe.FIXED|(people.isChecked()?1<<2:0)|(kept.isChecked()?1<<3:0);
+   int pages=HomeSwipe.FIXED|(ai.isChecked()?1<<HomeSwipe.AI:0)|(people.isChecked()?1<<2:0)|(kept.isChecked()?1<<3:0);
    dialog.dismiss();savePages(pages);
   });
   dialog.show();
@@ -544,7 +548,8 @@ public class Main extends Activity {
   ((Motion.Dock)filters).select(Math.max(0,current),build);
   if(aurora&&light!=null&&!build&&deck.mainGrid())light.flash();
   heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
-  boolean scopedAssistant=tab==1||tab==4&&resultTitle.startsWith("相册 · ");
+  assistantPick.setVisibility(visiblePage(HomeSwipe.AI)?View.VISIBLE:View.GONE);
+  boolean scopedAssistant=visiblePage(HomeSwipe.AI)&&(tab==1||tab==4&&resultTitle.startsWith("相册 · "));
   extra.setVisibility(scopedAssistant||tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
   extra.setText(tab==6?"疑似证件":tab==5?"全部保留":tab==0&&vault.pref.getBoolean("hideShots",false)?"已筛选 ▾":"筛选 ▾");
   if(scopedAssistant)extra.setText("AI 选片");
@@ -838,7 +843,7 @@ public class Main extends Activity {
   selectionTop.addView(button("取消",false,this::stopSelection));
   selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);selectionCount.setSingleLine();selectionCount.setEllipsize(TextUtils.TruncateAt.END);add(selectionTop,selectionCount,0,-2,1,1);
   allButton=button("全选",false,()->{List<String> tags=new ArrayList<>();for(Vault.Item x:shown)tags.add(x.tag);selection.all(tags);refreshSelection();});
-  TextView assistantPick=button("AI 选片",false,()->AlbumAssistant.open(this,"selected"));
+  assistantPick=button("AI 选片",false,()->AlbumAssistant.open(this,"selected"));
   pad(assistantPick,5,8);selectionTop.addView(assistantPick);
   selectionTop.addView(allButton);deck.timeline.addView(selectionTop);
   find=row(true);pad(find,13,0);find.setVisibility(View.GONE);
@@ -1695,7 +1700,7 @@ public class Main extends Activity {
   List<String> visible=new ArrayList<>(all);
   LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);body.setBackgroundColor(bg);
   homeTitle(body,"我的相册");
-  AlbumAssistant.card(this,body);
+  if(visiblePage(HomeSwipe.AI))AlbumAssistant.card(this,body);
   Books manager=new Books(this);
   Map<String,List<String>> books=new LinkedHashMap<>();
   for(Map.Entry<String,Set<String>> e:manager.all().entrySet())books.put("相册 · "+e.getKey(),new ArrayList<>(e.getValue()));
@@ -3717,7 +3722,7 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","照片、相册、AI 和管理始终显示。在「页面显示」里可以开关人物和保留。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
+   new Tip("相册管理","照片、相册和管理始终显示。在「页面显示」里可以开关人物、保留和 AI。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->destination(1)),

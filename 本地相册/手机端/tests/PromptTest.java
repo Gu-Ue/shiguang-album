@@ -215,6 +215,34 @@ public class PromptTest {
   m.pageSettings();card().neutral.performClick();card().positive.performClick();idle();
   assertEquals(63,m.homePages);assertEquals(6,m.filters.getChildCount());
  }
+ @Test public void hideAiPersistAndRestoreWithoutLosingDraft(){
+  m.deck.open(HomeSwipe.AI);idle();
+  m.deck.assistant.input.setText("海边");
+  m.manage();idle();m.pageSettings();
+  ViewGroup preview=(ViewGroup)((ViewGroup)card().scroll.getChildAt(0)).getChildAt(0);
+  assertTrue(option("AI").isChecked());
+  option("AI").performClick();
+  assertEquals(View.GONE,preview.getChildAt(4).getVisibility());
+  assertEquals(View.VISIBLE,preview.getChildAt(5).getVisibility());
+  card().negative.performClick();idle();
+  assertTrue(m.visiblePage(HomeSwipe.AI));
+  m.pageSettings();option("AI").performClick();card().positive.performClick();idle();
+  assertEquals(31,m.homePages);assertEquals(4,m.deck.slot);
+  assertEquals(View.GONE,m.assistantPick.getVisibility());
+  assertEquals(4,HomeSwipe.target(3,-1,m.homePages));
+  m.deck.open(HomeSwipe.AI);assertEquals(4,m.deck.slot);
+  m.pageSettings();option("AI").performClick();card().positive.performClick();idle();
+  m.destination(HomeSwipe.AI).performClick();idle();
+  assertEquals("海边",m.deck.assistant.input.getText().toString());
+  assertEquals(View.VISIBLE,m.assistantPick.getVisibility());
+  m.manage();idle();m.savePages(19);
+  m=Robolectric.buildActivity(Main.class).create().get();idle();
+  assertEquals(19,m.homePages);assertEquals(3,m.filters.getChildCount());
+  assertEquals(View.GONE,m.assistantPick.getVisibility());
+  m.manage();idle();m.pageSettings();assertFalse(option("AI").isChecked());
+  card().neutral.performClick();card().positive.performClick();idle();
+  assertEquals(63,m.readPages());assertEquals(6,m.filters.getChildCount());
+ }
  @Test public void legacySettingsRestoreFixedPagesAndDiscardHistory(){
   m.getSharedPreferences(Main.LOOK,0).edit().putInt("homePages",4).putInt("previousPages",8).commit();
   m=Robolectric.buildActivity(Main.class).create().get();idle();
@@ -232,7 +260,7 @@ public class PromptTest {
  @Test public void everyLayoutHasValidTutorialAndHome(){
   for(int pages=1;pages<=63;pages++){
    m.manage();m.savePages(pages);m.deck.open(m.home());idle();
-   int expected=pages|51;
+   int expected=pages|19;
    assertEquals(Integer.bitCount(expected),m.filters.getChildCount());
    assertTrue(m.visiblePage(m.deck.slot));
    assertEquals(expected,m.readPages());

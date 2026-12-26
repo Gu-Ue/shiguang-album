@@ -114,6 +114,7 @@ final class HomeDeck extends FrameLayout {
   prepare(i);slot=i;showOnly(pages[i]);refresh();
  }
  void openAssistant(AlbumAssistant page){
+  if(!m.visiblePage(HomeSwipe.AI))return;
   if(assistant!=null&&(assistant.busy||assistant.waiting)){
    m.toast("请先完成或停止当前对话");return;
   }
