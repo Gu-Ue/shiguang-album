@@ -84,6 +84,9 @@ final class HomeDeck extends FrameLayout {
  }
  // No outgoing page exists during activity recreation.
  void restore(int i,int parent){
+  if(!m.visiblePage(i)&&i!=4||parent>=0&&!m.visiblePage(parent)){
+   open(HomeSwipe.first(m.homePages));return;
+  }
   slot=i;detail=parent;
   if(parent>=0){
    m.backHome.setVisibility(VISIBLE);m.filters.setVisibility(GONE);
@@ -98,7 +101,7 @@ final class HomeDeck extends FrameLayout {
   m.renderedSlot=-1;
  }
  void open(int i){
-  if(i<0||i>=pages.length)return;
+  if(i<0||i>=pages.length||(!m.visiblePage(i)&&i!=4))return;
   if(settle!=null)settle.end();
   if(next>=0)finish(false);
   remember();clearFocus();m.hideSearch();
@@ -141,10 +144,11 @@ final class HomeDeck extends FrameLayout {
    float dx=e.getX()-x,dy=Math.abs(e.getY()-y);
    if(dy>slop&&dy*1.5f>=Math.abs(dx))candidate=false;
    else if(Math.abs(dx)>slop&&Math.abs(dx)>dy*1.5f){
-    int i=HomeSwipe.target(slot,dx);candidate=false;
+    int i=HomeSwipe.target(slot,dx,m.homePages);candidate=false;
     if(i<0||i>=5)return false;
     remember();next=i;drag=true;
-    prepare(i);pages[i].setVisibility(VISIBLE);
+    // Photos and Keep share one timeline. Switch its filter only on commit.
+    if(pages[slot]!=pages[i]){prepare(i);pages[i].setVisibility(VISIBLE);}
     move(dx);return true;
    }
   }
@@ -175,17 +179,21 @@ final class HomeDeck extends FrameLayout {
   return true;
  }
  void move(float dx){
-  fraction=Math.max(0,Math.min(1,dx*(slot-next)/Math.max(1,getWidth())));
+  fraction=Math.max(0,Math.min(1,dx*Integer.signum(slot-next)/Math.max(1,getWidth())));
   drawPages(Motion.enabled()?fraction:0);
  }
  void drawPages(float f){
   if(next<0)return;
-  float span=(next-slot)*getWidth();
-  pages[slot].setTranslationX(-span*f);pages[next].setTranslationX(span*(1-f));
-  dock().follow(slot+(next-slot)*f);
+  int direction=Integer.signum(next-slot);
+  if(pages[slot]==pages[next])timeline.setTranslationX(-direction*m.dp(18)*f);
+  else{
+   float span=direction*getWidth();
+   pages[slot].setTranslationX(-span*f);pages[next].setTranslationX(span*(1-f));
+  }
+  dock().follow(HomeSwipe.position(m.homePages,slot)+direction*f);
  }
  void finish(boolean commit){
-  if(commit){clearFocus();m.hideSearch();slot=next;}
+  if(commit){clearFocus();m.hideSearch();if(pages[slot]==pages[next])prepare(next);slot=next;}
   next=-1;drag=candidate=false;showOnly(pages[slot]);refresh();
  }
  @Override protected void onDetachedFromWindow(){

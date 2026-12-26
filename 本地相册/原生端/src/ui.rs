@@ -482,7 +482,9 @@ impl App {
                             title(u, "时光相册")
                         });
                         u.add_space(11.);
-                        let h=nav_space(c.screen_rect().height(),u.available_height());
+                        let extra=["连接手机","使用教程"].iter().filter(|label|!self.page_visible(label)).count();
+                        let h=nav_space(c.screen_rect().height(),u.available_height())
+                            +extra as f32*(nav_height(c.screen_rect().height())+NAV_GAP);
                         let list=ScrollArea::vertical()
                             .id_salt(("navigation", self.tour > 0))
                             .min_scrolled_height(1.)
@@ -490,10 +492,10 @@ impl App {
                             .auto_shrink([false, false])
                             .show(u, |ui| {
                                 for (m, t, i) in NAV {
-                                    if m == Trash {
+                                    if !self.page_visible(t) {
                                         continue;
                                     }
-                                    if m == People {
+                                    if m == People || (m==Visual && !self.page_visible("人物")) {
                                         ui.add_space(4.);
                                         ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                     }
@@ -517,8 +519,10 @@ impl App {
                                         self.go(m)
                                     }
                                 }
-                                ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
+                                let mut first_tool=true;
                                 for (label,icon) in [("资料库","\u{e8a5}"),("重复与连拍","\u{e8c8}"),("日期修复","\u{e787}"),("精选回忆","\u{e734}")] {
+                                    if !self.page_visible(label){continue;}
+                                    if first_tool{first_tool=false;ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));}
                                     let r=nav_row(self.aurora,ui,icon,label,self.work.scope==label,None);
                                     self.mark(label,r.rect);
                                     if r.clicked(){self.work_open(label);}
@@ -526,6 +530,7 @@ impl App {
                                     if show{self.work.reveal=false;}
                                     if (show||self.focus_rect==Some(r.rect)) && !ui.clip_rect().contains_rect(r.rect){r.scroll_to_me(Some(Align::Center));}
                                 }
+                                if !self.page_visible("文件夹"){return;}
                                 ui.add(Separator::default().spacing(if c.screen_rect().height()<600. {2.} else {6.}));
                                 let mut folder = None;
                                 let key = ui.id().with("folders-open");
@@ -578,6 +583,7 @@ impl App {
                             ("相册管理", "\u{e713}"),
                             ("使用教程", "\u{e897}"),
                         ] {
+                            if !self.page_visible(name){continue;}
                             let btn = chip(self.aurora,u, &format!("{ic}     {name}"), false);
                             if name=="使用教程" && self.bench.is_some(){
                                 u.ctx().data_mut(|d|d.insert_temp(Id::new("help-rect"),btn.rect));
@@ -947,7 +953,7 @@ impl App {
         }
         if self.mode == Visual {
             u.horizontal_wrapped(|ui| {
-                if ui.button("图片文字").on_hover_text("识别和搜索截图、票据和文档").clicked(){self.work_open("资料库");}
+                if self.page_visible("资料库") && ui.button("图片文字").on_hover_text("识别和搜索截图、票据和文档").clicked(){self.work_open("资料库");}
                 let r = search_field(ui, &mut self.visual, "例如 猫、海边、合照", 228.);
                 self.mark("描述", r.rect + Margin::from(ui.spacing().button_padding));
                 if (ui.button("画面搜索").clicked()
@@ -972,7 +978,7 @@ impl App {
         }
         if self.mode != Visual && (!self.folder.is_empty() || !self.album.is_empty()) {
             u.horizontal(|ui| {
-                if ui.button("在这里搜画面").clicked() {
+                if self.page_visible("画面搜索") && ui.button("在这里搜画面").clicked() {
                     self.mode = Visual;
                     self.rebuild()
                 }

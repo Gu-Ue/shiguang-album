@@ -4,8 +4,20 @@ package org.shiguang.album;
 final class HomeSwipe {
  private HomeSwipe(){}
  static int target(int current,float dx){
-  int next=current+(dx<0?1:-1);
-  return dx==0||next<0||next>4?-1:next;
+  return target(current,dx,ALL);
+ }
+ static final int ALL=31;
+ static int valid(int pages){return pages>0&&pages<=ALL?pages:ALL;}
+ static boolean shown(int pages,int slot){return slot>=0&&slot<5&&(pages&(1<<slot))!=0;}
+ static int first(int pages){return Integer.numberOfTrailingZeros(valid(pages));}
+ static int position(int pages,int slot){
+  return shown(pages,slot)?Integer.bitCount(pages&((1<<slot)-1)):-1;
+ }
+ static int target(int current,float dx,int pages){
+  if(dx==0||!shown(pages,current))return -1;
+  int direction=dx<0?1:-1;
+  for(int i=current+direction;i>=0&&i<5;i+=direction)if(shown(pages,i))return i;
+  return -1;
  }
  static boolean commit(float fraction,int width,float density,long elapsedMs){
   if(width<=0||density<=0)return false;

@@ -172,4 +172,35 @@ public class PromptTest {
   m.tab=4;option.bind(4);assertEquals("4 列，已选",option.getContentDescription());
  }
 
+ @Test public void visibleNavigationKeepsStableSlotsAndEscapeRoute(){
+  m.manage();idle();m.pageSettings();
+  ArrayList<CheckBox> boxes=new ArrayList<>();collect(card(),boxes);
+  assertEquals(5,boxes.size());
+  for(CheckBox box:boxes)box.setChecked(false);
+  assertFalse(card().positive.isEnabled());
+  boxes.get(0).performClick();boxes.get(3).performClick();card().positive.performClick();idle();
+  assertEquals(9,m.homePages);assertEquals(0,m.deck.slot);
+  assertEquals(2,m.filters.getChildCount());assertTrue(m.destination(0).isSelected());
+  assertEquals(View.VISIBLE,m.settingsLink.getVisibility());
+  m.destination(3).performClick();idle();assertEquals(6,m.tab);assertEquals(3,m.deck.slot);
+  m.settingsLink.performClick();idle();assertEquals(4,m.deck.slot);
+  m.pageSettings();card().neutral.performClick();card().positive.performClick();idle();
+  assertEquals(31,m.homePages);assertEquals(5,m.filters.getChildCount());
+ }
+ @Test public void everyLayoutHasValidTutorialAndHome(){
+  for(int pages=1;pages<=31;pages++){
+   m.manage();m.savePages(pages);m.deck.open(m.home());idle();
+   assertEquals(Integer.bitCount(pages),m.filters.getChildCount());
+   assertTrue(m.visiblePage(m.deck.slot));
+   assertEquals(pages,m.readPages("homePages"));
+   Main.Guide guide=m.new Guide();assertTrue(guide.tips.length>0);
+   for(Main.Guide.Tip tip:guide.tips){
+    if(!m.visiblePage(2))assertNotEquals("按人物浏览",tip.title);
+    if(!m.visiblePage(3))assertNotEquals("取消保留",tip.title);
+    if(tip.title.equals("按人物浏览")||tip.title.equals("取消保留"))
+     assertNotNull(tip.target.get());
+   }
+   assertEquals(Integer.bitCount(pages)>1?View.VISIBLE:View.GONE,m.filters.getVisibility());
+  }
+ }
 }

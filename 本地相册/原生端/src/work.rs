@@ -163,6 +163,7 @@ impl App {
         self.post("studio", data)
     }
     pub fn work_open(&mut self, name: &str) {
+        if !self.page_visible(name){self.say("可在相册管理的页面显示中恢复此入口");return;}
         match name {
             "重复与连拍" | "精选回忆" => {
                 self.work_scope(name,json!({"mode":name}));
@@ -1011,7 +1012,7 @@ impl App {
             });
     }
     pub fn section_help(&mut self,u:&mut Ui){
-        if u.button(if self.work.tip>0 {"收起教程"} else {"使用教程"}).clicked(){
+        if self.page_visible("使用教程") && u.button(if self.work.tip>0 {"收起教程"} else {"使用教程"}).clicked(){
             self.work.tip=if self.work.tip==0 {1}else{0};
         }
     }

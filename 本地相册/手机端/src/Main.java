@@ -407,20 +407,80 @@ public class Main extends Activity {
   heading.setTextSize(side?22:26);
  }
  int renderedTab=-1,renderedSlot=-1;
+ int homePages=HomeSwipe.ALL;
+ static final String[] DESTINATIONS={"照片","相册","人物","保留","管理"};
+ boolean visiblePage(int i){return HomeSwipe.shown(homePages,i);}
+ int home(){return HomeSwipe.first(homePages);}
+ View destination(int i){return filters.getChildAt(HomeSwipe.position(homePages,i));}
+ int readPages(String key){
+  Object raw=getSharedPreferences(LOOK,0).getAll().get(key);
+  return raw instanceof Integer?HomeSwipe.valid((int)raw):HomeSwipe.ALL;
+ }
+ void savePages(int value){
+  if(value<1||value>HomeSwipe.ALL||selection.active||viewer!=null)return;
+  if(value==homePages)return;
+  getSharedPreferences(LOOK,0).edit().putInt("homePages",value).putInt("previousPages",homePages).apply();
+  homePages=value;
+  renderedTab=renderedSlot=-1;
+  for(int i:new int[]{1,2,4})deck.stale[i]=true;
+  deck.open(visiblePage(deck.slot)?deck.slot:home());
+  nav();
+ }
+ void pageSettings(){
+  if(activeCard!=null)return;
+  LinearLayout body=row(true);pad(body,18,4);
+  Prompt.line(this,body,"仅改变本机导航。隐藏人物或保留不会删除分组，也不会取消原件保护。",muted,false);
+  LinearLayout choices=Prompt.group(this,body);
+  CheckBox[] boxes=new CheckBox[5];
+  TextView preview=text("",14,green,true);pad(preview,2,10);
+  PromptCard dialog=new PromptCard(this,"页面显示",body,"恢复默认",()->{
+   for(CheckBox box:boxes)box.setChecked(true);
+  },"取消","保存",null);
+  Runnable update=()->{
+   StringJoiner labels=new StringJoiner("  ·  ");int count=0;
+   for(int i=0;i<5;i++)if(boxes[i].isChecked()){labels.add(DESTINATIONS[i]);count++;}
+   dialog.positive.setEnabled(count>0);
+   preview.setText(count==0?"至少保留一个主页":labels.toString()+(boxes[4].isChecked()?"":"\n可从标题栏「设置」找回管理"));
+  };
+  for(int i=0;i<5;i++){
+   CheckBox box=Prompt.check(this);boxes[i]=box;box.setText(DESTINATIONS[i]);
+   box.setChecked(visiblePage(i));box.setOnCheckedChangeListener((b,on)->update.run());
+   choices.addView(box,-1,-2);
+  }
+  body.addView(preview,-1,-2);
+  if(getSharedPreferences(LOOK,0).contains("previousPages")){
+   TextView undo=button("撤销上次设置",false,()->{
+    int prev=readPages("previousPages");
+    for(int i=0;i<5;i++)boxes[i].setChecked(HomeSwipe.shown(prev,i));
+   });body.addView(undo,-1,-2);
+  }
+  dialog.positive.setOnClickListener(v->{
+   int pages=0;for(int i=0;i<5;i++)if(boxes[i].isChecked())pages|=1<<i;
+   if(pages!=0){dialog.dismiss();savePages(pages);}
+  });
+  update.run();dialog.show();
+ }
+ TextView settingsShortcut(){
+  TextView gear=button("设置",false,this::manage);
+  gear.setContentDescription("设置，打开相册管理");gear.setTextSize(14);pad(gear,8,5);
+  gear.setMinimumHeight(dp(44));return gear;
+ }
  // Rounded touch feedback stays in the navigation control. Nothing runs on the photo grid.
  RippleDrawable touchSurface(int base,int radius){
   return new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),
     fill(base,radius),fill(white,radius));
  }
  void nav(){
-  if(renderedSlot==deck.current()&&renderedTab==tab&&filters.getChildCount()==5)return;
-  final boolean build=renderedTab<0||filters.getChildCount()!=5;
+  int count=Integer.bitCount(homePages);
+  if(renderedSlot==deck.current()&&renderedTab==tab&&filters.getChildCount()==count)return;
+  final boolean build=renderedTab<0||filters.getChildCount()!=count;
   renderedTab=tab;renderedSlot=deck.current();
   if(build){
    filters.removeAllViews();
-   String[] labels={"照片","相册","人物","保留","管理"};
+   String[] labels=DESTINATIONS;
    boolean side=shortWide();
    for(int i=0;i<5;i++){
+    if(!visiblePage(i))continue;
     final int slot=i;
     LinearLayout dest=row(!side);dest.setGravity(Gravity.CENTER);
     dest.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),
@@ -434,8 +494,10 @@ public class Main extends Activity {
     add(filters,dest,0,side?dp(46):lineHeight(54,13,32),1,2);
    }
   }
-  int current=deck.current();
-  for(int i=0;i<5;i++){
+  int current=HomeSwipe.position(homePages,deck.current());
+  if(!selection.active&&deck.detail<0)filters.setVisibility(count>1&&current>=0?View.VISIBLE:View.GONE);
+  settingsLink.setVisibility(visiblePage(4)||deck.detail>=0?View.GONE:View.VISIBLE);
+  for(int i=0;i<count;i++){
    LinearLayout dest=(LinearLayout)filters.getChildAt(i);
    boolean active=current==i;
    if(!build && active==dest.isSelected())continue;
@@ -446,7 +508,7 @@ public class Main extends Activity {
    label.setTextColor(active?(aurora?white:green):muted);
    label.setTypeface(active?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
   }
-  ((Motion.Dock)filters).select(current,build);
+  ((Motion.Dock)filters).select(Math.max(0,current),build);
   if(aurora&&light!=null&&!build&&deck.mainGrid())light.flash();
   heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
   extra.setVisibility(tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
@@ -505,6 +567,7 @@ public class Main extends Activity {
    switchSkin(next);
   });
  }
+ TextView settingsLink;
  void manage(){deck.open(4);}
  View managementHome(){
   ScrollView scroll=new ScrollView(this){
@@ -525,13 +588,18 @@ public class Main extends Activity {
   body.addView(linkCard,linkParams);
   TextView wifi=button("Wi-Fi 增量备份  ›",false,()->new Wireless(this).dialog());
   wifi.setMinimumHeight(dp(48));add(body,wifi,-1,-2,0,4);
+  LinearLayout navigation=section(body,"导航");
+  toolRow(navigation,"页面显示",this::pageSettings);
   appearancePicker(body);
   LinearLayout safe=section(body,"手机空间");
-  toolRow(safe,"手机保留",()->deck.open(3));toolRow(safe,"疑似证件",()->{deck.open(3);go(5);});toolRow(safe,"释放空间",this::spaceDialog);
+  if(visiblePage(3)){
+   toolRow(safe,"手机保留",()->deck.open(3));toolRow(safe,"疑似证件",()->{deck.open(3);go(5);});
+  }
+  toolRow(safe,"释放空间",this::spaceDialog);
   LinearLayout link=section(body,"离线浏览");
   toolRow(link,"导入离线包",this::pick);
   LinearLayout help=section(body,"使用帮助");
-  toolRow(help,"使用教程",()->{deck.open(0);root.post(this::tour);});
+  toolRow(help,"使用教程",()->{deck.open(home());root.post(this::tour);});
   return scroll;
  }
  void startSelection(int first){
@@ -543,7 +611,7 @@ public class Main extends Activity {
  void stopSelection(){
   if(!selection.active)return;((PinchGrid)grid).endDrag(false);selection.end();
   selectionTop.setVisibility(View.GONE);selectionBottom.setVisibility(View.GONE);
-  head.setVisibility(View.VISIBLE);strip.setVisibility(View.VISIBLE);filters.setVisibility(deck.detail<0?View.VISIBLE:View.GONE);
+  head.setVisibility(View.VISIBLE);strip.setVisibility(View.VISIBLE);filters.setVisibility(deck.detail<0&&Integer.bitCount(homePages)>1?View.VISIBLE:View.GONE);
   if(!q.isEmpty()){find.setVisibility(View.VISIBLE);findButton.setText("收起");updateTimes();}
   adapter.updateVisible();
  }
@@ -620,6 +688,7 @@ public class Main extends Activity {
   if(aurora)bar.setBackground(new Aurora(this,night,light.field));
   TextView title=text(label,shortWide()?22:26,fg,true);title.setSingleLine();
   add(bar,title,0,lineHeight(46,15,12),1,0);
+  if(!visiblePage(4))bar.addView(label.equals("相册管理")?button("返回",false,()->deck.open(home())):settingsShortcut());
   LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
   params.setMargins(-dp(16),0,-dp(16),dp(8));
   body.setClipToPadding(false);body.addView(bar,params);
@@ -668,8 +737,10 @@ public class Main extends Activity {
   super.onCreate(b);
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
+  homePages=readPages("homePages");
   buildHome(savedBrowse==null);
   if(savedBrowse!=null&&savedBrowse.slot==4)deck.restore(4,-1);
+  else if(!visiblePage(0))deck.open(home());
   setContentView(root);
   filter();
   jobs.execute(()->{
@@ -727,6 +798,7 @@ public class Main extends Activity {
   backHome=button("‹",false,()->deck.open(deck.detail));backHome.setContentDescription("返回上一级");
   pad(backHome,0,0);backHome.setTextSize(26);backHome.setVisibility(View.GONE);add(head,backHome,dp(42),dp(44),0,0);
   heading=text("时光相册",26,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
+  settingsLink=settingsShortcut();settingsLink.setVisibility(View.GONE);head.addView(settingsLink);
   findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(aurora?(night?0xea181c38:0xeaffffff):Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
   chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));if(aurora)chooseButton.setTextColor(white);pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);deck.timeline.addView(head);
   selectionTop=row(false);pad(selectionTop,16,8);selectionTop.setVisibility(View.GONE);
@@ -3331,7 +3403,7 @@ public class Main extends Activity {
  void endTour(){
   if(guide!=null){Guide old=guide;guide=null;if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
  }
- @Override public void onBackPressed(){if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=0||tab!=0)deck.open(0);else super.onBackPressed();}
+ @Override public void onBackPressed(){if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=home()||deck.mainGrid()&&tab!=(home()==3?6:0))deck.open(home());else super.onBackPressed();}
  class Guide extends FrameLayout{
   int step;
   final class Tip {
@@ -3341,8 +3413,9 @@ public class Main extends Activity {
     this.title=title;this.description=description;this.target=target;
    }
   }
-  final int newsCount=9;
-  final Tip[] tips={
+  int newsCount=9;
+  final Tip[] tips;
+  final Tip[] allTips={
    new Tip("把几年的照片放进一屏","跨照片双指捏合，或点「列」。8 至 12 列按月，16 和 20 列按年。12 列以上轻点小图，会展开到 5 列并框出刚才的位置。多选时轻点仍是勾选。",()->colButton),
    new Tip("按年、月、日找照片","点「列」可以切换年、月、日，也可以直接点年份或月份标题逐级展开。长截图看不全，点「显示完整照片」。搜索里点「近7天」可保留已经输入的地点。",()->colButton),
    new Tip("捏小照片，回到网格","在 1 到 6 列的同一张缩略图上双指张开，进入大图。双指往里捏，先恢复全图。继续捏小或下拉可回网格。双指转动可旋转 90°。上滑详情可镜像或复位，不改原图。",this::photoTarget),
@@ -3352,16 +3425,16 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","左右滑动切换主页。相册和人物页可双指捏合增加列数，张开放大，也可点右上角选列数。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->filters.getChildAt(4)),
+   new Tip("相册管理","在「页面显示」里选择主页。左右滑动只经过显示的页面。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
-   new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),
-   new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑上操作。",()->filters.getChildAt(2)),
+   new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->destination(1)),
+   new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑上操作。",()->destination(2)),
    new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months),
    new Tip("批量保留","长按照片后滑动连选，滑回可缩短范围，靠近上下边缘自动滚动。从已选照片起滑可取消一段。也可先点「选择」再横滑。",()->chooseButton),
-   new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->filters.getChildAt(3)),
-   new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->filters.getChildAt(4)),
-   new Tip("核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。",()->filters.getChildAt(4)),
+   new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->destination(3)),
+   new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->destination(4)),
+   new Tip("核对后释放空间","在「管理 → 释放空间」检查备份，再选择日期和类别。请复核证件，继续并在系统确认后会永久删除选中的手机原件。",()->destination(4)),
    new Tip("看原图和视频","轻点照片隐藏或显示按钮，左右滑动翻页。查看电脑上的原图或播放视频，需要先连上电脑。离线时仍然可以浏览已同步的预览。",this::photoTarget)
   };
   LinearLayout card=row(true);
@@ -3369,9 +3442,23 @@ public class Main extends Activity {
   TextView counter=text("",13,green,true),heading=text("",20,fg,true),body=text("",15,fg,false),prev,next,chapter;
   Guide(){
    super(Main.this);setClickable(true);setWillNotDraw(false);
+   ArrayList<Tip> list=new ArrayList<>();
+   final int[] target={-1,-1,-1,-1,-1,-1,-1,-1,-1,4,-1,-1,1,2,-1,-1,3,4,4,-1};
+   for(int i=0;i<allTips.length;i++){
+    int id=target[i];
+    if(id>=0&&(!visiblePage(id)||Integer.bitCount(homePages)==1))continue;
+    if(!visiblePage(0)&&(id<0||id==1))continue;
+    list.add(allTips[i]);
+   }
+   if(!visiblePage(0)){
+    newsCount=0;
+    list.add(0,new Tip("页面显示","在管理中显示或隐藏主页。只保留一页时不显示底栏。隐藏管理后可以点标题栏的设置找回。",()->deck.pages[deck.slot]));
+   }
+   tips=list.toArray(new Tip[0]);
    card.setBackground(fill(surface,22));pad(card,16,12);
    LinearLayout top=row(false);add(top,counter,0,-2,1,0);
    chapter=button("看基础",false,()->page(step<newsCount?newsCount:0));
+   if(newsCount==0)chapter.setVisibility(GONE);
    chapter.setTextSize(14);pad(chapter,8,5);
    int barHeight=lineHeight(40,14,10);
    add(top,chapter,-2,barHeight,0,3);

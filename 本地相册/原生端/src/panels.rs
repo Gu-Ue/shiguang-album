@@ -49,7 +49,7 @@ pub(crate) fn mark(u: &mut Ui, aurora: bool, danger: bool) {
 fn panel_width(kind: &str, screen: f32) -> f32 {
     let preferred: f32 = match kind {
         "标签与备注" => 716.,
-        "相册管理" | "跨设备删除同步" | "连接手机" | "备份与恢复" => 618.,
+        "页面显示" | "相册管理" | "跨设备删除同步" | "连接手机" | "备份与恢复" => 618.,
         "索引与组件" | "导出" | "保存智能相册" | "照片信息" | "人物修正" => 562.,
         _ => 480.,
     };
@@ -614,6 +614,7 @@ impl App {
             extra: if k=="保存智能相册" {self.search.clone()} else {String::new()},
             ..Default::default()
         };
+        if k=="页面显示" {self.dialog.targets=self.hidden.clone();}
         if k=="标签与备注" {self.init_editor();}
     }
     fn choose_people(&mut self, u: &mut Ui, kind: &str) -> bool {
@@ -1172,9 +1173,15 @@ impl App {
      }
      u.painter().add(mesh);
  }
- toolbar(u,|u|{panel_title(u,&k,self.aurora,danger);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}});});
+ toolbar(u,|u|{panel_title(u,&k,self.aurora,danger);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}
+     if k=="页面显示" {
+         if u.add_enabled(self.busy.is_empty()&&self.selection.is_empty()&&self.view.is_none(),primary(u,"保存显示",false)).clicked(){
+             self.apply_pages(self.dialog.targets.clone());close=true;
+         }
+     }
+ });});
  u.separator();
- let scroll = crate::work::panel(&k) || matches!(k.as_str(),"连接手机"|"照片信息"|"相册管理"|"跨设备删除同步");
+ let scroll = crate::work::panel(&k) || matches!(k.as_str(),"连接手机"|"照片信息"|"页面显示"|"相册管理"|"跨设备删除同步");
  u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.phone_tab;let history_key=self.history.page_key.clone();let mut body=|u:&mut Ui|{
  u.set_width(if scroll {width-13.} else {width});
  let count=self.dialog.ids.len();
@@ -1241,8 +1248,36 @@ impl App {
  }
  if self.busy=="cross-review"{u.spinner();u.label("正在核对，请勿拔出设备…");}
  },
+ "页面显示"=>{
+     use crate::navigation::OPTIONAL;
+     u.strong("全部照片、我的相册和相册管理始终显示");
+     u.weak("只更改本机侧栏。收藏、证件保护和现有连接仍然有效。");
+     for (group,range) in [("图库",0..6),("整理与来源",6..11),("设备与帮助",11..13)] {
+         section(u,group,|u|{
+             u.horizontal_wrapped(|u|{
+                 let width=((u.available_width()-18.)/2.).max(121.);
+                 for &(id,label) in &OPTIONAL[range] {
+                     let mut on=!self.dialog.targets.contains(id);
+                     if u.add_sized([width,34.],Checkbox::new(&mut on,label)).changed(){
+                         if on {self.dialog.targets.remove(id);} else {self.dialog.targets.insert(id.into());}
+                     }
+                 }
+             });
+         });
+     }
+     u.weak(format!("侧栏将显示 {} 项。回收站与连接控制也可在管理中找到。",16-self.dialog.targets.len()));
+     u.horizontal_wrapped(|u|{
+         if u.button("恢复默认").clicked(){self.dialog.targets=crate::navigation::read_hidden(&Value::Null);}
+         if let Some(old)=&self.previous_pages{
+             if u.button("撤销上次设置").clicked(){self.dialog.targets=old.clone();}
+         }
+
+     });
+     if !self.selection.is_empty()||self.view.is_some(){u.weak("请先完成多选或关闭预览，原选择会保留。");}
+ },
  "相册管理"=>{
  u.horizontal(|u|{
+     if u.button("页面显示  ›").clicked(){self.dialog("页面显示");}
      u.strong(format!("{} 项", self.photos.len()));
      u.colored_label(muted(u),fmt_size(self.photos.iter().map(|p|p.size).sum()));
  });
@@ -1256,7 +1291,9 @@ impl App {
      });
      u.horizontal_wrapped(|u|{
          let size=vec2(((u.available_width()-21.)/3.).floor().max(126.),40.);
+         if !self.page_visible("连接手机") && u.button("连接与停止接收").clicked(){self.dialog("连接手机");self.phone_cmd("status");}
          for label in ["备份与恢复","索引与组件","日期修复"]{
+             if !self.page_visible(label){continue;}
              if u.add_sized(size,Button::new(label)).clicked(){self.work_open(label);}
          }
      });

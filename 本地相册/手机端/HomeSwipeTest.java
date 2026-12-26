@@ -16,6 +16,18 @@ public class HomeSwipeTest {
    check(HomeSwipe.commit(.18f,360*scale,scale,70));
    check(!HomeSwipe.commit(.09f,360*scale,scale,20));
   }
-  System.out.println("HomeSwipe OK");
+  check(HomeSwipe.valid(0)==31&&HomeSwipe.valid(-1)==31&&HomeSwipe.valid(63)==31);
+  for(int mask=1;mask<=31;mask++){
+   int last=-1,pos=0;
+   for(int slot=0;slot<5;slot++){
+    if((mask&(1<<slot))==0){check(HomeSwipe.position(mask,slot)==-1);continue;}
+    check(HomeSwipe.position(mask,slot)==pos++);
+    if(last==-1)check(HomeSwipe.first(mask)==slot);
+    else check(HomeSwipe.target(last,-1,mask)==slot);
+    check(HomeSwipe.target(slot,1,mask)==last);last=slot;
+   }
+   check(HomeSwipe.target(last,-1,mask)==-1);
+  }
+  System.out.println("HomeSwipe OK 31 configurations");
  }
 }

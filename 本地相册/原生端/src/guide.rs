@@ -90,7 +90,14 @@ impl App {
             self.focus_rect = Some(rect);
         }
     }
+    fn guide_steps(&self)->Vec<usize>{
+        STEPS.iter().enumerate().filter_map(|(i,(key,_,_))|{
+            let label=match *key {"描述"=>"画面搜索",other=>other};
+            self.page_visible(label).then_some(i+1)
+        }).collect()
+    }
     pub fn begin_guide(&mut self) {
+        if !self.page_visible("使用教程"){return;}
         if !self.ready || !self.busy.is_empty() {
             self.say("请等当前操作完成后再打开教程");
             return;
@@ -114,6 +121,10 @@ impl App {
         self.visit(1);
     }
     pub fn visit(&mut self, step: usize) {
+        let order=self.guide_steps();
+        let step=if step==0 {0} else if step<self.tour {
+            order.iter().copied().rev().find(|&x|x<=step).unwrap_or(self.tour)
+        }else{order.iter().copied().find(|&x|x>=step).unwrap_or(0)};
         let page = step.saturating_sub(NEWS);
         if self.view.is_some() && (11..=14).contains(&page) {
             self.details = false;
@@ -192,6 +203,11 @@ impl App {
     pub fn guide(&mut self, c: &Context) {
         let i = self.tour;
         let (key, title, body) = STEPS[i - 1];
+        let body=if !self.page_visible("资料库")&&key=="组合筛选" {
+            "点「搜索」组合地点、照片类型与收藏状态。可将条件保存为智能相册。"
+        }else{body};
+        let order=self.guide_steps();
+        let pos=order.partition_point(|&k|k<=i);
         let screen = c.screen_rect();
         let target = self
             .focus_rect
@@ -248,7 +264,7 @@ impl App {
                 u.set_width(422.);
                 u.spacing_mut().item_spacing = vec2(7., 12.);
                 crate::ui::toolbar(u, |u| {
-                    u.weak(format!("使用教程    {i} / {}", STEPS.len()));
+                    u.weak(format!("使用教程    {pos} / {}", order.len()));
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         if u.button("退出教程").clicked() {
                             go = 0
@@ -259,13 +275,15 @@ impl App {
                         }
                     });
                 });
-                u.add(ProgressBar::new(i as f32 / STEPS.len() as f32).desired_height(4.));
+                u.add(ProgressBar::new(pos as f32 / order.len() as f32).desired_height(4.));
                 u.horizontal(|u| {
                     u.spacing_mut().button_padding = vec2(8., 5.);
                     let active = CHAPTERS.iter().rposition(|(_, n)| *n <= i).unwrap();
                     for (j, (name, step)) in CHAPTERS.iter().enumerate() {
+                        let end=CHAPTERS.get(j+1).map_or(STEPS.len()+1,|x|x.1);
+                        let Some(&first)=order.iter().find(|&&x|x>=*step&&x<end) else {continue};
                         if u.selectable_label(j == active, *name).clicked() {
-                            go = *step
+                            go = first
                         }
                     }
                 });
@@ -282,13 +300,13 @@ impl App {
                     }
                 });
                 crate::ui::toolbar(u, |u| {
-                    if u.add_enabled(i > 1, Button::new("上一步")).clicked() {
+                    if u.add_enabled(pos > 1, Button::new("上一步")).clicked() {
                         go = i - 1
                     }
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         if super::panels::action(
                             u,
-                            if i == STEPS.len() {
+                            if pos == order.len() {
                                 "完成"
                             } else {
                                 "下一步"

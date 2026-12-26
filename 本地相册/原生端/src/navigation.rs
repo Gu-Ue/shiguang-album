@@ -29,7 +29,51 @@ pub struct Navigation {
     forward: Vec<Page>,
 }
 
+// Preferences use stable ids. Labels and positions may change independently.
+pub(super) const OPTIONAL: [(&str,&str);13] = [
+    ("favorites","个人收藏"),("video","视频"),("documents","疑似证件"),("people","人物"),
+    ("visual","画面搜索"),("trash","回收站"),("reference","资料库"),("duplicates","重复与连拍"),
+    ("dates","日期修复"),("memories","精选回忆"),("folders","文件夹"),
+    ("phone","连接手机"),("help","使用教程"),
+];
+pub(super) fn read_hidden(v:&Value)->HashSet<String>{
+    let Some(list)=v.as_array() else {return HashSet::from(["trash".to_owned()])};
+    OPTIONAL.iter().filter(|(id,_)|list.iter().any(|k|k.as_str()==Some(id)))
+        .map(|(id,_)|id.to_string()).collect()
+}
+fn visible(hidden:&HashSet<String>,label:&str)->bool{
+    !OPTIONAL.iter().any(|(id,name)|*name==label && hidden.contains(*id))
+}
+fn allowed(hidden:&HashSet<String>,r:&Route)->bool{
+    (r.folder.is_empty()||visible(hidden,"文件夹"))
+        && visible(hidden,&r.scope)
+        && NAV.iter().all(|(mode,label,_)|r.mode!=*mode||visible(hidden,label))
+}
+
+#[test]
+fn optional_routes_preserve_fixed_pages_and_ignore_unknown_ids(){
+    assert_eq!(read_hidden(&Value::Null),HashSet::from(["trash".to_owned()]));
+    for mask in 0..(1<<OPTIONAL.len()){
+        let mut ids=vec!["unknown","all","albums","settings"];
+        for (i,(id,_)) in OPTIONAL.iter().enumerate(){if mask&(1<<i)!=0{ids.push(id);}}
+        let hidden=read_hidden(&json!(ids));
+        for name in ["全部照片","我的相册","相册管理"]{assert!(visible(&hidden,name));}
+        for (i,(_,label)) in OPTIONAL.iter().enumerate(){assert_eq!(visible(&hidden,label),mask&(1<<i)==0);}
+    }
+}
+
 impl App {
+    pub(super) fn page_visible(&self,label:&str)->bool{visible(&self.hidden,label)}
+    pub(super) fn apply_pages(&mut self,hidden:HashSet<String>){
+        if self.hidden==hidden{return;}
+        self.previous_pages=Some(std::mem::replace(&mut self.hidden,hidden));
+        self.nav.back.retain(|p|allowed(&self.hidden,&p.route));
+        self.nav.forward.retain(|p|allowed(&self.hidden,&p.route));
+        if !allowed(&self.hidden,&self.route()) { self.go(All); }
+        self.save_settings();
+        self.say("页面显示已更新，可在相册管理中撤销");
+    }
+
     pub(super) fn show_similar(&mut self, data: &Value) {
         let Some(p) = self.view
             .and_then(|j| self.filtered.get(j))
@@ -89,6 +133,7 @@ impl App {
         }
     }
     fn restore_page(&mut self, v: Page) {
+        if !allowed(&self.hidden,&v.route){self.go(All);return;}
         self.close_view();
         self.work.clear_scope();
         if matches!(v.rule["mode"].as_str(),Some("重复与连拍"|"精选回忆")) {

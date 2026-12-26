@@ -355,6 +355,8 @@ struct App {
     guide_video: bool,
     brand: TextureHandle,
     light_field: TextureHandle,
+    hidden: HashSet<String>,
+    previous_pages: Option<HashSet<String>>,
     aurora: bool,
     searching: bool,
     mode: Mode,
@@ -475,6 +477,8 @@ impl App {
         let mut a = Self {
             brand,
             light_field:aurora::texture(c),
+            hidden:navigation::read_hidden(&pref["hiddenPages"]),
+            previous_pages:None,
             aurora:!flag(&pref["classic"]),
             searching: false,
             client,
@@ -664,7 +668,7 @@ impl App {
     }
     fn save_settings(&self) {
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"classic":!self.aurora,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
+            let _=fs::write(prefs(),json!({"hiddenPages":self.hidden,"classic":!self.aurora,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {
