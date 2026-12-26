@@ -105,8 +105,10 @@ class Control(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = patch.dict(os.environ, LOCALAPPDATA=tmp.name, ALBUM_ROOT=tmp.name,
-                         ALBUM_DATA=str(Path(tmp.name) / "data"))
+        # Match app.py even when Windows gives the runner an 8.3 TEMP alias.
+        base = Path(tmp.name).resolve(strict=True)
+        env = patch.dict(os.environ, LOCALAPPDATA=str(base), ALBUM_ROOT=str(base),
+                         ALBUM_DATA=str(base / "data"))
         env.start()
         self.addCleanup(env.stop)
         self.dir = wake.folder()
