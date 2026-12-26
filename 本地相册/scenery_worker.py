@@ -45,6 +45,25 @@ WEIGHT_NAME = "realesr-general-x4v3.pth"
 HALO = 44  # 34 convolutions plus resampling, contrast and luminance filters
 MAX_PIXELS = 12_000_000
 NO_SPACE = 43
+TOO_LARGE, ANIMATED, TRANSPARENT, COLOR, DECODE, REGION, MEMORY, ACCESS = range(44, 52)
+# Only fixed diagnostics cross the worker boundary. Never expose image paths or tracebacks.
+ERRORS = {
+    NO_SPACE: "电脑临时空间不足，请释放磁盘空间后重试",
+    TOO_LARGE: "原图超过 1200 万像素，请选择较小的图片",
+    ANIMATED: "暂不支持动图，请先另存为静态图片",
+    TRANSPARENT: "图片有透明像素，请先在副本中填充背景",
+    COLOR: "暂不支持这种色彩模式，请使用 RGB 图片",
+    DECODE: "无法解码原图，请检查文件是否完整，支持 JPEG、PNG 和 WebP",
+    REGION: "选区超出原图范围，请重新选区",
+    MEMORY: "电脑可用内存不足，请释放内存后重试",
+    ACCESS: "无法读写增强文件，请检查文件权限和可用空间",
+}
+
+
+class InputError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(ERRORS[code])
 
 
 def _box(size, region):
@@ -56,10 +75,10 @@ def _box(size, region):
         or len(region) != 4
         or any(type(x) is not int for x in region)
     ):
-        raise ValueError("无效的预览区域")
+        raise InputError(REGION)
     x, y, r, b = region
     if not (0 <= x < r <= w and 0 <= y < b <= h):
-        raise ValueError("预览区域超出图片范围")
+        raise InputError(REGION)
     return x, y, r, b
 
 
@@ -68,16 +87,30 @@ def _image(path, key, version):
     with path.open("rb") as f:
         if fv.version(key, os.fstat(f.fileno())) != version:
             raise ValueError("源文件已变化")
-        with Image.open(f, formats=["PNG", "JPEG", "WEBP"]) as im:
-            if (
-                im.width * im.height > MAX_PIXELS
-                or getattr(im, "is_animated", False)
-                or im.mode not in ("RGB", "L")
-                or "transparency" in im.info
-            ):
-                raise ValueError("不支持的尺寸、色彩模式或动画图片")
-            rgb = ImageOps.exif_transpose(im).convert("RGB")
-            rgb.info.clear()
+        try:
+            with Image.open(f, formats=["PNG", "JPEG", "WEBP"]) as im:
+                if im.width * im.height > MAX_PIXELS:
+                    raise InputError(TOO_LARGE)
+                if getattr(im, "is_animated", False):
+                    raise InputError(ANIMATED)
+                if im.mode not in ("RGB", "L", "RGBA", "LA", "P", "1"):
+                    raise InputError(COLOR)
+                # A screenshot may have an alpha channel or an unused transparent
+                # palette entry. Only reject transparency actually used in the image.
+                oriented = ImageOps.exif_transpose(im)
+                if "A" in oriented.getbands() or "transparency" in oriented.info:
+                    rgba = oriented if oriented.mode == "RGBA" else oriented.convert("RGBA")
+                    if rgba.getchannel("A").getextrema() != (255, 255):
+                        raise InputError(TRANSPARENT)
+                    oriented = rgba
+                rgb = oriented.convert("RGB")
+                rgb.info.clear()
+        except InputError:
+            raise
+        except Image.DecompressionBombError as exc:
+            raise InputError(TOO_LARGE) from exc
+        except (OSError, SyntaxError, ValueError, EOFError) as exc:
+            raise InputError(DECODE) from exc
     fv.check(path, key, version)
     return rgb
 
@@ -203,9 +236,9 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
                 if e.returncode == UNAVAILABLE and method != "basic":
                     notice = "模型或运行环境不可用，已使用基础轻锐化"
                     continue
-                if e.returncode == NO_SPACE:
-                    raise OSError("临时空间不足，未生成预览") from e
-                raise ValueError("增强失败，请检查图片、尺寸和预览区域") from e
+                if e.returncode in ERRORS:
+                    raise ValueError(ERRORS[e.returncode]) from e
+                raise ValueError(f"增强进程异常退出（代码 {e.returncode}），请重试") from e
             fv.check_cache(dest)
             with Image.open(dest, formats=["PNG"]) as im:
                 if im.mode != "RGB" or im.width * im.height > MAX_PIXELS * 4:
@@ -224,7 +257,9 @@ if __name__ == "__main__":
 
     try:
         raise SystemExit(_child(_job))
+    except InputError as exc:
+        raise SystemExit(exc.code)
+    except MemoryError:
+        raise SystemExit(MEMORY)
     except OSError as exc:
-        if exc.errno == errno.ENOSPC:
-            raise SystemExit(NO_SPACE)
-        raise
+        raise SystemExit(NO_SPACE if exc.errno == errno.ENOSPC else ACCESS)

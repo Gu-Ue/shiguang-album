@@ -97,6 +97,68 @@ class WorkerTests(TestCase):
             self.assertEqual(im.size, (62, 124))
             self.assertFalse(im.getexif())
 
+    def refresh(self):
+        self.version = worker.fv.version("test", self.path.stat())
+
+    def test_opaque_screenshots_match_rgb_and_keep_original_file(self):
+        rgb = Image.linear_gradient("L").resize((91, 134)).convert("RGB")
+        rgb.save(self.path)
+        self.refresh()
+        expected, _, _ = self.run_preview(pair=True)
+        for mode in ("RGBA", "LA", "P"):
+            with self.subTest(mode=mode):
+                image = rgb.convert("L").convert(mode) if mode != "RGBA" else rgb.convert(mode)
+                image.save(self.path)
+                before = self.path.read_bytes()
+                self.refresh()
+                actual, _, _ = self.run_preview(pair=True)
+                self.assertEqual(actual, expected)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_palette_transparency_checks_only_used_entries(self):
+        image = Image.new("P", (48, 31), 0)
+        image.putpalette([9, 48, 65, 11, 100, 90])
+        image.save(self.path, transparency=1)
+        self.refresh()
+        decoded = worker._image(self.path, "test", self.version)
+        self.assertEqual(decoded.getpixel((0, 0)), (9, 48, 65))
+        image.putpixel((47, 30), 1)
+        image.save(self.path, transparency=1)
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, "透明像素"):
+            self.run_preview()
+
+    def test_reject_one_translucent_pixel_without_leaving_a_draft(self):
+        image = Image.new("RGBA", (41, 56), (17, 39, 48, 255))
+        image.putpixel((5, 39), (17, 39, 48, 254))
+        image.save(self.path)
+        self.refresh()
+        stage = self.root / "draft"
+        stage.mkdir()
+        with self.assertRaisesRegex(ValueError, "透明像素"):
+            self.run_preview(pair=True, stage=stage)
+        self.assertFalse(list(stage.iterdir()))
+
+    def test_specific_worker_error_messages(self):
+        self.path.write_bytes(b"not a photo")
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, "解码"):
+            self.run_preview()
+        Image.new("1", (4000, 3001)).save(self.path)
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, "1200 万"):
+            self.run_preview()
+        Image.new("RGB", (30, 31)).save(
+            self.path, save_all=True, append_images=[Image.new("RGB", (30, 31), "white")]
+        )
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, "动图"):
+            self.run_preview()
+        Image.new("CMYK", (30, 31)).save(self.path, "JPEG")
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, "色彩"):
+            self.run_preview()
+
     def test_unsupported_inputs(self):
         Image.new("RGBA", (32, 12)).save(self.path)
         self.version = worker.fv.version("test", self.path.stat())
