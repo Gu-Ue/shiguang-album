@@ -1021,7 +1021,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.last.elapsed() > Duration::from_millis(if self.ready { 4000 } else { 700 }) {
+        if self.last.elapsed() > Duration::from_millis(if self.ready { 4000 } else { 200 }) {
             self.last = Instant::now();
             if !self.ready {
                 self.client.get("library")
@@ -1048,7 +1048,7 @@ impl App {
             self.phone_at = Instant::now();
             self.client.post("phone", json!({"action":"status"}));
         }
-        let period = Duration::from_millis(if self.ready { 4000 } else { 700 });
+        let period = Duration::from_millis(if self.ready { 4000 } else { 200 });
         let mut delay = period.saturating_sub(self.last.elapsed());
         if self.dialog.kind == "连接手机" || flag(&self.phone["running"]) {
             delay = delay.min(Duration::from_secs(3).saturating_sub(self.phone_at.elapsed()).max(Duration::from_millis(200)));

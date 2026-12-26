@@ -9,7 +9,12 @@ final class Mosaic {
  static final String[] LABELS={"大小拼贴","等高变宽","瀑布流","规则网格"};
  static int count(int style,int cols,int left){
   if(style==JUSTIFIED||style==GRID)return Math.min(cols,left);
-  if(style==WATERFALL)return Math.min(3*cols,left);
+  if(style==WATERFALL){
+   // Balance the day across smaller ListView rows to bound cell creation per frame.
+   int capacity=2*cols;
+   int groups=(left+capacity-1)/capacity;
+   return (left+groups-1)/groups;
+  }
   if(cols==1)return 1;
   int n=Math.min(left,Math.max(3,2*cols-3));
   if(left==n+1&&n>3)n--;
@@ -27,7 +32,7 @@ final class Mosaic {
   final int[] bottoms=new int[6];
   int size;
   float justified(Vault.Item item){return Math.max(.48f,Math.min(2.4f,aspect(item)));}
-  void arrange(int style,List<Vault.Item> items,int start,int n,int cols,int available,int gap,boolean more){
+  void arrange(int style,List<Vault.Item> items,int start,int n,int cols,int available,int gap){
    if(style==JUSTIFIED){
     float sum=0;
     for(int i=0;i<n;i++)sum+=justified(items.get(start+i));
@@ -44,12 +49,21 @@ final class Mosaic {
    if(style==WATERFALL){
     java.util.Arrays.fill(bottoms,0);
     int cell=(available-gap*(cols-1))/cols;
-    int tail=more?n-cols:n,edge=0;
+    int used=Math.min(cols,n),tail=n-used,edge=0;
     size=0;
     for(int i=0;i<n;i++){
-     if(i==tail)edge=size+Math.round(cell*.8f)+gap;
+     if(i==tail){
+      // Reserve one last tile for every occupied column, including the last
+      // band of a day. Balance their natural heights around a common edge.
+      float total=0;
+      for(int j=0;j<used;j++){
+       float ratio=Math.max(.55f,Math.min(1.9f,aspect(items.get(start+tail+j))));
+       total+=bottoms[j]+cell/ratio;
+      }
+      edge=Math.max(size+Math.round(cell*.55f),Math.round(total/used))+gap;
+     }
      int col=0;
-     for(int k=1;k<cols;k++)if(bottoms[k]<bottoms[col])col=k;
+     for(int k=1;k<used;k++)if(bottoms[k]<bottoms[col])col=k;
      left[i]=col*(available+gap)/cols;top[i]=bottoms[col];
      width[i]=(col+1)*(available+gap)/cols-left[i]-gap;
      float ratio=Math.max(.55f,Math.min(1.9f,aspect(items.get(start+i))));

@@ -55,6 +55,42 @@ class Library(unittest.TestCase):
         a.scan()
         self.assertEqual(sorted(r['width'] for r in a.INDEX.values()),[0,35])
 
+    def test_startup_defers_legacy_headers_until_ready(self):
+        a=self.app
+        k=next(iter(a.INDEX))
+        with catalog.connect(self.data) as db:
+            db.execute("UPDATE media SET info=json_remove(info,'$.width','$.height')")
+        a.READY=False
+        def read(path,video):
+            self.assertTrue(a.READY)
+            self.assertFalse(a.SCANNING)
+            self.assertNotIn('width',a.item(k))
+            return 64,48
+        rev=a.REVISION
+        with patch.object(a,'media_dimensions',side_effect=read) as probe:
+            a.scan(startup=True)
+            self.assertEqual(a.REVISION,rev+2)
+            self.assertEqual(a.item(k)['height'],48)
+            self.assertEqual(json.loads((a.DATA/'索引.json').read_text('utf8'))[k]['width'],64)
+            a.scan(startup=True)
+            probe.assert_called_once_with(self.src,False)
+            self.assertEqual(a.REVISION,rev+2)
+
+    def test_startup_skips_replaced_or_removed_media(self):
+        a=self.app
+        k=next(iter(a.INDEX))
+        with catalog.connect(self.data) as db:
+            db.execute("UPDATE media SET info=json_remove(info,'$.width','$.height')")
+        def replace(path,video):
+            path.unlink()
+            return 64,48
+        with patch.object(a,'media_dimensions',side_effect=replace):
+            a.scan(startup=True)
+        self.assertNotIn('width',a.item(k))
+        self.assertNotIn('width',catalog.prior(a.DATA)[k])
+        a.scan()
+        self.assertFalse(a.INDEX)
+
     def test_movie_track_rotation_and_unknown_format(self):
         def box(key,data):
             return (8+len(data)).to_bytes(4,'big')+key+data

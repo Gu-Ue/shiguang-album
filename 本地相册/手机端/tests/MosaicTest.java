@@ -59,7 +59,15 @@ public class MosaicTest {
     for(Main.GridAdapter.DayRow row:m.adapter.rows){
      if(row.heading)continue;
      assertEquals(next,row.start);
-     if(cols<8)band.arrange(style,items,row.start,row.end-row.start,cols,352,2,row.more);
+     if(cols<8)band.arrange(style,items,row.start,row.end-row.start,cols,352,2);
+     if(style==Mosaic.WATERFALL&&cols<8){
+      assertTrue(row.end-row.start<=2*cols);
+      java.util.Set<Integer> ends=new java.util.HashSet<>();
+      for(int k=0;k<row.end-row.start;k++){
+       if(band.top[k]+band.height[k]==band.size-2)assertTrue(ends.add(band.left[k]));
+      }
+      assertEquals(Math.min(cols,row.end-row.start),ends.size());
+     }
      for(int i=row.start;i<row.end;i++){
       assertSame(items.get(next++),m.shown.get(i));
       assertSame(row,m.adapter.rows.get(m.adapter.photoRow(i)));

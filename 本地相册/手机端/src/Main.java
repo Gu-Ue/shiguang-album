@@ -2099,7 +2099,7 @@ public class Main extends Activity {
   final ArrayList<DayRow> rows=new ArrayList<>();
   int[] positionByPhoto=new int[0];
   class DayRow{
-   int start,end,header;boolean heading,more;String day,area;
+   int start,end,header;boolean heading;String day,area;
    DayRow(int a,int b,boolean head,String date,String place){start=a;end=b;heading=head;day=date;area=place;}
   }
   final ArrayList<DayRow> sections=new ArrayList<>();
@@ -2124,7 +2124,7 @@ public class Main extends Activity {
     int edge=cellSize(cols),left=k*(availableWidth()+gap(cols))/cols;
     return new Rect(left,0,left+edge,edge);
    }
-   target.arrange(style,shown,r.start,r.end-r.start,cols,availableWidth(),gap(cols),r.more);
+   target.arrange(style,shown,r.start,r.end-r.start,cols,availableWidth(),gap(cols));
    int x=target.left[k],y=target.top[k];
    return new Rect(x,y,x+target.width[k],y+target.height[k]);
   }
@@ -2177,7 +2177,7 @@ public class Main extends Activity {
      int b=a+Mosaic.count(style,cols,header.end-a);
      Arrays.fill(positionByPhoto,a,b,rows.size());
      DayRow row=recycled.isEmpty()?new DayRow(a,b,false,header.day,""):recycled.remove(recycled.size()-1);
-     row.start=a;row.end=b;row.day=header.day;row.header=section;row.more=b<header.end;rows.add(row);a=b;
+     row.start=a;row.end=b;row.day=header.day;row.header=section;rows.add(row);a=b;
     }
     positionByPhoto[header.start]=section;
    }
@@ -2193,13 +2193,13 @@ public class Main extends Activity {
   // Keep PhotoCell children in reading order for accessibility, drag selection and viewer transitions.
   final class MosaicLine extends LinearLayout{
    final Mosaic.Band band=new Mosaic.Band();
-   int start,count,boundStyle,boundColumns,boundWidth;boolean more;
+   int start,count,boundStyle,boundColumns,boundWidth;
    MosaicLine(){super(Main.this);setLayoutParams(new AbsListView.LayoutParams(-1,-2));}
    void bind(DayRow r){
     start=r.start;count=r.end-r.start;
     if(getChildCount()>count)removeViews(count,getChildCount()-count);
-    boundStyle=style;boundColumns=cols;boundWidth=availableWidth();more=r.more;
-    band.arrange(boundStyle,shown,start,count,boundColumns,boundWidth,gap(cols),more);
+    boundStyle=style;boundColumns=cols;boundWidth=availableWidth();
+    band.arrange(boundStyle,shown,start,count,boundColumns,boundWidth,gap(cols));
     for(int k=0;k<count;k++){
      FrameLayout tile=bindCell(start+k,(FrameLayout)getChildAt(k),band.width[k]);
      if(tile.getParent()==null)addView(tile);
@@ -2210,7 +2210,7 @@ public class Main extends Activity {
     int width=MeasureSpec.getSize(w);
     if(width>0&&width!=boundWidth&&start+count<=shown.size()){
      boundWidth=width;
-     band.arrange(boundStyle,shown,start,count,boundColumns,width,gap(boundColumns),more);
+     band.arrange(boundStyle,shown,start,count,boundColumns,width,gap(boundColumns));
     }
     for(int i=0;i<count;i++)getChildAt(i).measure(
      MeasureSpec.makeMeasureSpec(Math.max(1,band.width[i]),MeasureSpec.EXACTLY),

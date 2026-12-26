@@ -94,13 +94,28 @@ impl LayoutData {
         if self.style == Style::Waterfall {
             // Bounded bands let the viewport skip whole groups. Finish each
             // group with one tile per column so the next group has no holes.
-            let n = remaining.min(3 * self.cols);
-            let mut bottoms = vec![self.height; self.cols.min(n)];
-            let tail = if remaining > n { n - bottoms.len() } else { n };
+            // Split the last two bands when a full band would leave a short tail.
+            let n = if remaining > 3 * self.cols && remaining < 4 * self.cols {
+                remaining.div_ceil(2)
+            } else {
+                remaining.min(3 * self.cols)
+            };
+            let origin = self.height;
+            let mut bottoms = vec![origin; self.cols.min(n)];
+            let tail = n - bottoms.len();
+            let natural = |i| self.cell / ratio(i).clamp(0.55, 1.9);
             let mut edge = 0_f32;
             for i in 0..n {
                 if i == tail {
-                    edge = bottoms.iter().copied().fold(0_f32, f32::max) + self.cell * 0.8 + GAP;
+                    // Fit the last tile in each column to one shared baseline.
+                    // Use the mean of their natural ends, with a minimum tile height.
+                    let average = bottoms
+                        .iter()
+                        .enumerate()
+                        .map(|(k, y)| y - origin + natural(tail + k))
+                        .sum::<f32>()
+                        / bottoms.len() as f32;
+                    edge = (origin + average).max(self.height + self.cell * 0.55) + GAP;
                 }
                 let (c, y) = bottoms
                     .iter()
@@ -111,7 +126,7 @@ impl LayoutData {
                 let h = if i >= tail {
                     edge - y - GAP
                 } else {
-                    self.cell / ratio(i).clamp(0.55, 1.9)
+                    natural(i)
                 };
                 self.tiles.push(Rect::from_min_size(
                     pos2(c as f32 * (self.cell + GAP), y),
@@ -208,6 +223,20 @@ fn all_bands_keep_order_and_disjoint_bounds() {
                     let y = l.height;
                     let end = l.band(i, n - i, |k| [1., 0.09, 7.2, 0.75, 1.33][(i + k) % 5]);
                     assert_eq!(end, l.tiles.len());
+                    if style == Style::Waterfall {
+                        let aligned = l.tiles[i..end]
+                            .iter()
+                            .filter(|r| (r.bottom() + GAP - l.height).abs() < 0.1)
+                            .count();
+                        assert_eq!(
+                            aligned,
+                            cols.min(end - i),
+                            "uneven waterfall edge at {i} of {n}"
+                        );
+                        if end < n {
+                            assert!(n - end >= cols);
+                        }
+                    }
                     for j in i..end {
                         let r = l.tiles[j];
                         assert!(

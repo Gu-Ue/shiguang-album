@@ -99,16 +99,19 @@ def media_files():
         for name in dirs:
             sub=base/name
             try:
-                if allowed(sub) and not sub.is_symlink() and not getattr(sub.stat(),'st_file_attributes',0) & (stat.FILE_ATTRIBUTE_REPARSE_POINT|stat.FILE_ATTRIBUTE_HIDDEN|stat.FILE_ATTRIBUTE_SYSTEM):
+                if not allowed(sub):continue
+                st=sub.lstat()
+                if stat.S_ISDIR(st.st_mode) and not getattr(st,'st_file_attributes',0) & (stat.FILE_ATTRIBUTE_REPARSE_POINT|stat.FILE_ATTRIBUTE_HIDDEN|stat.FILE_ATTRIBUTE_SYSTEM):
                     keep.append(name)
             except OSError: continue
         dirs[:]=keep
         if base==ROOT and not (APP/'部署配置.json').is_file(): continue
         for name in files:
             p=base/name
-            if name.startswith('.') or p.suffix.lower() not in EXTS or p.is_symlink(): continue
+            if name.startswith('.') or p.suffix.lower() not in EXTS: continue
             try:
-                st=p.stat()
+                st=p.lstat()
+                if not stat.S_ISREG(st.st_mode):continue
                 if getattr(st,'st_file_attributes',0) & (stat.FILE_ATTRIBUTE_REPARSE_POINT|stat.FILE_ATTRIBUTE_HIDDEN|stat.FILE_ATTRIBUTE_SYSTEM): continue
                 yield p,st
             except OSError: continue
@@ -183,12 +186,45 @@ def movie_length(path):
     except OSError:pass
     return 0
 
-def scan(resume_search=False):
+def fill_dimensions(pending):
+    """Read legacy headers outside the startup path. Publish one layout change."""
+    global REVISION
+    sizes={}
+    for key,stamp,rel,video in pending:
+        if SCANNING:return  # The new scan handles any remaining entries.
+        try:
+            path=safe_path(rel)
+            fv.check(path,key,stamp)
+            width,height=media_dimensions(path,video)
+            fv.check(path,key,stamp)
+        except (OSError,ValueError):
+            continue
+        sizes[key]=(width,height,stamp,rel)
+    with LOCK:
+        if SCANNING:return
+        updates={}
+        with catalog.connect(DATA) as db:
+            for key,(width,height,stamp,rel) in sizes.items():
+                row=INDEX.get(key)
+                if not row or row['version']!=stamp or row['path']!=rel:continue
+                if 'width' in row and 'height' in row:continue
+                changed=db.execute("""UPDATE media SET info=json_set(info,'$.width',?,'$.height',?)
+                    WHERE active=1 AND id=? AND path=? AND json_extract(info,'$.version')=?""",
+                    (width,height,key,rel,stamp))
+                if changed.rowcount:
+                    updates[key]=dict(row,width=width,height=height)
+        if updates:
+            INDEX.update(updates)
+            REVISION+=1
+            save_json(DATA / '索引.json',INDEX)
+
+def scan(resume_search=False,*,startup=False):
     global INDEX, READY, SCANNING, REVISION, LAST_SCAN, FAVORITE_KEYS
     with LOCK:
         if SCANNING: return
         SCANNING = True
     try:
+        pending=[]
         old=catalog.prior(DATA)
         new, favorites, signatures = {}, {}, {}
         for p,st,rel,key,sig,digest,cached in catalog.identify(DATA,ROOT,media_files(),old):
@@ -206,7 +242,10 @@ def scan(resume_search=False):
             if cached and not cached.get('heifChecked') and p.suffix.lower() in ('.png','.heic','.heif'): cached=None
             if cached and cached.get('size') == st.st_size and cached.get('mtime') == st.st_mtime:
                 if 'width' not in cached or 'height' not in cached or cached.get('version')!=stamp:
-                    extra['width'],extra['height']=media_dimensions(p,cached['video'])
+                    if startup and stamp and cached.get('version')==stamp:
+                        pending.append((key,stamp,rel,cached['video']))
+                    else:
+                        extra['width'],extra['height']=media_dimensions(p,cached['video'])
                 new[key] = dict(cached,version=stamp,path=rel,name=p.name,album=rel.rsplit('/',1)[0] if '/' in rel else '图库根目录',**extra)
                 continue
             date = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
@@ -261,6 +300,7 @@ def scan(resume_search=False):
             READY = True
     finally:
         SCANNING = False
+    if pending:fill_dimensions(pending)
 
 def item(key):
     with LOCK:
@@ -750,7 +790,7 @@ def main():
         if '--no-browser' not in sys.argv: webbrowser.open(f'http://127.0.0.1:{port}')
         return
     threading.Thread(target=supervise,args=(server,),daemon=True).start()
-    threading.Thread(target=scan,daemon=True).start()
+    threading.Thread(target=scan,kwargs={'startup':True},daemon=True).start()
     if '--no-browser' not in sys.argv: webbrowser.open(f'http://127.0.0.1:{port}')
     try:server.serve_forever()
     finally:
