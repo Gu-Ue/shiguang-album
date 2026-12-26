@@ -639,6 +639,10 @@ impl App {
                         self.group_page(ui);
                         return;
                     }
+                    if self.mode == Assistant && self.ready {
+                        self.assistant_page(ui);
+                        return;
+                    }
                     self.header(ui);
                     if !self.ready {
                         ui.spinner();
@@ -1023,6 +1027,10 @@ impl App {
                     self.mode = Visual;
                     self.rebuild()
                 }
+                if self.page_visible("AI 助手") && ui.button("在这里选片").clicked() {
+                    self.assistant_scope(false);
+                    return;
+                }
                 if ui.button("查看全部").clicked() {
                     self.folder.clear();
                     self.album.clear();
@@ -1079,6 +1087,10 @@ impl App {
                 if !self.selection.is_empty() {
                     let free = !ui.ctx().wants_keyboard_input() && self.dialog.kind.is_empty()
                         && self.tour == 0 && !ui.ctx().memory(|m| m.any_popup_open());
+                    if self.page_visible("AI 助手") && ui.button("交给 AI").clicked() {
+                        self.assistant_scope(true);
+                        return;
+                    }
                     for label in ["加入相册","标签与备注","改日期","导出"] {
                         if ui.button(label).clicked(){self.work_open(label);}
                     }

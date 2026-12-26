@@ -118,6 +118,22 @@ class Selection:
         self._changed()
         return self.candidates()
 
+    def filters(self):
+        return dict(topics=sorted(self._topics), year=self._year, skip=self._skip_shots,
+                    unique=self._unique, limit=self._limit, excluded=sorted(self._excluded))
+
+    @classmethod
+    def resume(cls, rows, filters):
+        s = cls(rows)
+        if filters:
+            s._topics = set(filters['topics'])
+            s._year = filters['year']
+            s._skip_shots = filters['skip']
+            s._unique = filters['unique']
+            s._limit = filters['limit']
+            s._excluded = set(filters['excluded'])
+        return s
+
     def candidates(self):
         seen, rows = set(), []
         for row in sorted(self._scope, key=lambda x: -x.quality):

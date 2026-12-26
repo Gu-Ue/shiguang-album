@@ -1,0 +1,416 @@
+"""Windows owner only. Local filtering and explicit, single-use text reviews."""
+from contextlib import closing
+from copy import deepcopy
+from datetime import date
+import json
+import secrets
+import re
+import sqlite3
+from threading import Event, Lock
+
+import books
+import catalog
+import insights
+from assistant_connections import Connection, Connections, _protect, save_private
+from assistant_selection import Candidate, Selection, TOPICS
+
+_INIT = Lock()
+MAX_CALLS = 3
+
+
+def check(stop):
+    if stop.is_set():
+        raise ValueError("已停止，未采用本次结果")
+
+
+def visual_hits(app, topics, allowed, stop):
+    """Use the existing local index only. Do not turn a full ranking into positive matches."""
+    engine = getattr(app, 'ENGINE', None)
+    if not topics or not engine or not engine.status.get('done'):
+        return {}
+    import visual_search
+    if visual_search.DATA != app.DATA or not visual_search.DB.is_file():
+        return {}
+    try:
+        import numpy as np
+        with engine.lock:
+            ids = engine.tokenizer.encode(' '.join(topics)).ids
+        check(stop)
+        vector = engine.infer(np.zeros((1, 3, 224, 224), dtype='f'), ids, 'text_embeds')[0]
+        norm = np.linalg.norm(vector)
+        if not np.isfinite(norm) or norm <= 0:
+            return {}
+        keys = {p: row for p, row in engine.keys.items() if row[0] in allowed}
+        with closing(sqlite3.connect(visual_search.DB.as_uri() + '?mode=ro', uri=True)) as db:
+            db.set_progress_handler(lambda: int(stop.is_set()), 500)
+            scores = visual_search.ranked_rows(db, keys, vector / norm, cosine=True)
+        # Conservative heuristic for suggestions, never a calibrated probability.
+        if scores:
+            cut = max(.39, scores[0][0] - .035)
+            return {key: score for score, key, *_ in scores[:80] if score >= cut}
+    except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error):
+        pass
+    return {}
+
+
+def permitted(row, protected):
+    return (not row.get('video') and row['id'] not in protected
+            and row.get('category', '') in ('', '截屏')
+            and not row.get('notes', {}).get('hide')
+            and not row.get('hidden') and not row.get('protected'))
+
+
+def screenshot(row):
+    name = (row.get('name', '') + ' ' + row.get('album', '')).lower()
+    return row.get('category') == '截屏' or any(t in name for t in ('screenshot', 'screen shot', '截屏', '截图'))
+
+
+def shareable(row):
+    return not (row.get('noMemory') or screenshot(row) or row.get('category')
+                or any(t in row.get('path', '').lower() for t in ('聊天', '微信', 'wechat', '证件', 'qq/')))
+
+
+def calendar_filter(text, previous):
+    # Month/day constraints stay local even when the user asks for a model review.
+    months = {int(v) for v in re.findall(r'([0-9]+)\s*月', text)}
+    days = {int(v) for v in re.findall(r'([0-9]+)\s*[日号](?!落|出)', text)}
+    if len(months) > 1 or len(days) > 1 or re.search(r'\d{4}[-/.]\d|\d{4}年?.{0,2}[到至].{0,2}\d', text):
+        raise ValueError('请一次选择一个日期，例如 2025 年 6 月 1 日')
+    m = next(iter(months), previous.get('month'))
+    d = next(iter(days), None if months else previous.get('day'))
+    if (m is not None and not 1 <= m <= 12) or d is not None and (not m or not 1 <= d <= 31):
+        raise ValueError('请检查月份和日期')
+    return m, d, bool(months or days)
+
+
+def find(app, chat, stop):
+    filters = chat['filters']
+    topics = filters['topics']
+    scope = chat['ids']
+    with app.LOCK:
+        if not app.READY or app.SCANNING:
+            raise ValueError("图库正在更新，请稍后重试")
+        protected = set(app.document_ids())
+        items = {k: app.INDEX[k] for k in (scope if scope is not None else app.INDEX)
+                 if k in app.INDEX and permitted(app.INDEX[k], protected)}
+        favorites = set(app.favorite_ids())
+    check(stop)
+    year = filters['year']
+    omit = set(filters['excluded'])
+    items = {k: r for k, r in items.items() if k not in omit
+             and (not year or r.get('date', '')[:4] == str(year))
+             and (not filters['skip'] or not screenshot(r))
+             and (not filters.get('month') or r.get('date', '')[5:7] == f"{filters['month']:02}")
+             and (not filters.get('day') or r.get('date', '')[8:10] == f"{filters['day']:02}")}
+    visual = visual_hits(app, topics, items, stop) if items else {}
+    check(stop)
+    with catalog.connect(app.DATA) as db:
+        stats = {h: json.loads(raw) for h, raw in db.execute("SELECT digest,body FROM analysis")}
+    stats = {k: stats[r['sha256']] for k, r in items.items() if r.get('sha256') in stats}
+    groups = {}
+    if filters['unique']:
+        for i, group in enumerate(insights.clusters(items, stats, favorites)):
+            groups.update({k: str(i) for k in group['ids']})
+    check(stop)
+    rows, reasons = [], {}
+    order = sorted(items, key=lambda k: (k in favorites, stats.get(k, {}).get('sharp', 0),
+                                          items[k].get('date', '')), reverse=True)
+    for pos, key in enumerate(order):
+        r = items[key]
+        if pos % 256 == 0:
+            check(stop)
+        notes = r.get('notes', {})
+        text = ' '.join([r.get('name', ''), r.get('album', ''), *notes.get('tags', []), *notes.get('albums', [])])
+        tags = {t for t in TOPICS if t in text}
+        exact = set(topics) <= tags
+        if key in visual:
+            tags.update(topics)
+        elif not exact:
+            continue
+        year = str(r.get('date', ''))[:4]
+        rank = (2 if exact else 0) + visual.get(key, 0) - pos / max(1, len(order)) * .04
+        rows.append(Candidate(key, r['version'], int(year) if year.isdigit() else 0,
+                              frozenset(tags), groups.get(key, ''), rank, screenshot(r), shareable(r)))
+        reasons[key] = ('画面近似' if not exact else '文字匹配' if topics else
+                        '已收藏' if key in favorites else '本机筛选')
+    picks = Selection.resume(rows, filters).candidates()
+    return [dict(id=r.key, version=r.version, topics=sorted(r.tags), reason=reasons[r.key],
+                 year=r.year) for r in picks]
+
+
+def describe(f):
+    return ' · '.join([*f['topics'], *([str(f['year']) + ' 年'] if f['year'] else []),
+                       *([str(f['month']) + ' 月'] if f.get('month') else []),
+                       *([str(f['day']) + ' 日'] if f.get('day') else []),
+                       *(['排除截图'] if f['skip'] else []), *(['相似留一张'] if f['unique'] else []),
+                       f"最多 {f['limit']} 张", *([f"手动排除 {len(f['excluded'])} 张"] if f['excluded'] else [])])
+
+
+def fresh(label='全库', ids=None, provider=None):
+    return dict(sid=secrets.token_hex(12), label=label, ids=ids, provider=provider,
+                draft='', turns=[], filters={}, rows=[], title='', calls=0, budget=None, reserved=0, saved='', omitted=[])
+
+
+class Desk:
+    def __init__(self, app):
+        self.app = app
+        root = app.DATA / '助手'
+        if root.resolve() != root:
+            raise ValueError('请检查助手数据目录')
+        root.mkdir(exist_ok=True)
+        self.store = Connections(root / 'connections.bin')
+        self.path = root / 'sessions.bin'
+        self.chats = json.loads(_protect(self.path.read_bytes(), True)) if self.path.exists() else []
+        if not self.chats:
+            self.chats = [fresh(provider=self.store.active)]
+        self.lock = Lock()
+        self.stop = Event()
+        self.review = None
+
+    def view(self, **extra):
+        chat = self.chats[0]
+        summary = [{k: r[k] for k in ('sid', 'label', 'saved')} | dict(
+            name=r['title'] or r['draft'][:32] or '新对话') for r in self.chats]
+        visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters')}
+        visible['omitted'] = sorted(set(chat['omitted']) & {r['id'] for r in chat['rows']})
+        return dict(chat=visible,
+                    conditions=describe(chat['filters']) if chat['filters'] else '',
+                    connections=self.store.summaries(), sessions=summary, maxCalls=MAX_CALLS, **extra)
+
+    def commit(self, chats, **extra):
+        if len(chats) > 40:
+            raise ValueError('已有 40 个对话，请先删除不需要的对话')
+        save_private(self.path, chats)
+        self.chats = chats
+        return self.view(**extra)
+
+    def candidates(self, chat, external=False):
+        app = self.app
+        rows = []
+        with app.LOCK:
+            if not app.READY or app.SCANNING:
+                raise ValueError('请等待图库更新完成')
+            docs = set(app.document_ids())
+            scope = set(chat['ids']) if chat['ids'] is not None else None
+            for item in chat['rows']:
+                k = item['id']
+                if scope is not None and k not in scope:
+                    raise ValueError('照片不在本次范围内')
+                row, _ = app.checked_item(k, item['version'])
+                if not permitted(row, docs):
+                    raise ValueError('照片状态已变，请重新筛选')
+                if external and (k in chat['omitted'] or not item['topics'] or not shareable(row)):
+                    continue
+                rows.append(Candidate(k, item['version'], item['year'], frozenset(item['topics']),
+                                      shareable=external))
+        return rows
+
+    def prepare(self, chat, test):
+        if chat['calls'] >= MAX_CALLS:
+            raise ValueError('本对话已达调用上限')
+        if not self.store.active or chat['provider'] != self.store.active:
+            raise ValueError('请先选择连接，再从新对话发起')
+        if test:
+            rows = [Candidate('sample', '', 0, frozenset({'海边'}), shareable=True)]
+        else:
+            rows = self.candidates(chat, True)
+            if not rows:
+                raise ValueError('没有可供文字复核的主题候选，仍可在本机选择')
+        selection = Selection(rows)
+        selection.refine(f'最多 {len(rows)} 张', date.today().year)
+        review = self.store.prepare(selection.batch())
+        self.review = (review, test, rows)
+        return self.view(review=dict(url=review.url, text=review.text, ticket=review.ticket,
+                                     count=review.count, test=test, cost=review.cost))
+
+    def approve(self, body, chats):
+        chat = chats[0]
+        pending, self.review = self.review, None
+        if not pending or body.get('ticket') != pending[0].ticket or body.get('agree') is not True:
+            raise ValueError('请重新核对文字和费用')
+        review, test, rows = pending
+        if not test and self.candidates(chat, True) != rows:
+            raise ValueError('候选变化，请重新预览')
+        check(self.stop)
+        # The user supplies a provider-enforced upper bound in cents. Never infer prices.
+        budget, cap = body.get('budget'), body.get('cap')
+        if (type(budget) is not int or type(cap) is not int or not 0 <= cap <= budget <= 1_000_000
+                or chat['budget'] not in (None, budget) or chat['reserved'] + cap > budget):
+            raise ValueError('请核对单次费用上限和对话剩余预算')
+        chat['budget'] = budget
+        chat['reserved'] += cap
+        chat['calls'] += 1
+        self.commit(chats)  # Count even a timeout, never replay on restart.
+        check(self.stop)
+        proposal = self.store.approve(review, accept_unknown_cost=True)
+        check(self.stop)
+        if test:
+            return self.view(note='文字和结构化回复测试通过，未测试图片')
+        if self.candidates(chat, True) != rows:
+            raise ValueError('照片已变化，已丢弃建议')
+        # A model may suggest but cannot write an album or change manual exclusions.
+        return self.view(suggestion=dict(title=proposal.name, picks=[r.key for r in proposal.rows],
+                                         reviewed=[r.key for r in rows]))
+
+    def run(self, b):
+        action = b['action']
+        if action == 'stop':
+            self.review = None
+            self.stop.set()
+            self.store.cancel()
+            return dict(stopped=True)
+        if not self.lock.acquire(blocking=False):
+            raise ValueError('助手仍在处理，请稍后再试')
+        try:
+            self.stop = Event()
+            return self.command(action, b)
+        finally:
+            self.lock.release()
+
+    def command(self, action, b):
+        if action in ('open','cancel_review'):
+            self.review = None
+            self.store.cancel()
+            return self.view()
+        chats = deepcopy(self.chats)
+        chat = chats[0]
+        if b.get('sid') != chat['sid']:
+            raise ValueError('对话已切换，请重新载入')
+        if action == 'approve':
+            return self.approve(b, chats)
+        self.store.cancel()
+        self.review = None
+        if action == 'draft':
+            if not isinstance(b['text'], str) or len(b['text']) > 1000:
+                raise ValueError('草稿最多 1000 字')
+            chat['draft'] = b['text']
+            return self.commit(chats)
+        if action == 'new':
+            kind = b.get('kind', 'all')
+            label = {'all': '全库', 'selected': '已选照片', 'album': '当前相册'}[kind]
+            ids = None
+            if kind != 'all':
+                ids = b['ids']
+                if not isinstance(ids, list) or not ids or len(set(ids)) != len(ids):
+                    raise ValueError('请先选择照片')
+                with self.app.LOCK:
+                    if any(k not in self.app.INDEX or self.app.INDEX[k]['video'] for k in ids):
+                        raise ValueError('范围已变化，请重新选择')
+                label += f" · {len(ids)} 张"
+            if not chat['turns'] and not chat['draft'] and not chat['calls']:
+                chats.pop(0)
+            chats.insert(0, fresh(label, ids, self.store.active))
+        elif action in ('resume', 'erase'):
+            other = next((x for x in chats if x['sid'] == b['id']), None)
+            if not other:
+                raise ValueError('对话已删除')
+            chats.remove(other)
+            if action == 'resume':
+                chats.insert(0, other)
+            if not chats:
+                chats.append(fresh(provider=self.store.active))
+        elif action in ('save', 'select', 'disable', 'remove'):
+            key = b.get('id') or None
+            old = self.store.active
+            replacing = (action == 'select' and (key != old or chat['provider'] != key)
+                         or action != 'select' and key and key == old)
+            if replacing and len(chats) >= 40 and (chat['turns'] or chat['draft'] or chat['calls']):
+                raise ValueError('请先删除一个不需要的旧对话，再切换连接')
+            if action == 'save':
+                data = b['config']
+                conf = Connection(data['name'].strip(), data['base'].strip(), data['model'].strip(),
+                                  data['protocol'], data['key'], data['anonymous'])
+                self.store.save(conf, key, confirm_same_key=b.get('confirmKey') is True)
+            elif action == 'select':
+                self.store.select(key)
+            elif action == 'disable':
+                self.store.disable(key)
+            else:
+                self.store.remove(key)
+            if action in ('save', 'remove', 'disable') and key:
+                for session in chats:
+                    if session['provider'] == key:
+                        session['provider'] = None
+            if old != self.store.active or action == 'save' and key and old == key or (
+                    action == 'select' and chat['provider'] != self.store.active):
+                if not chat['turns'] and not chat['draft'] and not chat['calls']:
+                    chats.pop(0)
+                chats.insert(0, fresh(provider=self.store.active))
+        elif action == 'prepare':
+            return self.prepare(chat, b.get('test') is True)
+        elif action in ('ask', 'exclude'):
+            if chat['saved']:
+                raise ValueError('已成册，请新建对话')
+            s = Selection.resume([], chat['filters'])
+            if action == 'ask':
+                text = b['text']
+                if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1000:
+                    raise ValueError('请输入 1 到 1000 字的选片条件')
+                month, day, dated = calendar_filter(text, chat['filters'])
+                normalized = re.sub(r'(\d)\s+年', r'\1年', text.strip())
+                if dated and not re.search(r'\d+\s*张', normalized):
+                    normalized += f" 最多 {s.filters()['limit']} 张"
+                s.refine(normalized, date.today().year)
+                if day:
+                    try:
+                        date(s.filters()['year'] or 2000, month, day)
+                    except ValueError:
+                        raise ValueError('日期无效，请检查年月日') from None
+            else:
+                if b['id'] not in [r['id'] for r in chat['rows']]:
+                    raise ValueError('候选已变化')
+                month, day = chat['filters'].get('month'), chat['filters'].get('day')
+                s.exclude(b['id'])
+                text = '排除这张照片'
+            chat['filters'] = dict(s.filters(), month=month, day=day)
+            before = {r['id'] for r in chat['rows']}
+            chat['rows'] = find(self.app, chat, self.stop)
+            check(self.stop)
+            now = {r['id'] for r in chat['rows']}
+            answer = (f'找到 {len(now)} 张，增加 {len(now-before)} 张、移出 {len(before-now)} 张'
+                      if now else '没有找到匹配照片，可以调整条件或新建对话')
+            chat['turns'] = (chat['turns'] + [dict(text=text, reply=answer)])[-40:]
+            if action == 'ask':
+                chat['draft'] = ''
+            if not chat['title']:
+                chat['title'] = ' · '.join(chat['filters']['topics']) or '我的选片'
+        elif action == 'omit':
+            if chat['saved']:
+                raise ValueError('已成册，请新建对话')
+            ids = b['ids']
+            if not isinstance(ids, list) or not set(ids) <= {r['id'] for r in chat['rows']}:
+                raise ValueError('请重新检查候选')
+            outside = set(chat['omitted']) - {r['id'] for r in chat['rows']}
+            chat['omitted'] = sorted(set(ids) | outside)
+            chat['title'] = books.title(b['title'])
+        elif action == 'confirm':
+            if chat['saved']:
+                return self.view(note='已成册，请在我的相册中查看')
+            rows = [r for r in self.candidates(chat) if r.key not in chat['omitted']]
+            if not rows or [r.key for r in rows] != b['ids']:
+                raise ValueError('请核对入册照片')
+            s = Selection(rows)
+            s.refine(f'最多 {len(rows)} 张', date.today().year)
+            p = s.review(name=b['title'])
+            with self.app.LOCK:
+                docs = set(self.app.document_ids())
+                s.confirm(self.app, p, lambda k: permitted(self.app.INDEX[k], docs), approved=True)
+            chat['saved'] = chat['title'] = p.name
+            return self.commit(chats, created=True)
+        else:
+            raise ValueError('未知助手操作')
+        return self.commit(chats)
+
+
+def handle(app, body):
+    try:
+        with _INIT:
+            if not hasattr(app, '_assistant'):
+                app._assistant = Desk(app)
+        return app._assistant.run(body)
+    except (json.JSONDecodeError, UnicodeError, OSError, RuntimeError, sqlite3.Error):
+        return dict(error='无法读取本机助手数据或连接服务，请检查后重试')
+    except ValueError as exc:
+        return dict(error=str(exc))
+    except Exception:
+        return dict(error='未完成本次操作，请重新载入对话')

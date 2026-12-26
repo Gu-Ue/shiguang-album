@@ -31,9 +31,9 @@ pub struct Navigation {
 }
 
 // Preferences use stable ids. Labels and positions may change independently.
-pub(super) const OPTIONAL: [(&str,&str);13] = [
+pub(super) const OPTIONAL: [(&str,&str);14] = [
     ("favorites","个人收藏"),("video","视频"),("documents","疑似证件"),("people","人物"),
-    ("visual","画面搜索"),("trash","回收站"),("reference","资料库"),("duplicates","重复与连拍"),
+    ("visual","画面搜索"),("assistant","AI 助手"),("trash","回收站"),("reference","资料库"),("duplicates","重复与连拍"),
     ("dates","日期修复"),("memories","精选回忆"),("folders","文件夹"),
     ("phone","连接手机"),("help","使用教程"),
 ];

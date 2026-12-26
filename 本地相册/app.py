@@ -707,6 +707,9 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
+            if self.path=='/api/assistant':
+                import assistant_desk
+                return self.send_json(assistant_desk.handle(sys.modules[__name__],body))
             if self.path=='/api/scenery-change':
                 try:
                     result=scenery_saved.change(sys.modules[__name__],body)

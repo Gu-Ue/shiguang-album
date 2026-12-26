@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import tempfile
-from threading import RLock
+from threading import Event, RLock, Thread
 from urllib.parse import urlsplit
 
 
@@ -107,12 +107,32 @@ class Review:
     cost: str = "费用未知，每次批准最多调用一次"
 
 
+def save_private(path, doc):
+    data = _protect(json.dumps(doc).encode())
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        except Exception:
+            out.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class Connections:
     """One local owner. UI callers see summaries and must show Review.text verbatim."""
     def __init__(self, path):
         self._path = Path(path)
         self._lock = RLock()
         self._generation = 0
+        self._wake = None
+        self._socket = None
         self._items = {}
         self._review = None
         self.active = None
@@ -124,21 +144,7 @@ class Connections:
     def _commit(self, items, active):
         self.cancel()
         doc = dict(active=active, items={k: vars(v) for k, v in items.items()})
-        data = _protect(json.dumps(doc).encode())
-        with tempfile.NamedTemporaryFile(dir=self._path.parent, delete=False) as out:
-            tmp = Path(out.name)
-            try:
-                out.write(data)
-                out.flush()
-                os.fsync(out.fileno())
-            except Exception:
-                out.close()
-                tmp.unlink(missing_ok=True)
-                raise
-        try:
-            os.replace(tmp, self._path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        save_private(self._path, doc)
         self._items, self.active = items, active
 
     def summaries(self):
@@ -163,7 +169,7 @@ class Connections:
 
     def select(self, identity):
         with self._lock:
-            if identity not in self._items or not self._items[identity].enabled:
+            if identity is not None and (identity not in self._items or not self._items[identity].enabled):
                 raise ValueError("连接不可用")
             self._commit(self._items, identity)
 
@@ -180,6 +186,16 @@ class Connections:
     def cancel(self):
         with self._lock:
             self._generation += 1
+            if self._wake:
+                self._wake.set()
+                self._wake = None
+            if self._socket:
+                import socket
+                try:
+                    self._socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self._socket = None
             self._review = None
 
     def prepare(self, batch):
@@ -213,14 +229,42 @@ class Connections:
             if batch.cancelled.is_set():
                 raise ValueError("候选已变化，请重新核对")
             generation = self._generation
-        text = _send(item, review.text)
+            done = self._wake = Event()
+        result = []
+
+        def connected(sock):
+            with self._lock:
+                if generation != self._generation or batch.cancelled.is_set():
+                    raise ValueError("已停止")
+                self._socket = sock
+
+        # A blocked Windows socket read or DNS lookup may outlive shutdown().
+        # Wake the caller immediately and reject late responses by generation.
+        def request():
+            try:
+                result.append(_send(item, review.text, connected))
+            except ValueError as exc:
+                result.append(exc)
+            except Exception:
+                result.append(ValueError("连接失败，未重试"))
+            finally:
+                done.set()
+
+        Thread(target=request, daemon=True).start()
+        finished = done.wait(30)
         with self._lock:
             if generation != self._generation or batch.cancelled.is_set():
                 raise ValueError("会话已切换，已丢弃旧建议")
-            return batch.parse(text)
+            if not finished:
+                self.cancel()
+                raise ValueError("连接超时，未重试")
+            self._wake = self._socket = None
+            if isinstance(result[0], ValueError):
+                raise result[0]
+            return batch.parse(result[0])
 
 
-def _send(item, text):
+def _send(item, text, connected=None):
     url = urlsplit(item.url)
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = cls(url.hostname, url.port, timeout=15)
@@ -228,6 +272,9 @@ def _send(item, text):
     if item.key:
         headers["Authorization"] = "Bearer " + item.key
     try:
+        if connected:
+            conn.connect()
+            connected(conn.sock)
         conn.request("POST", url.path, text.encode(), headers)
         res = conn.getresponse()
         if res.status in (401, 403):

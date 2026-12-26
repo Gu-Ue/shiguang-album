@@ -428,6 +428,9 @@ impl App {
                 if u.add(primary(u,"＋ 新建相册",false)).clicked() {
                     self.work_open("新建相册");
                 }
+                if self.page_visible("AI 助手") && u.button("一句话成册").clicked() {
+                    self.assistant_all();
+                }
                 if u.button("新建智能相册").clicked() {
                     self.dialog("保存智能相册");
                 }
@@ -517,6 +520,12 @@ impl App {
                     }
                     if !self.selecting
                         && !self.filtered.is_empty()
+                        && self.page_visible("AI 助手") && u.button("在这里选片").clicked()
+                    {
+                        self.assistant_scope(false);
+                        return;
+                    }
+                    if !self.selecting && !self.filtered.is_empty()
                         && u.button("整本导出").clicked()
                     {
                         self.work_open("导出");
@@ -695,6 +704,11 @@ impl App {
         match k {
             "最近操作" => self.history_panel(u),
             "新建相册" | "加入相册" => {
+                if k == "新建相册" && self.page_visible("AI 助手") && u.button("一句话成册").clicked() {
+                    self.dialog = Default::default();
+                    self.assistant_all();
+                    return;
+                }
                 if k == "加入相册" {
                     self.selection_preview(u,&format!("已选 {count} 项 · 可重复加入不同相册"));
                     let mut selected = None;

@@ -24,6 +24,7 @@ mod motion;
 mod mosaic;
 mod viewer;
 mod enhance;
+mod assistant;
 mod video_host;
 mod media_foundation;
 mod native_video;
@@ -305,10 +306,11 @@ enum Mode {
     Docs,
     People,
     Visual,
+    Assistant,
     Trash,
 }
 use Mode::*;
-const NAV: [(Mode, &str, &str); 8] = [
+const NAV: [(Mode, &str, &str); 9] = [
     (All, "全部照片", "\u{eb9f}"),
     (Albums, "我的相册", "\u{e8f1}"),
     (Favorites, "个人收藏", "\u{eb51}"),
@@ -316,6 +318,7 @@ const NAV: [(Mode, &str, &str); 8] = [
     (Docs, "疑似证件", "\u{e8d4}"),
     (People, "人物", "\u{e716}"),
     (Visual, "画面搜索", "\u{e721}"),
+    (Assistant, "AI 助手", "\u{e8f2}"),
     (Trash, "回收站", "\u{e74d}"),
 ];
 #[derive(Default)]
@@ -409,6 +412,7 @@ struct App {
     last: Instant,
     phone_at: Instant,
     view: Option<usize>,
+    assistant: assistant::Desk,
     enhance: Option<enhance::Preview>,
     preview_token: String,
     scenery_model: bool,
@@ -558,6 +562,7 @@ impl App {
             last: now,
             phone_at: now,
             view: None,
+            assistant: Default::default(),
             enhance: None,
             preview_token: String::new(),
             scenery_model: false,
@@ -586,7 +591,9 @@ impl App {
         a
     }
     fn appearance(&mut self, c: &Context) {
-        let aurora = self.aurora;
+        Self::palette(c, self.aurora, self.theme);
+    }
+    fn palette(c:&Context, aurora:bool, theme:usize) {
         c.all_styles_mut(|s| {
             let v = &mut s.visuals;
             let dark = v.dark_mode;
@@ -688,7 +695,7 @@ impl App {
                 ThemePreference::System,
                 ThemePreference::Light,
                 ThemePreference::Dark,
-            ][self.theme],
+            ][theme],
         );
     }
     fn save_settings(&self) {
@@ -773,7 +780,7 @@ impl App {
     }
     fn photo_list(&self) -> bool {
         !self.work.grouped() && (self.mode != Visual || self.rank.is_some())
-            && !matches!(self.mode, Albums | Trash)
+            && !matches!(self.mode, Albums | Trash | Assistant)
             && (self.mode != People || !self.person.is_empty())
     }
     fn rebuild(&mut self) {
@@ -796,7 +803,9 @@ impl App {
                 && terms.iter().all(|term| term.matches(p, &self.favorites)
                     || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s)))
         };
-        self.filtered = if self.work.grouped() {vec![]} else if let Some(rank) = &self.rank {
+        self.filtered = if self.mode == Assistant {
+            self.assistant.indices(&self.index)
+        } else if self.work.grouped() {vec![]} else if let Some(rank) = &self.rank {
             rank.iter()
                 .filter_map(|id| self.index.get(id).copied())
                 .filter(ok)
@@ -1119,6 +1128,7 @@ impl eframe::App for App {
           });
         }
         self.receive(c);
+        self.assistant_tick(c);
         self.images.update(c);
         self.draw_navigable(c);
         self.images.finish_frame();
@@ -1130,6 +1140,7 @@ impl eframe::App for App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.assistant.flush(&self.preview_token);
         if let Some(v) = &self.placement {
             let _ = fs::write(base().join("原生端/window.json"), v.to_string());
         }
