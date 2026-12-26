@@ -357,8 +357,11 @@ impl App {
             sc = sc.vertical_scroll_offset(y)
         }
         u.spacing_mut().item_spacing = vec2(gap, 16.);
-        let cards_area = sc.show_rows(u, h + 74., cards.len().div_ceil(cols), |u, range| {
+        let can_clear = !people && self.can_deselect(u);
+        let viewport = Rect::from_min_size(u.available_rect_before_wrap().min, vec2(width, u.available_height()));
+        let cards_area = sc.auto_shrink([false, false]).show_rows(u, h + 74., cards.len().div_ceil(cols), |u, range| {
             Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
+            let clear = can_clear && crate::ui::blank_clicked(u, viewport);
             for row in range {
                 u.horizontal(|u| {
                     for (name, key, count, gid, b, videos) in
@@ -509,7 +512,11 @@ impl App {
                     }
                 });
             }
+            clear
         });
+        if cards_area.inner {
+            self.finish_selection();
+        }
         self.layout.top = cards_area.state.offset.y;
         if let Some((name, gid)) = chosen {
             self.searching = false;

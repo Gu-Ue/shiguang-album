@@ -310,7 +310,25 @@ pub(super) fn reveal_offset(y: f32, size: f32, top: f32, height: f32, pinned: f3
     Some((y - pinned - room / 2.).clamp(0., (total - height).max(0.)))
 }
 
+// Register the background first so tiles and day controls win the hit test.
+// Use a real click target: a release after dragging must not clear the selection.
+pub(super) fn blank_clicked(u: &Ui, viewport: Rect) -> bool {
+    u.interact(viewport, u.id().with("selection-background"), Sense::click())
+        .clicked_by(PointerButton::Primary)
+}
+
 impl App {
+    pub(super) fn can_deselect(&self, u: &Ui) -> bool {
+        self.selecting && self.tour == 0 && self.busy.is_empty()
+            && self.dialog.kind.is_empty() && !u.ctx().memory(|m| m.any_popup_open())
+    }
+
+    pub(super) fn finish_selection(&mut self) {
+        self.selecting = false;
+        self.anchor_pick = None;
+        self.selection.clear();
+    }
+
     pub(super) fn scroll_keys(u: &Ui, enabled: bool) {
         let c = u.ctx();
         if !enabled || c.wants_keyboard_input()
@@ -1284,6 +1302,10 @@ impl App {
                 Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
                 u.set_min_size(vec2(width, self.layout.height));
                 let origin = u.min_rect().min;
+                let viewport = Rect::from_min_size(origin + v.min.to_vec2(), vec2(width, v.height()));
+                if self.can_deselect(u) && blank_clicked(u, viewport) {
+                    self.finish_selection();
+                }
                 let lay = &self.layout;
                 let start = lay
                     .rows
@@ -1679,6 +1701,35 @@ fn viewer_return_preserves_visible_tiles_and_centers_distant_ones() {
     assert_eq!(reveal_offset(2300.,151.,0.,600.,49.,4000.),Some(2051.));
     assert_eq!(reveal_offset(49.,180.,35.,600.,49.,4000.),Some(0.));
     assert_eq!(reveal_offset(3800.,180.,0.,600.,49.,4000.),Some(3400.));
+}
+
+#[test]
+fn only_a_primary_click_in_the_grid_background_deselects() {
+    let ctx = Context::default();
+    let tile = pos2(55., 55.);
+    let gap = pos2(125., 55.);
+    for (from, to, button, expected) in [
+        (tile, tile, PointerButton::Primary, false),
+        (gap, gap, PointerButton::Secondary, false),
+        (gap, gap + vec2(0., 65.), PointerButton::Primary, false),
+        (gap, gap, PointerButton::Primary, true),
+    ] {
+        let mut cleared = false;
+        for (point, press) in [(from, None), (from, Some(true)), (to, Some(false))] {
+            let mut raw = RawInput::default();
+            raw.events.push(Event::PointerMoved(point));
+            if let Some(pressed) = press {
+                raw.events.push(Event::PointerButton { pos: point, button, pressed, modifiers: Modifiers::NONE });
+            }
+            let _ = ctx.run(raw, |c| {
+                CentralPanel::default().show(c, |u| {
+                    cleared |= blank_clicked(u, Rect::from_min_max(pos2(20., 20.), pos2(200., 200.)));
+                    u.interact(Rect::from_center_size(tile, Vec2::splat(70.)), u.id().with("tile"), Sense::click());
+                });
+            });
+        }
+        assert_eq!(cleared, expected, "{from:?} -> {to:?} {button:?}");
+    }
 }
 
 #[test]
