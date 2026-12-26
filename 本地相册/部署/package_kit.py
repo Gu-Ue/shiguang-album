@@ -9,11 +9,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 PC = """album_batch app books catalog cross_review face_worker file_versions import_checks
 insights organizer_history people phone_control places recovery studio trash_cleanup
-visual_search wireless 一键同步 相册备份""".split()
+visual_search wireless standby 一键同步 相册备份""".split()
 PHONE = "audit bridge build compact documents previews".split()
 JAVA = """AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
 HomeDeck HomeSwipe KeepSelection Main MonthRail Mosaic Motion NavIcon PageMotion PhotoFilter
-PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wireless""".split()
+PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wake Wireless""".split()
 FILES = (
     [name + ".py" for name in PC]
     + ["index.html", "studio.html", "import-phone.ps1", "桌面端/album.ico", "桌面端/album.png"]
@@ -40,6 +40,7 @@ def package(exe, out, wheels=None):
             for wheel in wheels.glob("*.whl"):
                 inner.write(wheel, ".wheels/" + wheel.name, zipfile.ZIP_STORED)
         inner.write(exe, "原生端/shiguang.exe")
+        inner.write(Path(exe).with_name("standby.exe"), "原生端/standby.exe")
     digest = hashlib.sha256(payload.getvalue()).hexdigest()
     with zipfile.ZipFile(out, "x", zipfile.ZIP_DEFLATED) as kit:
         kit.writestr("payload.zip", payload.getvalue())

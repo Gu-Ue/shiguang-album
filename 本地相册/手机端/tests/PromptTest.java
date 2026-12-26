@@ -46,6 +46,18 @@ public class PromptTest {
  PromptCard card(){
   idle();assertNotNull(m.activeCard);assertSame(m.root.getParent(),m.activeCard.getParent());assertEquals(View.VISIBLE,m.activeCard.getVisibility());return m.activeCard;
  }
+ @Test public void wakePacketsAndLabelsMatchDesktop() throws Exception {
+  String key="synthetic-device-test";
+  assertEquals("a08a5b53e840",Wake.label(key));
+  assertEquals("SGW1|192.168.4.2|192.168.4.1|1730421123|0123456789abcdef0123456789abcdef|3983d3dba22e9be744047d75086df8206d58ad3cf3c6839ae4dd37f92fc6a32c",new String(Wake.packet("192.168.4.2","192.168.4.1",key,1730421123L,
+    "0123456789abcdef0123456789abcdef"),"US-ASCII"));
+ }
+ @Test public void passiveChecksAndOfflineViewsStayAsleep(){
+  for(String path:new String[]{"ping","people","books","documents","places","batch/offline","wake/open"})
+   assertFalse(path,Wake.needed(path));
+  for(String path:new String[]{"media/one","share-image/test","upload-status","catalog","find?q=example","verify/start-v2"})
+   assertTrue(path,Wake.needed(path));
+ }
  @Test public void wirelessKeepsSwitchesAndCancelDoesNotMerge(){
   new Wireless(m).dialog();
   PromptCard d=card();

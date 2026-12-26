@@ -1761,12 +1761,13 @@ dependencies = [
 
 [[package]]
 name = "shiguang"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "eframe",
  "image",
  "raw-window-handle",
  "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

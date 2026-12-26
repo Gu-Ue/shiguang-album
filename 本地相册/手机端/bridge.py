@@ -2,6 +2,7 @@ from compact import *
 from audit import Audit
 from documents import hints
 import places
+import standby
 import ssl,secrets,datetime,socket,threading,subprocess,re,psutil,ipaddress
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from cryptography import x509
@@ -40,6 +41,7 @@ class State:
         self.search_lock=threading.Lock()
         self.engine=None
         self.audit=Audit()
+        self.sessions=standby.Sessions()
         self.tokens=json.loads(AUTH.read_text()) if AUTH.exists() else []
         self.renew()
         self.last='尚未连接'
@@ -62,6 +64,7 @@ class State:
     def forget(self):
         with self.lock:
             self.tokens=[]
+            self.sessions.stop()
             AUTH.write_text('[]')
         self.renew()
     def refresh(self):
@@ -91,6 +94,7 @@ class Server(ThreadingHTTPServer):
         self.ctx=ctx
         super().__init__(addr,Handler)
     def verify_request(self,request,client_address):
+        if getattr(getattr(self,'state',None),'temporary',False) and not overlay_ip(self.server_address[0]):return standby.lan(client_address[0])
         return not overlay_ip(self.server_address[0]) or overlay_ip(client_address[0])
     def get_request(self):
         s,a=super().get_request()
@@ -118,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_POST(self):
+        if self.path.startswith('/wake/'):
+            return self.wake_control()
         if self.path=='/books' or self.path.startswith('/upload/') or self.path.startswith('/sync/') and self.path.endswith(('/marks','/books')):
             import wireless
             return wireless.post(self,app)
@@ -127,6 +133,50 @@ class Handler(BaseHTTPRequestHandler):
         token=self.server.state.pair(self.rfile.read(8).decode('ascii'))
         if not token:return self.reply(status=403)
         self.reply({'token':token})
+    def wake_control(self):
+        import wireless
+        st=self.server.state
+        local=getattr(self.server,'local_ip','') or self.server.server_address[0]
+        if getattr(st,'sync_job',None) or not wireless.headers_ok(self,st):
+            return self.reply(status=401)
+        if not (standby.lan(local) and standby.lan(self.client_address[0]) or
+                overlay_ip(local) and overlay_ip(self.client_address[0]) and self.path in ('/wake/close','/wake/playing')):
+            return self.reply(status=403)
+        key=digest(self.headers['Authorization'][7:])
+        try:
+            size=int(self.headers['Content-Length'])
+            if not 0<size<=1024:return self.reply(status=400)
+            body=json.loads(self.rfile.read(size))
+            if not isinstance(body,dict):return self.reply(status=400)
+        except (TypeError,ValueError):return self.reply(status=400)
+        if key not in st.tokens:return self.reply(status=401)
+        sessions=st.sessions
+        if self.path=='/wake/close':
+            sessions.disconnect(key)
+        elif self.path=='/wake/end':
+            with sessions.lock:
+                if not sessions.permits(key,self.headers.get('X-Album-Lease','')):
+                    return self.reply(status=403)
+                sessions.cancel(key)
+        elif self.path=='/wake/backup':
+            with sessions.lock:
+                cfg=standby.settings()
+                if (standby.status(cfg)!='ready' or cfg.get('host')!=local or
+                        standby.identifier(key) not in standby.grants()):
+                    return self.reply(status=403)
+                lease=sessions.begin(key)
+            if not lease:return self.reply(status=409)
+            return self.reply(dict(lease=lease,seconds=standby.RECEIVE))
+        elif self.path=='/wake/progress':
+            if not sessions.progress(key,self.headers.get('X-Album-Lease',''),body.get('bytes')):
+                return self.reply(status=403)
+        elif self.path=='/wake/playing':
+            pos=body.get('position')
+            if type(pos)!=int or not sessions.playing(key,body.get('tag'),pos):
+                return self.reply(status=409)
+        else:return self.reply(status=404)
+        return self.reply(dict(ok=True))
+
     def do_GET(self):
         st=self.server.state
         if self.path.startswith('/share/'):
@@ -140,6 +190,17 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,OSError):return self.reply(status=404)
         auth=self.headers.get('Authorization','')
         if self.headers.get('Origin') or not auth.startswith('Bearer ') or digest(auth[7:]) not in st.tokens:return self.reply(status=401)
+        key=digest(auth[7:])
+        if not hasattr(st,'sessions'):st.sessions=standby.Sessions()
+        if self.path=='/wake/open':
+            st.sessions.touch(key)
+            return self.reply(dict(ok=True,device=standby.identifier(key),routes=getattr(st,'routes',None)))
+        if self.path.startswith(('/media/','/batch/','/share-image/','/similar/','/find?','/text?','/verify/start-v2')) or self.path=='/catalog':
+            with st.sessions.task(key):
+                return self.paired_get(st,key)
+        return self.paired_get(st,key)
+
+    def paired_get(self,st,key):
         st.last_seen=time.monotonic()
         st.last='已连接 · '+time.strftime('%H:%M:%S')
         rows,tags=st.catalog
@@ -260,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
         if not row:return self.reply(status=409)
         try:it,p=app.checked_item(row['id'],row['version'])
         except (ValueError,OSError,KeyError):return self.reply(status=409)
+        if it['video']:
+            st.sessions.media(key,self.path[7:],it.get('seconds',0))
         if not it['video']:
             if p.suffix.lower()=='.nef':return self.reply(app.visual_search.preview(p),'image/jpeg')
             with p.open('rb') as f:kind=f.read(12)[4:]

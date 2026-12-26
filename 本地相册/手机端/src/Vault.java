@@ -40,6 +40,7 @@ final class Vault {
   return list;
  }
  final Tunnel tunnel=new Tunnel();
+ final Wake wake=new Wake(this);
  final Context ctx;
  final SharedPreferences pref;
  final File folder,catalog;
@@ -346,11 +347,15 @@ final class Vault {
  HttpsURLConnection request(String host,String path,String key,String code,long start,long end)throws Exception{
   if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":"))throw new IOException("请填写电脑的 IPv4 地址");
   // A paired, certificate-pinned loopback bridge can be supplied over USB.
-  if(!key.isEmpty()&&code==null&&!path.equals("ping")){
+  if(!key.isEmpty()&&code==null&&!path.equals("ping")&&!path.equals("wake/open")&&!path.equals("upload-status")){
    try(Socket test=new Socket()){
     test.connect(new InetSocketAddress("127.0.0.1",18768),120);
     return send("127.0.0.1:18768",path,key,null,start,end);
    }catch(IOException ignored){}
+  }
+  if(code==null&&Wake.needed(path)&&!key.isEmpty()){
+   if(!path.equals("upload-status")&&!Tunnel.overlay(host)&&Tunnel.wifi().isEmpty()&&!savedAddress(true).isEmpty())host=savedAddress(true);
+   wake.ensure(host,key);
   }
   if(Tunnel.overlay(host)){
    if(!tunnel.host.isEmpty())tunnel.stop();
@@ -383,7 +388,7 @@ final class Vault {
   c.setHostnameVerifier((h,s)->{try{return valid(s.getPeerCertificates()[0]);}catch(Exception e){return false;}});
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);
   boolean quick=path.equals("ping")&&!savedAddress(true).isEmpty()&&!host.startsWith("127.")&&!Tunnel.overlay(host.split(":")[0]);
-  c.setConnectTimeout(quick?1200:4500);c.setReadTimeout(quick?1800:25000);
+  c.setConnectTimeout(path.equals("wake/open")?1100:quick?1200:4500);c.setReadTimeout(quick?1800:25000);
   c.setRequestProperty("Accept-Encoding","identity");
   if(!key.isEmpty())c.setRequestProperty("Authorization","Bearer "+key);
   if(start>=0)c.setRequestProperty("Range","bytes="+start+"-"+end);
@@ -433,7 +438,8 @@ final class Vault {
   }
   if(!host.equals(address())||!key.equals(token()))rememberConnection(host,key);
  }
- String autoConnect()throws Exception{
+ String autoConnect()throws Exception{return autoConnect(false);}
+ String autoConnect(boolean explicit)throws Exception{
   String key=token();
   if(key.isEmpty())throw new IOException("请先配对");
   try(Socket test=new Socket()){
@@ -441,7 +447,10 @@ final class Vault {
    read(send("127.0.0.1:18768","ping",key,null,-1,-1).getInputStream(),4000);
    return "USB";
   }catch(IOException ignored){}
-  String result=chooseRoute(savedAddress(false),savedAddress(true),host->{
+  String local=savedAddress(false),remote=savedAddress(true);
+  if(explicit&&!remote.isEmpty()&&Tunnel.wifi().isEmpty())local="";
+  String result=chooseRoute(local,remote,host->{
+   if(explicit)wake.ensure(host,key);
    byte[] body=read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
    acceptPing(host,key,body);
   });
@@ -456,6 +465,7 @@ final class Vault {
   }
   if(key.isEmpty())throw new IOException("首次连接需输入电脑上的 8 位配对码");
   // An explicit network check must reach the entered address, even with USB attached.
+  if(code.isEmpty()&&!host.equals("127.0.0.1"))wake.ensure(host,key);
   byte[] response=read(request(host,"ping",key,null,-1,-1).getInputStream(),4000);
   acceptPing(host,key,response);
  }

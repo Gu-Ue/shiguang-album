@@ -39,12 +39,15 @@ final class Space {
    }
   }
  }
- String fingerprint(Entry a)throws Exception{
+ interface CheckProgress {void bytes(int n)throws Exception;}
+ String fingerprint(Entry a)throws Exception{return fingerprint(a,null);}
+ String fingerprint(Entry a,CheckProgress progress)throws Exception{
   MessageDigest h=MessageDigest.getInstance("SHA-256");
   long length=0;
   try(InputStream in=m.getContentResolver().openInputStream(Build.VERSION.SDK_INT>=29?MediaStore.setRequireOriginal(a.uri):a.uri)){
    for(int n;(n=in.read(buffer))!=-1;){
     check();h.update(buffer,0,n);length+=n;
+    if(progress!=null)progress.bytes(n);
    }
   }
   if(length!=a.size)throw new IOException();

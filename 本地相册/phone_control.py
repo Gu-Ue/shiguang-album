@@ -5,6 +5,7 @@ from pathlib import Path
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'手机端'))
 import bridge as b
+import standby
 LOCK=threading.RLock()
 windows=0x08000000
 def options():
@@ -31,11 +32,39 @@ def adb(*args):
 class Hub:
     def __init__(self):
         self.servers=[];self.state=None;self.host='';self.revision=None
+        self.temporary=False
+        self.retired=[]
+        self.woken=False
         self.search_engine=None
         self.usb_port=''
         self.process=None;self.progress='';self.result=None
+    def tick(self,version):
+        # Never take this lock while holding app.LOCK. Refresh may read the index.
+        with LOCK:
+            signal=standby.pending()
+            if signal and not self.state and not self.process:
+                host,peer,key=signal
+                try:
+                    cfg=standby.settings()
+                    choices=dict(options())
+                    dual=cfg.get('host') in choices and cfg.get('remote') in choices
+                    self.start(cfg['host'] if dual else host,dual,wake=(peer,key))
+                    self.revision=version
+                    self.woken=True
+                except (ValueError,OSError):
+                    pass
+            st=self.state
+            self.retired=[s for s in self.retired if s.sessions.jobs or s.audit.running]
+            if st and self.temporary and not st.sessions.keep() and not st.audit.running:
+                self.stop()
+                st=None
+            return bool(self.retired or self.process or (st and (
+                self.temporary or st.sessions.jobs or st.audit.running or st.sessions.last and st.sessions.keep())))
+
     def stop(self):
         if self.state:
+            self.state.sessions.stop()
+            if self.state.sessions.jobs or self.state.audit.running:self.retired.append(self.state)
             self.state.tokens=[];self.state.code=''
             self.state.upload_until=0
             self.state.books_allowed=False
@@ -46,7 +75,7 @@ class Hub:
             self.usb_port=''
         for server in self.servers:
             server.shutdown();server.server_close()
-        self.servers=[];self.state=None;self.host=''
+        self.servers=[];self.state=None;self.host='';self.temporary=False
     def usb(self):
         if self.state:raise ValueError('请先停止无线连接')
         if 'tcp:18768 ' in adb('reverse','--list'):raise ValueError('数据线端口已占用，请拔插数据线后重试')
@@ -62,7 +91,7 @@ class Hub:
         self.state=st;self.usb_port=port
         threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
         self.servers.append(tcp)
-    def start(self,host,dual=False):
+    def start(self,host,dual=False,wake=None):
         if self.state:return
         addrs=options()
         if not addrs:raise ValueError('没有可用网络，请检查网线、Wi-Fi 或 Tailscale')
@@ -72,14 +101,23 @@ class Hub:
         extra=next((addr for addr,_ in addrs if b.overlay_ip(addr)), '') if dual else ''
         if dual and (not extra or b.overlay_ip(host)):
             raise ValueError('双网需要可用的局域网和 Tailscale 地址，请刷新后重试')
-        b.identity()
-        st=b.State();st.refresh();st.engine=self.search_engine
+        if wake:
+            if not (standby.lan(host) or b.overlay_ip(host)) or not b.CERT.exists() or not b.KEY.exists():
+                raise ValueError('请重新检查配对')
+        else:b.identity()
+        st=b.State()
+        if wake and wake[1] not in st.tokens:raise ValueError('配对已解除')
+        st.refresh();st.engine=self.search_engine
         if dual:st.routes={'local':host,'tailscale':extra}
         if st.tokens:st.code=''
+        if wake:
+            st.temporary=True
+            st.wake_host=host
         st.last_seen=0
         remote=b.overlay_ip(host)
         peerfile=b.STATE/'peer.txt'
         peer=peerfile.read_text().strip() if not remote and peerfile.exists() and st.tokens else ''
+        if wake:peer=wake[0] if standby.lan(wake[0]) and host!=wake[0] else ''
         try:
             if peer and not ipaddress.IPv4Address(peer).is_private:peer=''
         except ValueError:peer=''
@@ -95,7 +133,7 @@ class Hub:
             if not remote:
                 self.servers.append(b.Roaming(st,host,peer))
                 (b.STATE/'last-local.txt').write_text(host)
-            self.state=st;self.host=host
+            self.state=st;self.host=host;self.temporary=bool(wake)
         except Exception:
             self.stop()
             raise ValueError('连接端口不可用，请关闭旧版手机连接窗口后重试')
@@ -119,7 +157,11 @@ class Hub:
     def handle(self,body,version):
         with LOCK:
             action=body.get('action','status')
-            if action in ('start','dual'):self.start(body.get('host',''),action=='dual')
+            if action in ('enable','disable','login','nologin','pause-wake','grant','revoke'):
+                standby.change(action,body.get('host',''),body.get('device',''),[a for a,_ in options()],
+                               self.state.sessions if self.state else None)
+                if self.temporary and action in ('disable','pause-wake'):self.stop()
+            elif action in ('start','dual'):self.start(body.get('host',''),action=='dual')
             elif action in ('receive','albums'):
                 host=body.get('host','')
                 if self.usb_port or self.process or b.overlay_ip(self.host or host):
@@ -128,6 +170,7 @@ class Hub:
                 if not paired:raise ValueError('请先在「无线看原图」完成配对')
                 if not self.state:self.start(host)
                 if not self.host or b.overlay_ip(self.host):raise ValueError('请选择局域网')
+                self.temporary=False
                 if action=='receive':
                     if getattr(self.state,'upload_until',0)<=time.monotonic():
                         self.state.progress='等待手机发送清单'
@@ -135,19 +178,25 @@ class Hub:
                     self.state.upload_until=time.monotonic()+1800
                 else:self.state.books_allowed=True
             elif action=='pause':
-                if self.state:self.state.upload_until=0
+                if self.state:
+                    self.state.upload_until=0
+                    self.state.sessions.cancel()
             elif action=='noalbums':
                 if self.state:self.state.books_allowed=False
             elif action=='usb':self.usb()
-            elif action=='stop':self.stop()
+            elif action=='stop':
+                standby.change('pause-wake','','',[],None)
+                self.stop()
             elif action=='pin':
                 if not self.state or self.usb_port:raise ValueError('请先开启无线连接')
+                self.temporary=False
                 self.state.renew()
             elif action=='forget':
                 if not self.state:raise ValueError('请先开启连接')
+                standby.change('disable','','',[],None)
                 self.state.forget();self.stop()
             elif action=='sync':
-                if getattr(self.state,'upload_until',0)>time.monotonic():raise ValueError('请先暂停 Wi-Fi 接收')
+                if getattr(self.state,'upload_until',0)>time.monotonic() or self.state and any(self.state.sessions.remaining(k) for k in self.state.tokens):raise ValueError('请先暂停 Wi-Fi 接收')
                 self.sync()
             elif action!='status':raise ValueError('操作无效')
             st=self.state
@@ -158,7 +207,7 @@ class Hub:
             pending=catalog.pending_count(b.app.DATA,b.app.INDEX)
             choices=options()
             remote=next((addr for addr,_ in choices if b.overlay_ip(addr)),'')
-            return dict(receive=max(0,int(getattr(st,'upload_until',0)-time.monotonic()+.99)),
+            return dict(wake=standby.panel(st.sessions if st else None),temporary=self.temporary,receive=max(0,int(getattr(st,'upload_until',0)-time.monotonic()+.99)),
                         receiving=getattr(st,'progress',''),albumSync=getattr(st,'books_allowed',False),
                         bookTime=getattr(st,'book_time',''),usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
                         pin=st.code if seconds else '',seconds=seconds,last=st.last if st and st.last_seen else '',

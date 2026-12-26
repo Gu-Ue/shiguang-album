@@ -666,7 +666,7 @@ public class Main extends Activity {
  List<Vault.Item> shown=new ArrayList<>();
  String album="",q="";
  int tab=0;
- boolean busy=false,online=false;
+ boolean busy=false,online=false,autoAttempted;
  Handler handler=new Handler(Looper.getMainLooper());
  GridAdapter adapter=new GridAdapter();
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -731,7 +731,7 @@ public class Main extends Activity {
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
  String reason(Throwable e){
   if(e instanceof javax.net.ssl.SSLException)return "未通过电脑证书验证，请检查是否为配套电脑和手机时间";
-  if(e instanceof SocketTimeoutException||e instanceof ConnectException||e instanceof NoRouteToHostException||e instanceof SocketException)return "请确认电脑已开启只读连接。校园网若隔离设备，可改用个人热点。电脑换了地址时，请展开网络设置。";
+  if(e instanceof SocketTimeoutException||e instanceof ConnectException||e instanceof NoRouteToHostException||e instanceof SocketException)return "请确认电脑已开启连接或待命。同一局域网无法互通时可用热点，使用流量时两端需连接 Tailscale。";
   return e.getMessage()!=null?e.getMessage():"读取失败，请重试";
  }
  void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
@@ -2514,7 +2514,7 @@ public class Main extends Activity {
  }
  protected void onResume(){super.onResume();updateDay();}
  protected void onStart(){
-  super.onStart();routeFailures=0;foreground=true;pausedPreviews=false;
+  super.onStart();autoAttempted=false;routeFailures=0;foreground=true;pausedPreviews=false;
   requestTiny();pumpPreviews();
   IntentFilter clock=new IntentFilter(Intent.ACTION_DATE_CHANGED);
   clock.addAction(Intent.ACTION_TIME_CHANGED);clock.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -2529,7 +2529,7 @@ public class Main extends Activity {
   scheduleReconnect();
  }
  void checkOnline(){
-  if(checking||!foreground||busy||vault.token().isEmpty())return;
+  if(checking||!foreground||busy||vault.wake.disconnected||vault.token().isEmpty())return;
   checking=true;handler.removeCallbacks(reconnect);
   jobs.execute(()->{
    boolean good=false;
@@ -2544,7 +2544,11 @@ public class Main extends Activity {
     if(!foreground){vault.tunnel.stop();return;}
     if(online!=ok){online=ok;deck.invalidatePage(4);}
     if(!ok){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,++routeFailures==1?2500:25000);}
-    else{routeFailures=0;new Wireless(this).schedule(true);}
+    else routeFailures=0;
+    if(!autoAttempted&&!vault.wake.disconnected&&vault.pref.getBoolean("wifi.auto",false)){
+     Wireless task=new Wireless(this);
+     if(task.wifi()){autoAttempted=true;task.schedule(true);}
+    }
    });
   });
  }
@@ -2639,6 +2643,21 @@ public class Main extends Activity {
    if(!open){ip.setText(vault.address());pin.setText("");}
    else addressHint.run();
   });
+  if(paired){
+   LinearLayout wake=section(body,"手机唤起");
+   TextView explanation=text("本机编号  "+Wake.label(vault.token())+"\n电脑开启待命后，查看原图时自动连接。外出时两端需连接 Tailscale，流量仅限读取。",15,fg,false);
+   pad(explanation,16,12);wake.addView(explanation);
+   TextView disconnect=button("断开连接",false,()->{
+    if(busy||checking){toast("请等待当前操作结束");return;}
+    busy=true;handler.removeCallbacks(reconnect);
+    jobs.execute(()->{
+     try{new Wireless(this).send(vault.address(),"wake/close",new JSONObject());}catch(Exception ignored){}
+     vault.wake.reset();vault.tunnel.stop();
+     ui(()->{busy=false;online=false;deck.invalidatePage(4);state.setText("已断开");hint.setText("离线预览仍可用，查看原图时重新连接。");});
+    });
+   });
+   wake.addView(disconnect,new LinearLayout.LayoutParams(-1,actionHeight));
+  }
   LinearLayout help=section(body,"导入手机原件");
   TextView tips=text("接上数据线，在电脑「连接手机 → 数据线同步」开始。手机中的原件会保留。",16,fg,false);
   tips.setLineSpacing(dp(4),1);pad(tips,17,16);help.addView(tips);
@@ -2650,14 +2669,14 @@ public class Main extends Activity {
     String host=automatic?vault.address():ip.getText().toString().trim(),code=automatic?"":pin.getText().toString().trim();
     if(!android.util.Patterns.IP_ADDRESS.matcher(host).matches()||host.contains(":")){ip.setError("请填写电脑上的 IPv4 地址");return;}
     if((vault.token().isEmpty()||!code.isEmpty())&&code.length()!=8){pin.setError("请输入 8 位配对码");return;}
-    busy=true;state.setText("正在连接…");hint.setText("请保持电脑相册开启。");
+    busy=true;vault.wake.disconnected=false;state.setText("正在连接…");hint.setText("请保持电脑已登录，并打开相册或启用待命。");
     main.setEnabled(false);retry.setEnabled(false);more.setEnabled(false);
     ip.setEnabled(false);pin.setEnabled(false);route.setEnabled(false);recent.setEnabled(false);
     jobs.execute(()->{
      boolean connected=false;
      try{
       String network;
-      if(automatic)network=vault.autoConnect();
+      if(automatic)network=vault.autoConnect(true);
       else{vault.connect(host,code);network=Tunnel.overlay(host)?"Tailscale":"局域网";}
       connected=true;
       new Books(this).refresh(null);
@@ -3196,9 +3215,9 @@ public class Main extends Activity {
   if(vault.token().isEmpty()){viewer.dismiss();connectDialog();return;}
   Vault.Item x=sequence.get(at);
   if(x.video){play(x);return;}
-  int serial=epoch;action.setEnabled(false);message("正在从电脑读取原图…");
+  int serial=epoch;action.setEnabled(false);message("正在连接电脑并读取原图…");
   media.execute(()->{
-   try{Bitmap b=vault.original(x,()->epoch==serial);ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){photo.put(b);message("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
+   try{Bitmap b=vault.original(x,()->epoch==serial);ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){online=true;deck.invalidatePage(4);photo.put(b);message("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
    catch(Throwable e){ui(()->{if(epoch==serial){message(reason(e));action.setEnabled(true);}});}
   });
  }
@@ -3487,10 +3506,22 @@ public class Main extends Activity {
   if(video!=null){video.close();video=null;}
   if(player!=null){MediaPlayer p=player;player=null;media.execute(()->{try{p.release();}catch(Exception ignored){}});}
  }
+ long playbackNotice;
  final Runnable tick=new Runnable(){
   public void run(){
    if(player==null)return;
-   try{if(!timeline.isPressed())timeline.setProgress(player.getCurrentPosition());handler.postDelayed(this,400);}catch(Exception ignored){}
+   try{
+    int position=player.getCurrentPosition();
+    if(!timeline.isPressed())timeline.setProgress(position);
+    long now=SystemClock.elapsedRealtime();
+    if(video!=null&&foreground&&player.isPlaying()&&now-playbackNotice>60000){
+     playbackNotice=now;
+     String tag=video.x.key();
+     jobs.execute(()->{try{new Wireless(Main.this).send(vault.address(),"wake/playing",
+       new JSONObject().put("tag",tag).put("position",position));}catch(Exception ignored){}});
+    }
+    handler.postDelayed(this,400);
+   }catch(Exception ignored){}
   }
  };
  void play(Vault.Item x){
@@ -3525,7 +3556,7 @@ public class Main extends Activity {
      video=vault.new Video(x);p.setDataSource(video);
      p.setOnPreparedListener(mp->{
       if(epoch!=serial||mp!=player)return;
-      mp.setVolume(0f,0f);audio.setEnabled(true);fit(screen,mp);
+      online=true;deck.invalidatePage(4);mp.setVolume(0f,0f);audio.setEnabled(true);fit(screen,mp);
       timeline.setMax(mp.getDuration());timeline.setEnabled(true);pause.setEnabled(true);
       message("在线播放  ·  "+mp.getVideoWidth()+" × "+mp.getVideoHeight());mp.start();handler.post(tick);
      });

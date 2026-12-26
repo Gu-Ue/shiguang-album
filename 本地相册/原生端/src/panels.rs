@@ -816,7 +816,14 @@ impl App {
         let mut command = "";
         let remaining=n(&h["receive"]);
         let can_sync=flag(&h["albumSync"]);
-        let status = if remaining>0 {
+        let scoped = arr(&h["wake"]["devices"]).iter().any(|d|n(&d["remaining"])>0);
+        let wake_mode=st(&h["wake"]["mode"]);
+        let status = if self.dialog.phone_tab==3 && paired {
+            match wake_mode.as_str(){
+                "ready"=>"电脑已待命","waiting"=>"等待网络连接","paused"=>"电脑待命已暂停",
+                "stopped"=>"待命助手未运行",_=>"按需唤起电脑",
+            }
+        } else if scoped || remaining>0 {
             "Wi-Fi 接收已开启"
         } else if running {
             "正在同步"
@@ -831,7 +838,11 @@ impl App {
         } else {
             "首次使用请先配对"
         };
-        let hint = if remaining>0 {
+        let hint = if self.dialog.phone_tab==3 && paired {
+            "登录后锁屏可用，睡眠或关机时不可用"
+        } else if scoped {
+            "已授权的手机正在备份，可在「手机唤起」中撤权"
+        } else if remaining>0 {
             "仅配对手机可上传，原图保留"
         } else if can_sync {
             "允许配对手机同步虚拟相册"
@@ -888,7 +899,7 @@ impl App {
             });
         if let Some(tab) = crate::ui::segments(
             u,
-            &["无线看原图", "Wi-Fi 备份", "数据线同步"],
+            &["无线看原图", "Wi-Fi 备份", "数据线同步", "手机唤起"],
             self.dialog.phone_tab,
         ) {
             self.dialog.phone_tab = tab;
@@ -913,7 +924,80 @@ impl App {
             }
             res.clicked()
         };
-        if self.dialog.phone_tab==1 {
+        if self.dialog.phone_tab==3 {
+            let wake=&h["wake"];
+            let mode=st(&wake["mode"]);
+            let ready=mode=="ready";
+            let enabled=ready || mode=="waiting";
+            let mut device=String::new();
+            u.spacing_mut().item_spacing.y=9.;
+            u.label("已配对手机查看原图时启动后台，空闲 5 分钟后断开。");
+            if !paired {
+                u.colored_label(muted(u),"请先在「无线看原图」中完成配对。");
+            } else {
+                if !enabled {
+                    let addresses=arr(&h["choices"]);
+                    let current=addresses.iter().find(|x|x[0]==self.host)
+                        .map(|x|format!("{}   {}",st(&x[1]),self.host)).unwrap_or_else(||"选择网络地址".into());
+                    ComboBox::from_id_salt("wake-host").width(u.available_width()).truncate()
+                        .selected_text(current).show_ui(u,|u|{
+                            for x in addresses{
+                                u.selectable_value(&mut self.host,st(&x[0]),format!("{}   {}",st(&x[1]),st(&x[0])));
+                            }
+                        });
+                } else if !st(&wake["host"]).is_empty(){
+                    u.label(format!("局域网   {}",st(&wake["host"])));
+                }
+                let remote=if enabled{st(&wake["remote"])}else{st(&h["tailscale"])};
+                if !remote.is_empty(){
+                    u.horizontal_wrapped(|u|{
+                        u.label(format!("Tailscale 只读唤起   {remote}"));
+                        if u.small_button("复制地址").clicked(){u.ctx().copy_text(remote.clone());}
+                    });
+                    u.colored_label(muted(u),"使用流量时，手机先连接 Tailscale，在「连接电脑」中保存上方地址。");
+                }
+                if enabled{
+                    u.horizontal_wrapped(|u|{
+                        if u.button("暂停待命").clicked(){command="pause-wake";}
+                        if u.button("关闭并清除备份授权").clicked(){command="disable";}
+                    });
+                }else{
+                    if primary(u,if mode=="paused"{"恢复待命"}else{"开启手机唤起"},!self.host.is_empty()){
+                        command="enable";
+                    }
+                    if mode=="paused"||mode=="stopped"{
+                        if u.button("关闭并清除备份授权").clicked(){command="disable";}
+                    }
+                }
+                if mode!="off" && !mode.is_empty(){
+                    let mut login=flag(&wake["login"]);
+                    if u.checkbox(&mut login,"登录 Windows 后自动待命（暂停时不启动）").changed(){
+                        command=if login{"login"}else{"nologin"};
+                    }
+                    u.separator();
+                    u.strong("允许指定手机发起备份");
+                    u.label("仅限局域网，每次 30 分钟。请在手机「管理 → 连接电脑」核对编号。");
+                    for entry in arr(&wake["devices"]){
+                        let id=st(&entry["id"]);
+                        let allowed=flag(&entry["allowed"]);
+                        u.horizontal_wrapped(|u|{
+                            u.monospace(&id);
+                            let left=n(&entry["remaining"]);
+                            if left>0{u.colored_label(color,format!("接收中 · {} 分钟",(left+59)/60));}
+                            if u.add_enabled(allowed || ready && !st(&wake["host"]).is_empty(),
+                                Button::new(if allowed{"撤销备份授权"}else{"允许发起备份"})).clicked(){
+                                device=id;command=if allowed{"revoke"}else{"grant"};
+                            }
+                        });
+                    }
+                }
+            }
+            if !device.is_empty(){
+                self.phone_at=Instant::now();
+                self.post("phone",json!({"action":command,"device":device}));
+                return;
+            }
+        } else if self.dialog.phone_tab==1 {
             u.spacing_mut().item_spacing.y=10.;
             let blocked=usb || running || flag(&h["remote"]);
             if blocked {
@@ -933,7 +1017,11 @@ impl App {
                     u.label(format!("局域网  {}  ·  {}",self.host,if flag(&h["recent"]){"手机已连接"}else{"等待连接"}));
                 }
                 if !paired {u.label("请先到「无线看原图」开启连接，用手机输入配对码。");}
-                if remaining>0 {
+                if scoped && remaining==0 {
+                    u.strong("指定手机正在备份");
+                    u.label(st(&h["receiving"]));
+                    if primary(u,"暂停本次接收",true){command="pause";}
+                } else if remaining>0 {
                     u.strong(format!("剩余 {:02}:{:02}   {}",remaining/60,remaining%60,st(&h["receiving"])));
                     if primary(u,"暂停接收",true){command="pause";}
                 } else {
@@ -1020,6 +1108,9 @@ impl App {
                 active || !self.host.is_empty(),
             ) {
                 command = if active { "stop" } else { "start" }
+            }
+            if active && h["wake"]["mode"]=="ready" {
+                u.colored_label(muted(u),"停止连接将同时暂停待命，可在「手机唤起」中恢复。");
             }
             if active && !usb && !st(&h["pin"]).is_empty() {
                 u.horizontal_wrapped(|u| {

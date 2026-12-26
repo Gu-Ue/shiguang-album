@@ -10,6 +10,7 @@ import ipaddress
 from pathlib import Path
 import file_versions as fv
 import catalog
+import standby
 
 LOCK=threading.Lock()
 MAX=2**20
@@ -68,11 +69,12 @@ def offset(app,h,size,folder,existing):
     return tmp.stat().st_size if tmp.exists() and tmp.stat().st_size<size else 0
 
 
-def receive(app,state,action,body,raw=b''):
+def receive(app,state,action,body,raw=b'',*,device='',guard=None):
     if not app.READY or app.SCANNING:raise ValueError('请等电脑完成扫描')
     folder=app.DATA/'无线暂存'
+    if device:folder=folder/standby.identifier(device)
     if folder.resolve()!=folder:raise ValueError('临时目录异常')
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(exist_ok=True,parents=True)
     if action=='finish':
         app.scan()
         state.unsynced_files=False
@@ -100,6 +102,7 @@ def receive(app,state,action,body,raw=b''):
             not 0<len(raw)<=MAX or pos+len(raw)>size):raise ValueError('请重新获取断点')
     if shutil.disk_usage(folder).free<size-pos+256*1024**2:raise IOError('电脑空间不足')
     if pos==0 and tmp.exists():tmp.unlink()
+    if guard and not guard():raise ValueError('本次接收已结束')
     with tmp.open('ab' if pos else 'xb') as f:
         f.write(raw)
         if pos+len(raw)==size:
@@ -127,6 +130,10 @@ def receive(app,state,action,body,raw=b''):
             if not same:name=Path(name).stem+'_'+h[:12]+suffix
     target=dest/name
     if target.resolve()!=target:raise ValueError('原件路径异常')
+    # A long verification can outlive the lease. Retain the previous checkpoint.
+    if guard and not guard():
+        with tmp.open('r+b') as f:f.truncate(pos)
+        raise ValueError('本次接收已结束')
     if target.exists():
         with target.open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=h:raise ValueError('同名内容有冲突')
@@ -150,7 +157,14 @@ def post(handler,app):
     parts=path.split('/')
     usb=bool(sync and local=='127.0.0.1' and path in ('/sync/'+sync+'/marks','/sync/'+sync+'/books') and not hasattr(state,'review'))
     peer=handler.client_address[0]
+    key=hashlib.sha256(handler.headers['Authorization'][7:].encode()).hexdigest()
+    lease=handler.headers.get('X-Album-Lease')
     def allowed():
+        if key not in state.tokens:return False
+        if lease is not None:
+            return (not sync and path.startswith(('/upload/chunk/','/upload/plan','/upload/finish'))
+                    and standby.lan(local) and standby.lan(peer)
+                    and state.sessions.permits(key,lease))
         if usb:return True
         if path=='/books':return book_access(state,local,peer)
         return permitted(state,local,peer)
@@ -158,40 +172,46 @@ def post(handler,app):
     try:
         length=int(handler.headers['Content-Length'])
         if not 0<length<=MAX:raise ValueError()
-        raw=handler.rfile.read(length)
-        if len(raw)!=length:raise ValueError()
-        with LOCK:
-            if not allowed():return handler.reply(status=403)
-            if usb:state.last_request=time.monotonic()
-            if path=='/books' or usb and path.endswith('/books'):
-                import books
-                result=books.add(app,json.loads(raw),'数据线' if usb else '局域网')
-                state.refresh()
-                state.book_time=time.strftime('%H:%M')
-                return handler.reply(result)
-            if usb:return handler.reply(marks(app,json.loads(raw)))
-            state.last_seen=time.monotonic()
-            if len(parts) in (8,9) and parts[2]=='chunk':
-                body=dict(hash=parts[3],size=int(parts[4]),offset=int(parts[5]),ext=parts[6],mtime=int(parts[7]))
-                if len(parts)==9:
-                    from urllib.parse import unquote_plus
-                    body['name']=unquote_plus(parts[8])
-            elif len(parts)==3 and parts[2] in ('plan','marks','finish'):body=json.loads(raw)
-            else:raise ValueError()
-            op=parts[2]
-            result=receive(app,state,op,body,raw)
-            if op=='plan':
-                need=sum(0<=result[h]<n for h,n in body)
-                state.progress=f'已比对本批 {len(body)} 项，需传 {need} 项'
-            elif op=='chunk':
-                pos=result['offset']
-                if result.get('verified'):
-                    state.received=getattr(state,'received',0)+1
-                    state.progress=f'已校验 {state.received} 项，等待下一项'
-                else:
-                    state.progress=f"正在接收 · 当前文件 {pos*100//body['size']}% · 已校验 {getattr(state,'received',0)} 项"
-            elif op=='finish':
-                state.progress='导入完成 · 本次接收已校验 '+str(getattr(state,'received',0))+' 项'
-            return handler.reply(result)
+        with state.sessions.task(key):
+            raw=handler.rfile.read(length)
+            if len(raw)!=length:raise ValueError()
+            return apply_upload(handler,app,state,path,usb,parts,key,lease,allowed,raw)
     except (ValueError,KeyError,TypeError,OSError):
         return handler.reply(dict(error='本次传输未通过，请重新核对清单'),status=409)
+
+
+def apply_upload(handler,app,state,path,usb,parts,key,lease,allowed,raw):
+    with LOCK:
+        if not allowed():return handler.reply(status=403)
+        if usb:state.last_request=time.monotonic()
+        if path=='/books' or usb and path.endswith('/books'):
+            import books
+            result=books.add(app,json.loads(raw),'数据线' if usb else '局域网')
+            state.refresh()
+            state.book_time=time.strftime('%H:%M')
+            return handler.reply(result)
+        if usb:return handler.reply(marks(app,json.loads(raw)))
+        state.last_seen=time.monotonic()
+        if len(parts) in (8,9) and parts[2]=='chunk':
+            body=dict(hash=parts[3],size=int(parts[4]),offset=int(parts[5]),ext=parts[6],mtime=int(parts[7]))
+            if len(parts)==9:
+                from urllib.parse import unquote_plus
+                body['name']=unquote_plus(parts[8])
+        elif len(parts)==3 and parts[2] in ('plan','marks','finish'):body=json.loads(raw)
+        else:raise ValueError()
+        op=parts[2]
+        result=receive(app,state,op,body,raw,device=key if lease is not None else '',guard=allowed)
+        if op=='finish' and lease is not None:state.sessions.cancel(key)
+        if op=='plan':
+            need=sum(0<=result[h]<n for h,n in body)
+            state.progress=f'已比对本批 {len(body)} 项，需传 {need} 项'
+        elif op=='chunk':
+            pos=result['offset']
+            if result.get('verified'):
+                state.received=getattr(state,'received',0)+1
+                state.progress=f'已校验 {state.received} 项，等待下一项'
+            else:
+                state.progress=f"正在接收 · 当前文件 {pos*100//body['size']}% · 已校验 {getattr(state,'received',0)} 项"
+        elif op=='finish':
+            state.progress='导入完成 · 本次接收已校验 '+str(getattr(state,'received',0))+' 项'
+        return handler.reply(result)

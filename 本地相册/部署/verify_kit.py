@@ -20,7 +20,7 @@ def verify(path):
             assert sorted(outer.namelist()) == ["Setup.cmd", "payload.zip", "setup_album.py"]
             with zipfile.ZipFile(io.BytesIO(outer.read("payload.zip"))) as payload:
                 code = {name for name in payload.namelist() if not name.startswith(".wheels/")}
-                assert code == set(FILES) | {"requirements.txt", "原生端/shiguang.exe"}
+                assert code == set(FILES) | {"requirements.txt", "原生端/shiguang.exe", "原生端/standby.exe"}
                 assert len(set(payload.namelist())) == len(payload.namelist())
                 assert all(n.endswith(".whl") and n.count("/") == 1
                            for n in payload.namelist() if n not in code)

@@ -61,19 +61,25 @@ STARTED=time.monotonic()
 TRANSCODERS=set()
 
 def supervise(server):
+    import standby
+    mobile = '--mobile' in sys.argv
     while True:
         time.sleep(1)
+        module=sys.modules.get('phone_control')
+        if READY and not module and (standby.folder()/'standby-request.json').is_file():
+            import phone_control as module
+        if module and READY and module.hub.tick(REVISION):
+            continue
         with LOCK:
             studio=sys.modules.get('studio')
             if studio and (studio.task_lock.locked() or studio.insights.lock.locked()):continue
             if CONNECTED or SCANNING or getattr(sys.modules.get('cross_review'),'phone_active',False): continue
             if CLOSED_AT is None:
-                if time.monotonic()-STARTED<180:continue
+                if mobile:
+                    if not (module and module.hub.woken) and time.monotonic()-STARTED<standby.GRACE:continue
+                elif time.monotonic()-STARTED<180:continue
             elif time.monotonic()-CLOSED_AT<10:continue
-            module=sys.modules.get('phone_control')
-            if module and module.hub.process is not None:
-                if module.hub.state:module.hub.stop()
-                continue
+            if module and module.hub.process is not None:continue
             break
     server.shutdown()
 

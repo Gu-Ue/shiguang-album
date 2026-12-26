@@ -15,6 +15,8 @@ import javax.net.ssl.HttpsURLConnection;
 final class Wireless {
  final Main m;
  final Vault v;
+ private String lease="";
+ private long checkedBytes,lastCheck;
  Wireless(Main owner){m=owner;v=m.vault;}
 
  static boolean local(String host)throws Exception{
@@ -31,7 +33,9 @@ final class Wireless {
    throw new IOException("已暂停，下次在同一 Wi-Fi 下可续传");
  }
  JSONObject post(String host,String path,byte[] data,int length)throws Exception{
-  if(!host.equals("127.0.0.1:18769"))check(host);
+  if(path.equals("wake/close")||path.equals("wake/playing")||path.equals("wake/end")){
+   if(!host.equals(v.address())||!local(host)&&!Tunnel.overlay(host))throw new IOException("网络已切换");
+  }else if(!host.equals("127.0.0.1:18769"))check(host);
   String route=host.contains(":")?host:host+":18765";
   ServerSocket loop=v.tunnel.loop;
   if(host.equals(v.tunnel.host)&&loop!=null&&!loop.isClosed()&&(!v.tunnel.pool.isEmpty()||!v.tunnel.active.isEmpty()))
@@ -41,6 +45,8 @@ final class Wireless {
   c.setHostnameVerifier((h,s)->{try{return Vault.valid(s.getPeerCertificates()[0]);}catch(Exception e){return false;}});
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(4500);c.setReadTimeout(60000);
   c.setRequestProperty("Authorization","Bearer "+v.token());
+  if(!lease.isEmpty()&&(path.startsWith("upload/")||path.equals("wake/end")||path.equals("wake/progress")))c.setRequestProperty("X-Album-Lease",lease);
+  if(path.startsWith("wake/")){c.setConnectTimeout(2000);c.setReadTimeout(4000);}
   c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(length);
   try{
    try(OutputStream out=c.getOutputStream()){out.write(data,0,length);}
@@ -89,10 +95,27 @@ final class Wireless {
     if(!automatic)report("请用 Wi-Fi 连接本机局域网，允许读取原件后重试");
     return;
    }
+   check(host);
    if(!new JSONObject(new String(v.get("upload-status",4096),"UTF-8")).optBoolean("enabled")){
-    if(!automatic)report("电脑点「连接手机 → Wi-Fi 备份」开启接收");
-    return;
+    try{
+     lease=send(host,"wake/backup",new JSONObject()).getString("lease");
+     if(!lease.matches("[a-f0-9]{32}"))throw new IOException();
+    }catch(Exception denied){
+     if(!automatic)report("请在电脑开启本次接收，或在「手机唤起」中授权本机发起备份");
+     return;
+    }
    }
+   boolean scoped=!lease.isEmpty();
+   lastCheck=android.os.SystemClock.elapsedRealtime();checkedBytes=0;
+   Space.CheckProgress progress=scoped?n->{
+    checkedBytes+=n;
+    long now=android.os.SystemClock.elapsedRealtime();
+    if(now-lastCheck>=60000){
+     lastCheck=now;
+     try{send(host,"wake/progress",new JSONObject().put("bytes",checkedBytes));}
+     catch(Exception denied){throw new IllegalStateException("本次接收已结束，重新发起可续传");}
+    }
+   }:null;
    Space scanner=new Space(m);
    scanner.scan(Build.VERSION.SDK_INT>=29?MediaStore.Images.Media.getContentUri("external_primary"):MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false);
    scanner.scan(Build.VERSION.SDK_INT>=29?MediaStore.Video.Media.getContentUri("external_primary"):MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true);
@@ -107,7 +130,7 @@ final class Wireless {
     if(x.size<=0||!x.ext.matches("JPG|JPEG|PNG|WEBP|GIF|BMP|HEIC|HEIF|DNG|NEF|MP4|MOV|3GP|MKV|AVI|M4V|WEBM|MPG|MPEG|TS")
      ||v.pref.getBoolean("wifi.noShots",true)&&PhotoFilter.screen(x.name,x.folder.replaceAll("/+$",""))
      ||v.pref.getBoolean("wifi.noChat",true)&&s.matches(".*(wechat|weixin|micromsg|mmexport|微信).*")){excluded++;continue;}
-    try{x.hash=scanner.fingerprint(x);unique.put(x.hash,x);}
+    try{x.hash=scanner.fingerprint(x,progress);unique.put(x.hash,x);}
     catch(IOException|SecurityException ex){unread++;}
    }
    List<Space.Entry> list=new ArrayList<>(unique.values());
@@ -148,17 +171,24 @@ final class Wireless {
    }
    if(!m.foreground)throw new IOException("下次打开相册后继续");
    send(host,"upload/finish",new JSONObject());
+   lease="";
    m.ui(()->m.note("电脑已校验，正在更新预览…"));
    try{v.sync((a,b)->m.ui(()->m.note("已校验，更新预览 "+a+" / "+b)));}catch(Exception ex){
     report("电脑已校验新增 "+added+" 项，预览未同步，请在管理中更新预览。手机原件保留。");return;
    }
    try{m.updateDocs(true);m.loadAreas(true);m.loadPeople(v.people());}catch(Exception ignored){}
-   send(host,"upload/marks",marks());
+   if(!scoped)send(host,"upload/marks",marks());
    new Books(m).refresh(null);
    m.ui(()->{if(!m.selection.active&&m.viewer==null){m.clearPreviews();m.filter();}});
    if(unread==0)m.ui(()->m.synced(m.head));
    report("电脑校验新增 "+added+" 项，续传 "+resumed+" 项，已有 "+skipped+" 项，排除 "+excluded+" 项。"+(unread>0?"未能读取 "+unread+" 项。":"")+"手机原件保留，清理前请另做备份并重新核对。");
   }catch(Exception e){report("上传暂停，可续传。"+m.reason(e));}
+  finally{
+   if(!lease.isEmpty()){
+    try{send(host,"wake/end",new JSONObject());}catch(Exception ignored){}
+    lease="";
+   }
+  }
  }
  void schedule(boolean auto){
   if(m.busy||m.checking||!m.foreground){if(!auto)m.toast("请等待连接检查结束，再点立即上传");return;}
@@ -188,7 +218,7 @@ final class Wireless {
   PromptCard confirmation;
   Panel(){
    LinearLayout body=m.row(true);m.pad(body,18,4);
-   Prompt.line(m,body,"电脑点「连接手机 → Wi-Fi 备份」开启接收。只在前台上传，手机原件保留。",m.muted,false);
+   Prompt.line(m,body,"电脑可开启本次接收，或在「手机唤起」中授权本机发起备份。每次最长 30 分钟，仅前台 Wi-Fi 上传，保留手机原件。",m.muted,false);
    LinearLayout settings=Prompt.group(m,body);
    auto=option(settings,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传");
    Prompt.divider(m,settings);
