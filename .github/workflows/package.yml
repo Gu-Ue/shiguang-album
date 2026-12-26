@@ -28,6 +28,8 @@ jobs:
         run: |
           python -m pip download --only-binary=:all: --dest wheels -r requirements.txt
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          python -m pip download --no-deps --only-binary=:all: --dest wheels onnxruntime-directml==1.24.4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python 本地相册/部署/package_kit.py "$env:RUNNER_TEMP/native/release/shiguang.exe" Shiguang-Windows.zip wheels
       - name: Verify installation with synthetic media
         run: python 本地相册/部署/verify_kit.py Shiguang-Windows.zip
