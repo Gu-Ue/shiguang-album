@@ -140,6 +140,8 @@ pub(super) struct Desk {
     batch_image: Option<TextureHandle>,
     batch_label: String,
     quick: bool,
+    chat_tab: bool,
+    focus_input: bool,
     scene: Scene,
     form: Form,
     draft: String,
@@ -188,6 +190,7 @@ impl Desk {
     }
     fn switch(&mut self, scene: Scene) {
         self.scene = scene;
+        self.quick = false;
         self.previews.clear();
         self.consent = false;
         self.delete.clear();
@@ -304,7 +307,6 @@ impl Desk {
                     self.batch = value["progress"].take();
                     self.batch_image = None;
                 }
-                self.quick = false;
                 if matches!(action, "ideas" | "ignore") {
                     self.idea = value["ideas"][0].clone();
                     return false;
@@ -314,6 +316,24 @@ impl Desk {
                     self.state["chat"]["draft"] = value["chat"]["draft"].clone();
                     self.state["sessions"] = value["sessions"].clone();
                     return false;
+                }
+                self.quick = false;
+                if matches!(
+                    action,
+                    "chat"
+                        | "keep_results"
+                        | "approve"
+                        | "resume"
+                        | "open"
+                        | "new"
+                        | "ask"
+                        | "exclude"
+                        | "import_proposal"
+                ) {
+                    self.chat_tab = false;
+                }
+                if action == "confirm_plan" {
+                    self.chat_tab = true;
                 }
                 let sid_changed = value["chat"]["sid"] != self.state["chat"]["sid"];
                 if sid_changed {
@@ -335,6 +355,10 @@ impl Desk {
                     )
                 {
                     self.pictures.clear();
+                }
+                if action == "omit" {
+                    self.pictures
+                        .retain(|id| !arr(&value["chat"]["omitted"]).iter().any(|r| r == id));
                 }
                 if action == "grant" {
                     self.grant = st(&value["grant"]);
@@ -592,265 +616,948 @@ impl Desk {
         false
     }
 
-    fn welcome(&mut self, u: &mut Ui, chat: &Value, connected: bool) -> Option<Value> {
-        let mut cmd = None;
-        let size = u.available_size();
-        let short = size.y < 490.;
-        let tiny = size.y < 380.;
-        let w = (size.x - 20.).clamp(275., 660.);
-        let pad = ((size.x - w) / 2.).max(0.);
-        let height = if short {
-            if tiny {
-                246.
-            } else {
-                321.
-            }
-        } else {
-            468.
-        };
-        let origin = u.cursor().min + vec2(pad, ((size.y - height) * 0.40).max(3.));
-        let rect = Rect::from_min_size(origin, vec2(w, size.y));
-        let model = self
+    fn model_label(&self, data: &Value) -> String {
+        if let Some(m) = self
             .active()
-            .filter(|_| connected)
-            .map(|r| st(&r["model"]))
-            .unwrap_or_else(|| {
-                if connected {
-                    "本机模型".into()
-                } else {
-                    "连接模型".into()
-                }
-            });
-        u.scope_builder(UiBuilder::new().max_rect(rect), |u| {
-            u.set_width(w);
-            u.spacing_mut().item_spacing = vec2(8., 4.);
-            let ink = u.visuals().strong_text_color();
-            let quiet = muted(u);
-            let color = accent(u);
-            let dark = u.visuals().dark_mode;
-            u.vertical_centered(|u| {
-                if !short {
-                    prints(u);
-                    u.add_space(11.);
-                }
-                u.label(
-                    RichText::new("想找哪段回忆？")
-                        .color(ink)
-                        .strong()
-                        .size(if short { 24. } else { 31. }),
-                );
-            });
-            u.add_space(if tiny { 8. } else { 20. });
-            let panel = if dark {
-                u.visuals().panel_fill.lerp_to_gamma(Color32::WHITE, 0.07)
-            } else {
-                Color32::WHITE
-            };
-            let edge = if dark {
-                panel.lerp_to_gamma(Color32::WHITE, 0.17)
-            } else {
-                panel.lerp_to_gamma(ink, 0.21)
-            };
-            let frame = Frame::new()
-                .corner_radius(20)
-                .inner_margin(Margin::symmetric(18, 12))
-                .fill(panel)
-                .stroke(Stroke::new(1_f32, edge))
-                .shadow(epaint::Shadow {
-                    offset: [0, 5],
-                    blur: 22,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if dark { 32 } else { 15 }),
-                });
-            let mut focused = false;
-            let mut edit_id = Id::NULL;
-            let response = frame.show(u, |u| {
-                u.set_width(w - 38.);
-                u.visuals_mut().widgets.noninteractive.fg_stroke.color = quiet;
-                let edit = u.add(
-                    TextEdit::singleline(&mut self.draft)
-                        .id_salt("ask-album")
-                        .frame(false)
-                        .font(FontId::proportional(17.))
-                        .vertical_align(Align::Center)
-                        .min_size(vec2(0., if tiny { 32. } else { 43. }))
-                        .hint_text(RichText::new("描述时间、地点或画面，回车发送").color(quiet))
-                        .char_limit(1000)
-                        .desired_width(u.available_width()),
-                );
-                if edit.changed() {
-                    self.saving = Some(Instant::now());
-                }
-                focused = edit.has_focus();
-                edit_id = edit.id;
-                let enter = edit.lost_focus() && u.input(|i| i.key_pressed(Key::Enter));
-                let filled = !self.draft.trim().is_empty();
-                u.add_space(if tiny { 1. } else { 11. });
-                u.horizontal(|u| {
-                    u.spacing_mut().button_padding = vec2(7., 6.);
-                    let scope = st(&chat["label"]);
-                    if w > 520. {
-                        u.add_sized(
-                            [if scope.chars().count() > 4 { 136. } else { 52. }, 30.],
-                            Label::new(RichText::new(&scope).size(14.).color(quiet)).truncate(),
-                        )
-                        .on_hover_text(scope);
-                        u.separator();
-                    }
-                    if u.add(
-                        Button::new(
-                            RichText::new(if model.chars().count() > 19 {
-                                "当前模型"
-                            } else {
-                                &model
-                            })
-                            .color(color)
-                            .size(14.),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_text(&model)
-                    .clicked()
-                    {
-                        self.switch(Scene::Connections);
-                    }
-                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                        let fill = if filled { color } else { edge };
-                        let text = if filled {
-                            if dark {
-                                Color32::from_rgb(17, 26, 35)
-                            } else {
-                                Color32::WHITE
-                            }
-                        } else {
-                            ink
-                        };
-                        if u.add_enabled(
-                            filled,
-                            Button::new(RichText::new("发送").size(15.).strong().color(text))
-                                .corner_radius(17)
-                                .min_size(vec2(71., 34.))
-                                .stroke(Stroke::NONE)
-                                .fill(fill),
-                        )
-                        .clicked()
-                            || enter && filled
-                        {
-                            cmd = Some(
-                                json!({"action":"chat","text":self.draft,"pictures":self.pictures}),
-                            );
-                        }
-                        if u.add_enabled(
-                            filled,
-                            Button::new(RichText::new("本机选片").size(14.).color(quiet))
-                                .frame(false),
-                        )
-                        .on_hover_text("只执行本机指令，不发送给模型")
-                        .clicked()
-                        {
-                            cmd = Some(json!({"action":"chat","offline":true,"text":self.draft}));
-                        }
-                    });
-                });
-            });
-            if focused {
-                u.painter().rect_stroke(
-                    response.response.rect,
-                    20,
-                    Stroke::new(1.4_f32, color),
-                    StrokeKind::Inside,
-                );
-            }
-            u.add_space(if tiny { 5. } else { 15. });
-            let actions = [
-                ("找去年海边的日落", "找去年海边的日落，最多 12 张"),
-                ("看看往年今日", "往年今日"),
-                ("挑出清晰的照片", "优选照片"),
-            ];
-            u.spacing_mut().item_spacing.y = 1.;
-            for (i, (label, prompt)) in actions.iter().enumerate().take(if tiny { 2 } else { 3 }) {
-                let (r, res) =
-                    u.allocate_exact_size(vec2(w, if tiny { 30. } else { 40. }), Sense::click());
-                let hot = res.hovered() || res.has_focus();
-                let p = u.painter();
-                if hot {
-                    p.rect_filled(r, 10, color.gamma_multiply(0.09));
-                }
-                let x = r.left_center() + vec2(21., 0.);
-                let pen = Stroke::new(1.55_f32, if hot { color } else { quiet });
-                match i {
-                    0 => {
-                        p.circle_stroke(x - vec2(1.5, 1.5), 6., pen);
-                        p.line_segment([x + vec2(3., 3.), x + vec2(8., 8.)], pen);
-                    }
-                    1 => {
-                        p.circle_stroke(x, 7.5, pen);
-                        p.add(Shape::line(
-                            vec![x - vec2(0., 4.), x, x + vec2(3., 2.)],
-                            pen,
-                        ));
-                    }
-                    _ => {
-                        p.rect_stroke(
-                            Rect::from_center_size(x, vec2(15., 14.)),
-                            3,
-                            pen,
-                            StrokeKind::Inside,
-                        );
-                        p.add(Shape::line(
-                            vec![x - vec2(4., 0.), x + vec2(-1., 3.), x + vec2(4., -3.)],
-                            pen,
-                        ));
-                    }
-                }
-                p.text(
-                    x + vec2(22., 0.),
-                    Align2::LEFT_CENTER,
-                    *label,
-                    FontId::proportional(15.),
-                    if hot { color } else { u.visuals().text_color() },
-                );
-                let z = r.right_center() - vec2(20., 0.);
-                p.line_segment([z + vec2(5., 5.), z - vec2(5., 5.)], pen);
-                p.add(Shape::line(
-                    vec![z + vec2(3., -5.), z - vec2(5., 5.), z + vec2(-5., 3.)],
-                    pen,
-                ));
-                if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    self.draft = prompt.to_string();
-                    self.saving = Some(Instant::now());
-                    u.memory_mut(|m| m.request_focus(edit_id));
-                }
-            }
-            u.add_space(if tiny { 2. } else { 11. });
-            u.horizontal(|u| {
-                u.add_space(6.);
-                if u.add(Button::new(RichText::new("全部指令").color(color).size(13.)).frame(false))
-                    .clicked()
+            .filter(|m| m["id"] == data["chat"]["provider"])
+        {
+            st(&m["model"])
+        } else if flag(&data["localModel"]) && st(&data["chat"]["provider"]).is_empty() {
+            "本机模型".into()
+        } else {
+            "连接模型".into()
+        }
+    }
+
+    fn header(
+        &mut self,
+        u: &mut Ui,
+        data: &Value,
+        home: bool,
+        busy: bool,
+        token: &str,
+    ) -> Option<Value> {
+        let mut cmd = None;
+        let model = self.model_label(data);
+        u.horizontal_centered(|u| {
+            u.spacing_mut().item_spacing.x = 5.;
+            u.label(RichText::new("时光助手").font(crate::ui::heading(20.)));
+            if busy {
+                u.spinner();
+                if self.pending.as_ref().is_some_and(|j| {
+                    matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
+                        && !j.stopped
+                }) && u.button("停止").clicked()
                 {
-                    self.quick = true;
+                    self.stop(token);
                 }
-                if w <= 520. {
-                    u.label(RichText::new(st(&chat["label"])).size(13.).color(quiet));
+            } else if !home && u.available_width() > 271. {
+                let available = (u.available_width() - 146.).clamp(90., 141.);
+                if u.add_sized(
+                    [available, 32.],
+                    Label::new(RichText::new(&model).size(14.).color(muted(u)))
+                        .truncate()
+                        .sense(Sense::click()),
+                )
+                .on_hover_text("连接设置")
+                .clicked()
+                {
+                    self.switch(Scene::Connections);
                 }
-                u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                    u.add_space(10.);
-                    u.label(
-                        RichText::new(if connected {
-                            "发送给模型前会请你确认"
-                        } else {
-                            "当前仅在本机选片"
-                        })
-                        .size(13.)
-                        .color(quiet),
-                    );
+            }
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                u.add_enabled_ui(!busy, |u| {
+                    for (key, title) in [
+                        ("settings", "连接设置"),
+                        ("time", "历史"),
+                        ("new", "新对话"),
+                    ] {
+                        if icon_button(u, key, title, 36.).clicked() {
+                            match key {
+                                "settings" => self.switch(Scene::Connections),
+                                "time" => self.switch(Scene::History),
+                                _ => cmd = Some(json!({"action":"new"})),
+                            }
+                        }
+                    }
                 });
             });
         });
         cmd
     }
 
-    fn body(
+    fn composer(&mut self, u: &mut Ui, data: &Value, home: bool) -> Option<Value> {
+        let mut cmd = None;
+        let label = st(&data["chat"]["label"]);
+        let model = self.model_label(data);
+        let ink = u.visuals().text_color();
+        let hint = muted(u);
+        let r = u.max_rect();
+        let compact = r.height() < 90.;
+        let narrow = r.width() < 510.;
+        let radius = if home { 25 } else { 19 };
+        let edge = ink.gamma_multiply(if u.visuals().dark_mode { 0.19 } else { 0.15 });
+        let p = u.painter().clone();
+        let shadow = p.with_clip_rect(r.expand(18.).intersect(u.ctx().screen_rect()));
+        shadow.add(
+            epaint::Shadow {
+                offset: [0, 4],
+                blur: 21,
+                spread: 0,
+                color: Color32::from_black_alpha(if u.visuals().dark_mode { 26 } else { 14 }),
+            }
+            .as_shape(r, CornerRadius::same(radius)),
+        );
+        p.rect_filled(r, radius, surface(u));
+        let input = Rect::from_min_max(
+            r.min + vec2(18., if compact { 2. } else { 10. }),
+            r.right_bottom() - vec2(18., if compact { 40. } else { 53. }),
+        );
+        let mut text = region(u, "input", input);
+        let edit = text.add(
+            TextEdit::singleline(&mut self.draft)
+                .id_salt("assistant-message")
+                .min_size(input.size())
+                .font(FontId::proportional(if home { 17. } else { 16. }))
+                .frame(false)
+                .char_limit(1000)
+                .vertical_align(Align::Center)
+                .desired_width(input.width())
+                .hint_text(
+                    RichText::new(if home {
+                        "描述照片，或问我一个问题"
+                    } else {
+                        "继续调整，或输入新要求"
+                    })
+                    .color(hint),
+                ),
+        );
+        if self.focus_input {
+            edit.request_focus();
+            self.focus_input = false;
+        }
+        if edit.changed() {
+            self.saving = Some(Instant::now());
+        }
+        let enter = edit.lost_focus() && u.input(|i| i.key_pressed(Key::Enter));
+        p.rect_stroke(
+            r,
+            radius,
+            Stroke::new(1_f32, if edit.has_focus() { accent(u) } else { edge }),
+            StrokeKind::Inside,
+        );
+        let row = Rect::from_min_max(
+            pos2(r.left() + 12., r.bottom() - if compact { 41. } else { 51. }),
+            r.right_bottom() - vec2(12., if compact { 3. } else { 10. }),
+        );
+        let mut controls = region(u, "controls", row);
+        let ready = !self.draft.trim().is_empty();
+        controls.horizontal_centered(|u| {
+            u.spacing_mut().item_spacing.x = 5.;
+            if icon_button(u, "plus", "全部指令", 32.).clicked() {
+                self.quick = !self.quick;
+                self.chat_tab = self.quick;
+            }
+            u.separator();
+            let (slot, _) = u.allocate_exact_size(vec2(22., 24.), Sense::hover());
+            glyph(&p, slot.center(), "stack", hint, 19.);
+            let space = (u.available_width() - if home && !narrow { 297. } else { 143. })
+                .clamp(45., if label.chars().count() < 4 { 45. } else { 152. });
+            u.add_sized(
+                [space, 28.],
+                Label::new(RichText::new(&label).size(14.).color(hint)).truncate(),
+            )
+            .on_hover_text(&label);
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                let (circle, send) = u.allocate_exact_size(
+                    Vec2::splat(if compact { 33. } else { 38. }),
+                    Sense::click(),
+                );
+                let fill = if !home || ready { accent(u) } else { ink };
+                p.circle_filled(
+                    circle.center(),
+                    circle.width() / 2.,
+                    if send.hovered() && ready {
+                        fill.gamma_multiply(0.82)
+                    } else {
+                        fill
+                    },
+                );
+                glyph(&p, circle.center(), "up", u.visuals().panel_fill, 21.);
+                let send = send
+                    .on_hover_text("发送 · 回车发送")
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if ready && (send.clicked() || enter) {
+                    cmd = Some(json!({"action":"chat","text":self.draft,"pictures":self.pictures}));
+                }
+                u.add_space(9.);
+                if home && !narrow {
+                    let button = u
+                        .add(
+                            Button::new(
+                                RichText::new(if model.chars().count() > 18 {
+                                    "当前模型"
+                                } else {
+                                    &model
+                                })
+                                .color(hint)
+                                .size(14.),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text(format!("{model} · 连接设置"));
+                    if button.clicked() {
+                        self.switch(Scene::Connections);
+                    }
+                }
+                if home && !narrow {
+                    u.add_space(13.);
+                }
+                if u.add_enabled(
+                    ready && self.pictures.is_empty(),
+                    Button::new(RichText::new("本机选片").size(14.).color(hint)).frame(false),
+                )
+                .on_hover_text("只执行本机指令，不发送给模型")
+                .clicked()
+                {
+                    cmd = Some(json!({"action":"chat","offline":true,"text":self.draft}));
+                }
+            });
+        });
+        cmd
+    }
+
+    fn welcome(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
+        let area = u.max_rect();
+        let small = area.height() < 360. || area.width() < 540.;
+        let width = (area.width() - 20.).clamp(280., 678.);
+        let height = if small { 86. } else { 110. };
+        let x = area.center().x;
+        let y = area.top() + ((area.height() - if small { 218. } else { 264. }) * 0.43).max(0.);
+        let ink = u.visuals().text_color();
+        let hint = muted(u);
+        u.painter().text(
+            pos2(x, y + 19.),
+            Align2::CENTER_CENTER,
+            "今天想找什么照片？",
+            crate::ui::heading(if small { 25. } else { 33. }),
+            ink,
+        );
+        let field = Rect::from_min_size(
+            pos2(x - width / 2., y + if small { 54. } else { 76. }),
+            vec2(width, height),
+        );
+        let cmd = self.composer(&mut region(u, "compose", field), data, true);
+        let gap = if small { 7. } else { 14. };
+        let cw = ((width - 2. * gap) / 3.).min(146.);
+        let top = field.bottom() + if small { 13. } else { 21. };
+        for (i, (icon, label, sample)) in [
+            ("search", "找照片", "找去年海边的日落，最多 12 张"),
+            ("star", "挑选佳作", "优选照片"),
+            ("book", "整理成册", "把这次旅行的照片整理成一本相册"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = Rect::from_center_size(
+                pos2(x + (i as f32 - 1.) * (cw + gap), top + 19.),
+                vec2(cw, if small { 36. } else { 42. }),
+            );
+            let chip = u
+                .interact(r, u.id().with(icon), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(sample);
+            let hot = chip.hovered() || chip.has_focus();
+            let p = u.painter();
+            if hot {
+                p.rect_filled(r, 22, u.visuals().widgets.hovered.weak_bg_fill);
+            }
+            p.rect_stroke(
+                r,
+                22,
+                Stroke::new(
+                    1_f32,
+                    if hot {
+                        accent(u)
+                    } else {
+                        ink.gamma_multiply(0.17)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            let size = if cw < 116. { 13. } else { 15. };
+            let show_icon = cw > 96.;
+            if show_icon {
+                let color = if i == 1 {
+                    if u.visuals().dark_mode {
+                        Color32::from_rgb(249, 190, 95)
+                    } else {
+                        Color32::from_rgb(174, 102, 18)
+                    }
+                } else {
+                    accent(u)
+                };
+                glyph(
+                    p,
+                    r.center() - vec2(size * label.chars().count() as f32 * 0.5 + 4., 0.),
+                    icon,
+                    color,
+                    19.,
+                );
+            }
+            p.text(
+                r.center() + vec2(if show_icon { 13. } else { 0. }, 0.),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(size),
+                ink,
+            );
+            if chip.clicked() {
+                self.draft = sample.into();
+                self.focus_input = true;
+                self.saving = Some(Instant::now());
+            }
+        }
+        if area.bottom() - top > 77. {
+            let y = area.bottom() - 19.;
+            if width < 510. {
+                let r = Rect::from_center_size(pos2(x, y), vec2(220., 30.));
+                u.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    self.model_label(data),
+                    FontId::proportional(14.),
+                    accent(u),
+                );
+                if u.interact(r, u.id().with("model"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.switch(Scene::Connections);
+                }
+            } else {
+                glyph(u.painter(), pos2(x - 102., y), "lock", hint, 15.);
+                u.painter().text(
+                    pos2(x + 9., y),
+                    Align2::CENTER_CENTER,
+                    "发送给模型前，会先请你确认",
+                    FontId::proportional(13.),
+                    hint,
+                );
+            }
+        }
+        cmd
+    }
+
+    fn thread(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
+        let chat = &data["chat"];
+        let omitted = arr(&chat["omitted"]);
+        let saved = !st(&chat["saved"]).is_empty();
+        let mut cmd = None;
+        ScrollArea::vertical()
+            .id_salt(("conversation", st(&chat["sid"]), self.quick))
+            .auto_shrink([false, false])
+            .show(u, |u| {
+                u.set_width(u.available_width());
+                if self.quick {
+                    if u.button("‹ 返回对话").clicked() {
+                        self.quick = false;
+                    }
+                    u.add_space(10.);
+                    u.heading("本机指令");
+                    u.weak("点选示例即可修改。点「本机选片」可直接执行，不会发送给模型。");
+                    for (label, examples) in [
+                        (
+                            "探索",
+                            vec![
+                                "往年今日",
+                                "地点 武汉",
+                                "文字 车票",
+                                "人物 小明",
+                                "找视频",
+                                "最近活动",
+                                "时间 2025-01-01 2025-12-31",
+                            ],
+                        ),
+                        (
+                            "整理",
+                            vec![
+                                "优选照片",
+                                "查找重复",
+                                "并排对比",
+                                "推荐封面",
+                                "检查日期",
+                                "标签 旅行",
+                                "智能相册 旅行时光 海边",
+                            ],
+                        ),
+                        (
+                            "画质",
+                            vec![
+                                "找低清照片",
+                                "检查画质",
+                                "增强建议",
+                                "预览增强",
+                                "批量增强 3 张",
+                                "增强进度",
+                            ],
+                        ),
+                        (
+                            "浏览",
+                            vec![
+                                "打开页面 我的相册",
+                                "切换瀑布流",
+                                "从旧到新",
+                                "播放幻灯片",
+                                "放大第2张",
+                                "旋转第1张",
+                                "播放视频",
+                                "跳到20秒",
+                            ],
+                        ),
+                        (
+                            "管理",
+                            vec![
+                                "图库占用",
+                                "重复占用",
+                                "手机连接状态",
+                                "待备份数量",
+                                "上次备份",
+                                "最近操作",
+                                "检查原图",
+                                "导出去定位",
+                            ],
+                        ),
+                    ] {
+                        u.add_space(9.);
+                        u.strong(label);
+                        u.horizontal_wrapped(|u| {
+                            for text in examples {
+                                if u.button(text).clicked() {
+                                    self.draft = text.into();
+                                    self.quick = false;
+                                    self.focus_input = true;
+                                    self.saving = Some(Instant::now());
+                                }
+                            }
+                        });
+                    }
+
+                    return;
+                }
+                for turn in arr(&chat["turns"]) {
+                    u.add_space(26.);
+                    u.with_layout(Layout::right_to_left(Align::TOP), |u| {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(16, 12))
+                            .corner_radius(18)
+                            .fill(u.visuals().widgets.inactive.weak_bg_fill)
+                            .show(u, |u| {
+                                u.set_max_width(u.available_width() * 0.88);
+                                u.add(
+                                    Label::new(RichText::new(st(&turn["text"])).size(16.))
+                                        .wrap()
+                                        .selectable(true),
+                                );
+                            });
+                    });
+                    u.add_space(17.);
+                    u.horizontal(|u| {
+                        let (circle, _) = u.allocate_exact_size(Vec2::splat(34.), Sense::hover());
+                        u.painter().circle_filled(circle.center(), 17., accent(u));
+                        glyph(
+                            u.painter(),
+                            circle.center(),
+                            "star",
+                            u.visuals().panel_fill,
+                            20.,
+                        );
+                        u.label(RichText::new("时光助手").font(crate::ui::heading(16.)));
+                    });
+                    u.add_space(5.);
+                    u.add(
+                        Label::new(RichText::new(st(&turn["reply"])).size(17.))
+                            .wrap()
+                            .selectable(true),
+                    );
+                    if !st(&turn["delta"]).is_empty() {
+                        u.label(RichText::new(st(&turn["delta"])).size(14.).color(muted(u)));
+                    }
+                    if !arr(&turn["tools"]).is_empty() {
+                        u.add_space(10.);
+                    }
+                    for tool in arr(&turn["tools"]) {
+                        u.horizontal(|u| {
+                            let (r, _) = u.allocate_exact_size(Vec2::splat(20.), Sense::hover());
+                            u.painter().circle_filled(
+                                r.center(),
+                                9.,
+                                accent(u).gamma_multiply(0.12),
+                            );
+                            glyph(u.painter(), r.center(), "check", accent(u), 13.);
+                            u.label(RichText::new(st(tool)).size(14.).color(muted(u)));
+                        });
+                    }
+                    if !st(&turn["usage"]).is_empty() {
+                        u.label(RichText::new(st(&turn["usage"])).size(13.).color(muted(u)));
+                    }
+                }
+                if !st(&data["conditions"]).is_empty() {
+                    u.label(
+                        RichText::new(st(&data["conditions"]))
+                            .color(muted(u))
+                            .size(14.),
+                    );
+                }
+                if data["suggestion"].is_object() && !saved {
+                    let proposal = &data["suggestion"];
+                    u.label(format!(
+                        "模型建议「{}」，选 {} 张。未送审的照片保持原选择。",
+                        st(&proposal["title"]),
+                        arr(&proposal["picks"]).len()
+                    ));
+                    if u.button("采用建议并复核").clicked() {
+                        let mut ids = omitted.to_vec();
+                        for id in arr(&proposal["reviewed"]) {
+                            if !arr(&proposal["picks"]).contains(id) {
+                                ids.push(id.clone());
+                            }
+                        }
+                        cmd = Some(json!({"action":"omit","ids":ids,"title":proposal["title"]}));
+                    }
+                }
+                if self.batch.is_object() {
+                    Frame::group(u.style()).corner_radius(14).show(u, |u| {
+                        u.strong(format!(
+                            "{}  ·  {} / {}",
+                            st(&self.batch["状态"]),
+                            n(&self.batch["完成"]),
+                            n(&self.batch["总数"])
+                        ));
+                        let pct = n(&self.batch["百分比"]);
+                        u.add(ProgressBar::new(pct as f32 / 100.).show_percentage());
+                        if flag(&self.batch["running"]) {
+                            if let Some(eta) = self.batch["预计剩余秒"].as_i64() {
+                                u.weak(format!("预计还需 {eta} 秒"));
+                            }
+                            if u.button("停止批量预览").clicked() {
+                                cmd = Some(json!({"action":"stop_batch"}));
+                            }
+                        }
+                        u.horizontal_wrapped(|u| {
+                            for i in 0..n(&self.batch["完成"]) {
+                                if u.button(format!("第 {} 张", i + 1)).clicked() {
+                                    cmd = Some(json!({"action":"batch_state","image":i}));
+                                }
+                            }
+                        });
+                        if let Some(tex) = &self.batch_image {
+                            u.label(format!("左侧原图    /    右侧 {}", self.batch_label));
+                            u.add(egui::Image::new(tex).max_width(u.available_width()));
+                        }
+                    });
+                }
+
+                if !saved
+                    && chat["proposal"] != "plan"
+                    && arr(&chat["rows"]).len() > 3
+                    && !arr(&chat["rows"]).iter().any(|r| flag(&r["video"]))
+                {
+                    u.add_space(16.);
+                    if u.add(
+                        Button::new(RichText::new("   再精简到 3 张   ").size(14.))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::new(1_f32, muted(u).gamma_multiply(0.32)))
+                            .corner_radius(18)
+                            .min_size(vec2(0., 36.)),
+                    )
+                    .clicked()
+                    {
+                        self.draft = "缩到 3 张".into();
+                        self.saving = Some(Instant::now());
+                        self.focus_input = true;
+                    }
+                }
+                if self.jump {
+                    u.scroll_to_cursor(Some(Align::BOTTOM));
+                    self.jump = false;
+                }
+            });
+        cmd
+    }
+
+    fn draw_candidates(
+        &mut self,
+        u: &mut Ui,
+        images: &mut Images,
+        data: &Value,
+        compact: bool,
+    ) -> (Option<Value>, Option<String>) {
+        let mut cmd = None;
+        let mut open = None;
+        let chat = &data["chat"];
+        let rows = arr(&chat["rows"]);
+        let omitted = arr(&chat["omitted"]);
+        let saved = !st(&chat["saved"]).is_empty();
+        let star = chat["proposal"] == "favorites";
+        let planned = chat["proposal"] == "plan" && chat["plan"].is_object();
+        let clips = rows.iter().any(|r| flag(&r["video"]));
+        let can_use = self.active().is_some_and(|a| chat["provider"] == a["id"]);
+        let connected = can_use || flag(&data["localModel"]) && st(&chat["provider"]).is_empty();
+        let editable = !planned && !clips && !saved;
+        let count = rows
+            .iter()
+            .filter(|r| {
+                !omitted.contains(&r["id"])
+                    && (!planned || arr(&chat["plan"]["ids"]).contains(&r["id"]))
+            })
+            .count();
+        let title = if saved {
+            st(&chat["saved"])
+        } else if star {
+            "待收藏".into()
+        } else if planned {
+            "待核对的操作".into()
+        } else if self.album.is_empty() {
+            "候选照片".into()
+        } else {
+            self.album.clone()
+        };
+        let area = u.max_rect();
+        let pad = if compact {
+            9.
+        } else if area.width() < 400. {
+            16.
+        } else {
+            24.
+        };
+        let h = if compact { 39. } else { 92. };
+        let foot = if compact { 46. } else { 70. };
+        let x = area.left() + pad;
+        let width = area.width() - pad * 2.;
+        if !compact {
+            let fill = u
+                .visuals()
+                .extreme_bg_color
+                .lerp_to_gamma(u.visuals().panel_fill, 0.23);
+            u.painter().rect_filled(area, 18, fill);
+        }
+        let header = Rect::from_min_size(
+            pos2(x, area.top() + if compact { 0. } else { 12. }),
+            vec2(width, h),
+        );
+        let mut head = region(u, "candidate header", header);
+        if !compact {
+            head.horizontal(|u| {
+                let tag = if saved {
+                    "已创建"
+                } else if clips {
+                    "视频"
+                } else {
+                    "草稿"
+                };
+                let galley = u.painter().layout_no_wrap(
+                    title.clone(),
+                    crate::ui::heading(21.),
+                    u.visuals().text_color(),
+                );
+                let max_width = (u.available_width() - 79.).max(60.);
+                u.add_sized(
+                    [galley.size().x.min(max_width), 31.],
+                    Label::new(RichText::new(&title).font(crate::ui::heading(21.))).truncate(),
+                )
+                .on_hover_text(&title);
+                Frame::new()
+                    .fill(accent(u).gamma_multiply(0.11))
+                    .inner_margin(Margin::symmetric(9, 4))
+                    .corner_radius(7)
+                    .show(u, |u| {
+                        u.label(RichText::new(tag).size(13.).color(accent(u)));
+                    });
+            });
+        }
+        head.horizontal(|u| {
+            let label = if clips {
+                format!("{} 段视频", rows.len())
+            } else {
+                format!("已选 {count} 张")
+            };
+            u.label(RichText::new(label).size(14.).color(muted(u)));
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                if editable {
+                    let all = count == rows.len();
+                    if u.add(
+                        Button::new(
+                            RichText::new(if all { "全部取消" } else { "全选" })
+                                .color(accent(u))
+                                .size(14.),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                    {
+                        let ids = if all {
+                            rows.iter().map(|r| r["id"].clone()).collect()
+                        } else {
+                            Vec::new()
+                        };
+                        cmd = Some(json!({"action":"omit","ids":ids,"title":title}));
+                        self.pictures.clear();
+                    }
+                }
+                if compact {
+                    u.add(Label::new(RichText::new(&title).size(14.)).truncate());
+                }
+            });
+        });
+        let grid = Rect::from_min_max(
+            pos2(x, area.top() + h),
+            pos2(x + width, (area.bottom() - foot).max(area.top() + h + 24.)),
+        );
+        let mut grid_ui = region(u, "candidate gallery", grid);
+        grid_ui.spacing_mut().item_spacing = vec2(11., 11.);
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt(("photos", st(&chat["sid"])))
+            .show(&mut grid_ui, |u| {
+                if planned {
+                    u.label(st(&chat["plan"]["summary"]));
+                }
+                let columns = if compact {
+                    (width / 142.).floor().clamp(2., 4.) as usize
+                } else if rows.len() == 1 {
+                    1
+                } else if width >= 630. {
+                    3
+                } else {
+                    2
+                };
+                let size =
+                    ((u.available_width() - 11. * (columns - 1) as f32) / columns as f32).floor();
+                for (j, line) in rows.chunks(columns).enumerate() {
+                    u.horizontal(|u| {
+                        for (i, r) in line.iter().enumerate() {
+                            let id = st(&r["id"]);
+                            let (tile, _) = u.allocate_exact_size(
+                                vec2(size, (size * 0.765).min(if compact { 140. } else { 325. })),
+                                Sense::hover(),
+                            );
+                            if !u.is_rect_visible(tile) {
+                                continue;
+                            }
+                            let valid =
+                                images.versions.get(&id).is_some_and(|v| r["version"] == *v);
+                            if valid {
+                                thumb(u, images, &id, tile, None);
+                            } else {
+                                u.painter().rect_filled(
+                                    tile,
+                                    14,
+                                    u.visuals().widgets.inactive.weak_bg_fill,
+                                );
+                                u.painter().text(
+                                    tile.center(),
+                                    Align2::CENTER_CENTER,
+                                    "已变化，请重选",
+                                    FontId::proportional(13.),
+                                    muted(u),
+                                );
+                            }
+                            let key = u.id().with(&id);
+                            let tick = tile.right_top() + vec2(-21., 21.);
+                            let badge = tile.left_top() + vec2(22., 21.);
+                            let more = tile.right_bottom() - vec2(22., 21.);
+                            let hit = |pt| Rect::from_center_size(pt, Vec2::splat(38.));
+                            let checked = !omitted.contains(&r["id"])
+                                && (!planned || arr(&chat["plan"]["ids"]).contains(&r["id"]));
+                            let preview = u
+                                .interact(tile, key, Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(st(&r["reason"]));
+                            let p = u.painter().clone();
+                            if valid && preview.clicked() {
+                                open = Some(id.clone());
+                            }
+                            if !checked {
+                                p.rect_filled(tile, 18, Color32::from_black_alpha(112));
+                            }
+                            p.rect_filled(
+                                Rect::from_center_size(badge, vec2(28., 22.)),
+                                10,
+                                Color32::from_black_alpha(145),
+                            );
+                            p.text(
+                                badge,
+                                Align2::CENTER_CENTER,
+                                (1 + j * columns + i).to_string(),
+                                FontId::proportional(13.),
+                                Color32::WHITE,
+                            );
+                            if editable && valid {
+                                let mark = u
+                                    .interact(hit(tick), key.with("chosen"), Sense::click())
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(if checked { "取消选择" } else { "选中" });
+                                p.circle_filled(
+                                    tick,
+                                    11.,
+                                    if checked {
+                                        accent(u)
+                                    } else {
+                                        Color32::from_black_alpha(115)
+                                    },
+                                );
+                                p.circle_stroke(
+                                    tick,
+                                    11.,
+                                    Stroke::new(
+                                        if mark.hovered() { 2.5_f32 } else { 1.5_f32 },
+                                        Color32::WHITE,
+                                    ),
+                                );
+                                if checked {
+                                    glyph(&p, tick, "check", u.visuals().panel_fill, 15.);
+                                }
+                                if mark.clicked() {
+                                    let mut next = omitted.to_vec();
+                                    if checked {
+                                        next.push(r["id"].clone());
+                                        self.pictures.retain(|x| x != &id);
+                                    } else {
+                                        next.retain(|v| v != &r["id"]);
+                                    }
+                                    cmd = Some(json!({"action":"omit","ids":next,"title":title}));
+                                    open = None;
+                                }
+                                let picked = self.pictures.contains(&id);
+                                let menu = u
+                                    .interact(hit(more), key.with("details"), Sense::click())
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text("更多选项");
+                                p.rect_filled(
+                                    Rect::from_center_size(more, vec2(31., 24.)),
+                                    12,
+                                    if picked {
+                                        accent(u)
+                                    } else {
+                                        Color32::from_black_alpha(145)
+                                    },
+                                );
+                                for n in [-1., 0., 1.] {
+                                    p.circle_filled(
+                                        more + vec2(n * 5.5, 0.),
+                                        1.5,
+                                        if picked {
+                                            u.visuals().panel_fill
+                                        } else {
+                                            Color32::WHITE
+                                        },
+                                    );
+                                }
+                                if menu.clicked() {
+                                    u.memory_mut(|m| m.toggle_popup(menu.id));
+                                    open = None;
+                                }
+                                egui::popup_below_widget(
+                                    u,
+                                    menu.id,
+                                    &menu,
+                                    PopupCloseBehavior::CloseOnClickOutside,
+                                    |u| {
+                                        u.set_min_width(145.);
+                                        u.label(st(&r["reason"]));
+                                        if connected
+                                            && checked
+                                            && u.add_enabled(
+                                                picked || self.pictures.len() < 3,
+                                                Button::new(if picked {
+                                                    "取消看图"
+                                                } else {
+                                                    "让模型看图"
+                                                }),
+                                            )
+                                            .clicked()
+                                        {
+                                            if picked {
+                                                self.pictures.retain(|x| x != &id);
+                                            } else {
+                                                self.pictures.push(id.clone());
+                                            }
+                                            u.memory_mut(|m| m.close_popup());
+                                        }
+                                        if u.button("排除并补选").clicked() {
+                                            cmd = Some(json!({"action":"exclude","id":id}));
+                                            u.memory_mut(|m| m.close_popup());
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                    });
+                }
+            });
+        let bottom = Rect::from_min_size(pos2(x, area.bottom() - foot), vec2(width, foot));
+        let mut bar = region(u, "candidate controls", bottom);
+        bar.horizontal_centered(|u| {
+            if saved {
+                u.label("已创建虚拟相册，手机尚未确认同步");
+            } else if clips {
+                u.label("点视频可直接播放");
+            } else {
+                u.spacing_mut().button_padding = vec2(8., 5.);
+                if planned {
+                    if u.button("放弃方案").clicked() {
+                        cmd = Some(json!({"action":"dismiss_plan"}));
+                    }
+                } else if !self.pictures.is_empty() {
+                    if u.button(format!("清空待发小图 · {}", self.pictures.len()))
+                        .clicked()
+                    {
+                        self.pictures.clear();
+                    }
+                } else if can_use {
+                    if u.add(
+                        Button::new(RichText::new("请模型复核文字").color(muted(u)).size(14.))
+                            .frame(false),
+                    )
+                    .clicked()
+                    {
+                        cmd = Some(json!({"action":"prepare"}));
+                    }
+                } else {
+                    let (r, _) = u.allocate_exact_size(vec2(18., 20.), Sense::hover());
+                    glyph(u.painter(), r.center(), "lock", muted(u), 16.);
+                    u.label(RichText::new("原图保留").size(14.).color(muted(u)));
+                }
+                u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                    let label = if planned {
+                        "核对操作"
+                    } else if star {
+                        "核对收藏"
+                    } else {
+                        "核对成册"
+                    };
+                    if u.add_enabled(
+                        planned || count > 0,
+                        Button::new(RichText::new(label).size(16.).color(u.visuals().panel_fill))
+                            .fill(accent(u))
+                            .stroke(Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(vec2(
+                                if compact { 108. } else { 126. },
+                                if compact { 36. } else { 43. },
+                            )),
+                    )
+                    .clicked()
+                    {
+                        self.switch(Scene::Confirm);
+                    }
+                });
+            }
+        });
+        (cmd, open)
+    }
+    fn confirmation(
         &mut self,
         u: &mut Ui,
         images: &mut Images,
@@ -861,11 +1568,8 @@ impl Desk {
         let chat = &data["chat"];
         let rows = arr(&chat["rows"]);
         let omitted = arr(&chat["omitted"]);
-        let saved = !st(&chat["saved"]).is_empty();
         let plan = &chat["plan"];
         let planned = chat["proposal"] == "plan" && plan.is_object();
-        let clips = rows.iter().any(|r| flag(&r["video"]));
-        let confirm = self.scene == Scene::Confirm;
         let star = chat["proposal"] == "favorites";
         let chosen: Vec<_> = rows
             .iter()
@@ -874,157 +1578,82 @@ impl Desk {
             })
             .map(|r| st(&r["id"]))
             .collect();
-        let can_use = self.active().is_some_and(|a| chat["provider"] == a["id"]);
-        let connected = can_use || flag(&data["localModel"]) && st(&chat["provider"]).is_empty();
-        if !confirm
-            && !saved
-            && !self.quick
-            && !planned
-            && rows.is_empty()
-            && arr(&chat["turns"]).is_empty()
-        {
-            return (self.welcome(u, chat, connected), None);
-        }
-        let room = u.available_height();
-        let bottom = if confirm {
-            100.
-        } else if saved {
-            46.
-        } else if u.available_width() < 510. {
-            122.
-        } else {
-            110.
-        };
 
-        ScrollArea::vertical().id_salt(("assistant conversation",st(&chat["sid"]),confirm))
-            .auto_shrink([false,false]).max_height((room-bottom).max(64.)).show(u,|u|{
-            u.set_width(u.available_width());
-            if confirm{
-                if planned{
+        let room = u.available_height();
+        ScrollArea::vertical()
+            .id_salt(("check", st(&chat["sid"])))
+            .auto_shrink([false, false])
+            .max_height((room - 105.).max(60.))
+            .show(u, |u| {
+                if planned {
                     u.heading("核对操作");
                     u.label(st(&plan["summary"]));
-                    if !chosen.is_empty(){u.strong(format!("将处理下方 {} 张照片",chosen.len()));}
-                }else if star{u.heading(format!("核对收藏 · {} 张",chosen.len()));}else{
-                    u.heading(format!("核对入册照片 · {} 张",chosen.len()));
+                    if !chosen.is_empty() {
+                        u.strong(format!("将处理下方 {} 张照片", chosen.len()));
+                    }
+                } else if star {
+                    u.heading(format!("核对收藏 · {} 张", chosen.len()));
+                } else {
+                    u.heading(format!("核对入册照片 · {} 张", chosen.len()));
                     u.label("只创建虚拟相册，原件留在原处。手机需连接电脑更新预览。");
                 }
-            }else if self.quick{
-                u.add_space(10.);
-                u.heading("本机指令");
-                u.weak("点选示例即可修改。点「本机选片」可直接执行，不会发送给模型。");
-                for (label,examples) in [
-                    ("探索",vec!["往年今日","地点 武汉","文字 车票","人物 小明","找视频","最近活动","时间 2025-01-01 2025-12-31"]),
-                    ("整理",vec!["优选照片","查找重复","并排对比","推荐封面","检查日期","标签 旅行","智能相册 旅行时光 海边"]),
-                    ("画质",vec!["找低清照片","检查画质","增强建议","预览增强","批量增强 3 张","增强进度"]),
-                    ("浏览",vec!["打开页面 我的相册","切换瀑布流","从旧到新","播放幻灯片","放大第2张","旋转第1张","播放视频","跳到20秒"]),
-                    ("管理",vec!["图库占用","重复占用","手机连接状态","待备份数量","上次备份","最近操作","检查原图","导出去定位"]) ]{
-                    u.add_space(9.);u.strong(label);
-                    u.horizontal_wrapped(|u|{for text in examples{if u.button(text).clicked(){self.draft=text.into();self.quick=false;self.saving=Some(Instant::now());}}});
-                }
-            }else{
-                for turn in arr(&chat["turns"]){
-                    u.add_space(10.);
-                    u.with_layout(Layout::right_to_left(Align::TOP),|u|{
-                        Frame::new().inner_margin(Margin::symmetric(15,10)).corner_radius(17)
-                        .fill(accent(u).gamma_multiply(if u.visuals().dark_mode{0.21}else{0.12})).show(u,|u|{
-                            u.set_max_width(u.available_width()*0.82);
-                            u.add(Label::new(st(&turn["text"])).wrap().selectable(true));
-                        });
-                    });
-                    u.add_space(9.);
-                    u.horizontal(|u|{
-                        emblem(u,29.);
-                        u.strong("时光助手");
-                        let tools=arr(&turn["tools"]).iter().map(st).collect::<Vec<_>>();
-                        if !tools.is_empty(){u.add(Label::new(RichText::new(tools.join("  ›  ")).color(accent(u)).size(13.)).truncate());}
-                    });
-                    u.add_space(3.);
-                    Frame::new().inner_margin(Margin{left:35,right:4,top:0,bottom:4}).show(u,|u|{
-                        u.add(Label::new(st(&turn["reply"])).wrap().selectable(true));
-                        if !st(&turn["delta"]).is_empty(){u.weak(st(&turn["delta"]));}
-                        if !st(&turn["usage"]).is_empty(){u.weak(st(&turn["usage"]));}
-                    });
-                    u.add_space(5.);
-                }
-                let conditions=u.strong(st(&data["conditions"]));
-                if self.jump {conditions.scroll_to_me(Some(Align::Center));self.jump=false;}
-                if data["suggestion"].is_object() && !saved {
-                    let proposal=&data["suggestion"];
-                    u.label(format!("模型建议「{}」，选 {} 张。未送审的照片保持原选择。",st(&proposal["title"]),arr(&proposal["picks"]).len()));
-                    if u.button("采用建议并复核").clicked(){
-                        let mut ids=omitted.to_vec();
-                        for id in arr(&proposal["reviewed"]){
-                            if !arr(&proposal["picks"]).contains(id){ids.push(id.clone());}
-                        }
-                        cmd=Some(json!({"action":"omit","ids":ids,"title":proposal["title"]}));
-                    }
-                }
-            }
-            if !confirm && self.batch.is_object(){
-                Frame::group(u.style()).corner_radius(14).show(u,|u|{
-                    u.strong(format!("{}  ·  {} / {}",st(&self.batch["状态"]),n(&self.batch["完成"]),n(&self.batch["总数"])));
-                    let pct=n(&self.batch["百分比"]);
-                    u.add(ProgressBar::new(pct as f32/100.).show_percentage());
-                    if flag(&self.batch["running"]){
-                        if let Some(eta)=self.batch["预计剩余秒"].as_i64(){u.weak(format!("预计还需 {eta} 秒"));}
-                        if u.button("停止批量预览").clicked(){cmd=Some(json!({"action":"stop_batch"}));}
-                    }
-                    u.horizontal_wrapped(|u|{for i in 0..n(&self.batch["完成"]){
-                        if u.button(format!("第 {} 张",i+1)).clicked(){cmd=Some(json!({"action":"batch_state","image":i}));}
-                    }});
-                    if let Some(tex)=&self.batch_image{
-                        u.label(format!("左侧原图    /    右侧 {}",self.batch_label));
-                        u.add(egui::Image::new(tex).max_width(u.available_width()));
-                    }
-                });
-            }
-            if planned && !confirm{u.colored_label(accent(u),st(&plan["summary"]));}
-            let columns=((u.available_width()+10.)/160.).floor().clamp(1.,5.) as usize;
-            let w=((u.available_width()-u.spacing().item_spacing.x*(columns-1) as f32)/columns as f32).min(196.).floor();
-            let visible:Vec<_>=rows.iter().filter(|r|!confirm||chosen.contains(&st(&r["id"]))).collect();
-            for (j,chunk) in visible.chunks(columns).enumerate(){
-                u.horizontal_top(|u|{
-                    for (i,r) in chunk.iter().enumerate(){
-                        let id=st(&r["id"]);
-                        u.push_id(&id,|u|u.vertical(|u|{
-                            u.set_width(w);
-                            let (rect,res)=u.allocate_exact_size(vec2(w,w*0.76),Sense::click());
-                            let valid=images.versions.get(&id).is_some_and(|v|r["version"]==*v);
-                            if valid && u.is_rect_visible(rect){thumb(u,images,&id,rect,None);}
-                            if valid && res.clicked(){open=Some(id.clone());}
-                            let badge=Rect::from_min_size(rect.min+vec2(7.,7.),vec2(25.,22.));
-                            u.painter().rect_filled(badge,9,Color32::from_black_alpha(155));
-                            u.painter().text(badge.center(),Align2::CENTER_CENTER,(1+j*columns+i).to_string(),FontId::proportional(13.),Color32::WHITE);
-                            if !valid{u.weak("已变化，请重选");}
-                            else if confirm||saved||clips||planned{u.weak(st(&r["reason"]));}
-                            else{
-                                let mut yes=!omitted.contains(&r["id"]);
-                                if u.checkbox(&mut yes,st(&r["reason"])).changed(){
-                                    let mut next=omitted.to_vec();
-                                    if yes {next.retain(|v|v!=&r["id"]);}else{next.push(r["id"].clone());}
-                                    cmd=Some(json!({"action":"omit","ids":next,"title":if self.album.trim().is_empty(){st(&chat["title"])}else{self.album.clone()}}));
-                                }
-                                if connected && yes {
-                                    let picked=self.pictures.contains(&id);
-                                    if u.add_enabled(picked||self.pictures.len()<3,Button::new(if picked{"取消看图"}else{"让模型看图"}).small()).clicked(){
-                                        if picked{self.pictures.retain(|x|x!=&id);}else{self.pictures.push(id.clone());}
+                let columns = ((u.available_width() + 10.) / 160.).floor().clamp(1., 5.) as usize;
+                let w = ((u.available_width() - u.spacing().item_spacing.x * (columns - 1) as f32)
+                    / columns as f32)
+                    .min(196.)
+                    .floor();
+                let visible: Vec<_> = rows
+                    .iter()
+                    .filter(|r| chosen.contains(&st(&r["id"])))
+                    .collect();
+                for (j, chunk) in visible.chunks(columns).enumerate() {
+                    u.horizontal_top(|u| {
+                        for (i, r) in chunk.iter().enumerate() {
+                            let id = st(&r["id"]);
+                            u.push_id(&id, |u| {
+                                u.vertical(|u| {
+                                    u.set_width(w);
+                                    let (rect, res) =
+                                        u.allocate_exact_size(vec2(w, w * 0.76), Sense::click());
+                                    let valid = images
+                                        .versions
+                                        .get(&id)
+                                        .is_some_and(|v| r["version"] == *v);
+                                    if valid && u.is_rect_visible(rect) {
+                                        thumb(u, images, &id, rect, None);
                                     }
-                                }
-                                if u.small_button("排除并补选").clicked(){cmd=Some(json!({"action":"exclude","id":id}));}
-                            }
-                        }));
-                    }
-                });
-            }
-        });
+                                    if valid && res.clicked() {
+                                        open = Some(id.clone());
+                                    }
+                                    let badge = Rect::from_min_size(
+                                        rect.min + vec2(7., 7.),
+                                        vec2(25., 22.),
+                                    );
+                                    u.painter().rect_filled(
+                                        badge,
+                                        9,
+                                        Color32::from_black_alpha(155),
+                                    );
+                                    u.painter().text(
+                                        badge.center(),
+                                        Align2::CENTER_CENTER,
+                                        (1 + j * columns + i).to_string(),
+                                        FontId::proportional(13.),
+                                        Color32::WHITE,
+                                    );
+                                    if !valid {
+                                        u.weak("已变化，请重选");
+                                    } else {
+                                        u.weak(st(&r["reason"]));
+                                    }
+                                })
+                            });
+                        }
+                    });
+                }
+            });
         u.separator();
-        if saved {
-            u.strong(format!(
-                "已创建「{}」 · 手机尚未确认同步",
-                st(&chat["saved"])
-            ));
-        } else if confirm {
-            u.horizontal_wrapped(|u| {
+        u.horizontal_wrapped(|u| {
                 if !star && !planned{u.label("相册名");
                 u.add(
                     TextEdit::singleline(&mut self.album)
@@ -1045,90 +1674,7 @@ impl Desk {
                     else{json!({"action":if star{"confirm_favorites"}else{"confirm"},"ids":chosen,"title":self.album})});
                 }
             });
-        } else {
-            u.horizontal_wrapped(|u| {
-                if planned {
-                    if u.button("核对操作").clicked() {
-                        self.switch(Scene::Confirm);
-                    }
-                    if u.button("放弃方案").clicked() {
-                        cmd = Some(json!({"action":"dismiss_plan"}));
-                    }
-                } else if !rows.is_empty() && !clips {
-                    if u.add_enabled(
-                        !chosen.is_empty(),
-                        Button::new(format!(
-                            "{} · {} 张",
-                            if star { "核对收藏" } else { "核对成册" },
-                            chosen.len()
-                        )),
-                    )
-                    .clicked()
-                    {
-                        self.switch(Scene::Confirm);
-                    }
-                    if !self.pictures.is_empty() {
-                        if u.button(format!("清空待发小图 · {}", self.pictures.len()))
-                            .clicked()
-                        {
-                            self.pictures.clear();
-                        }
-                    } else if can_use && u.button("请模型复核文字").clicked() {
-                        cmd = Some(json!({"action":"prepare"}));
-                    }
-                } else {
-                    if u.button(if self.quick {
-                        "‹ 返回对话"
-                    } else {
-                        "指令示例"
-                    })
-                    .clicked()
-                    {
-                        self.quick = !self.quick;
-                    }
-                    u.weak(if clips {
-                        "点视频可播放"
-                    } else if connected {
-                        "每次发送给模型前都能核对"
-                    } else {
-                        "本机处理，不上传照片"
-                    });
-                }
-            });
-            Frame::new()
-                .corner_radius(19)
-                .inner_margin(Margin::symmetric(12, 7))
-                .stroke(Stroke::new(1_f32, accent(u).gamma_multiply(0.4)))
-                .fill(surface(u))
-                .show(u, |u| {
-                    u.horizontal(|u| {
-                        let edit = u.add(
-                            TextEdit::singleline(&mut self.draft)
-                                .frame(false)
-                                .vertical_align(Align::Center)
-                                .min_size(vec2(0., 36.))
-                                .hint_text("输入问题，回车发送")
-                                .char_limit(1000)
-                                .desired_width((u.available_width() - 154.).max(50.)),
-                        );
-                        if edit.changed() {
-                            self.saving = Some(Instant::now());
-                        }
-                        let enter = edit.lost_focus() && u.input(|i| i.key_pressed(Key::Enter));
-                        let filled = !self.draft.trim().is_empty();
-                        if u.add_enabled(filled, Button::new("本机选片")).clicked() {
-                            cmd = Some(json!({"action":"chat","offline":true,"text":self.draft}));
-                        }
-                        if u.add_enabled(filled, primary(u, "发送", false)).clicked()
-                            || enter && filled
-                        {
-                            cmd = Some(
-                                json!({"action":"chat","text":self.draft,"pictures":self.pictures}),
-                            );
-                        }
-                    });
-                });
-        }
+
         (cmd, open)
     }
 
@@ -1137,111 +1683,173 @@ impl Desk {
         u.spacing_mut().item_spacing = vec2(7., 6.);
         let was_review = self.scene == Scene::Review;
         let data = self.state.clone();
-        let mut cmd = None;
-        let mut open = None;
-        let busy = self.pending.as_ref().is_some_and(|j| j.action != "draft");
-        let home = self.scene == Scene::Chat
-            && !self.quick
-            && arr(&data["chat"]["turns"]).is_empty()
-            && arr(&data["chat"]["rows"]).is_empty();
-        u.add_space(7.);
-        u.horizontal(|u| {
-            u.add_space(9.);
-            u.label(RichText::new("AI 助手").size(21.).strong());
-            if busy {
-                u.spinner();
-                if self.pending.as_ref().is_some_and(|j| {
-                    matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
-                        && !j.stopped
-                }) && u.button("停止").clicked()
-                {
-                    self.stop(token);
-                }
-            }
-            u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                u.add_space(7.);
-                u.spacing_mut().item_spacing.x = if busy { 10. } else { 20. };
-                let link =
-                    |s: &str| Button::new(RichText::new(s.to_owned()).size(14.)).frame(false);
-                if u.add_enabled(!busy, link("连接设置")).clicked() {
-                    self.switch(Scene::Connections);
-                }
-                if u.add_enabled(!busy, link("历史")).clicked() {
-                    self.switch(Scene::History);
-                }
-                if u.add_enabled(
-                    !busy,
-                    Button::new(RichText::new("+  新对话").color(accent(u)).size(14.))
-                        .corner_radius(10)
-                        .stroke(Stroke::NONE)
-                        .fill(accent(u).gamma_multiply(0.10)),
-                )
-                .clicked()
-                {
-                    cmd = Some(json!({"action":"new"}));
-                }
-            });
-        });
-        u.add_space(4.);
-        if !self.note.is_empty() {
-            u.label(RichText::new(&self.note).color(accent(u)));
+        let chat = &data["chat"];
+        let busy = self
+            .pending
+            .as_ref()
+            .is_some_and(|j| !matches!(j.action.as_str(), "draft" | "batch_state"));
+        // Do not flash the previous session's thumbnails during a scoped entry.
+        if self.scope.is_some() && (self.loaded || self.note.is_empty())
+            || self.pending.as_ref().is_some_and(|j| j.action == "new")
+        {
+            u.spinner();
+            return None;
         }
+        let results = self.scene == Scene::Chat
+            && (!arr(&chat["rows"]).is_empty() || chat["proposal"] == "plan");
+        let home =
+            self.scene == Scene::Chat && !results && !self.quick && arr(&chat["turns"]).is_empty();
+        let mut open = None;
+        let area = u.available_rect_before_wrap();
+        let split = results && area.width() >= 696. && area.height() > 305.;
+        let x = if split {
+            area.left() + (area.width() * 0.512).floor()
+        } else {
+            area.right()
+        };
+        let pad = if x - area.left() < 415. { 10. } else { 20. };
+        let head = Rect::from_min_max(area.min + vec2(pad, 0.), pos2(x - pad, area.top() + 55.));
+        // The Aurora light field can place a bright stripe directly under a control.
+        if u.visuals().widgets.inactive.weak_bg_fill.a() < 255 {
+            u.painter().rect_filled(
+                head.shrink2(vec2(-6., 5.)),
+                15,
+                u.visuals().widgets.inactive.weak_bg_fill,
+            );
+        }
+        let mut cmd = self.header(&mut region(u, "header", head), &data, home, busy, token);
         if !self.loaded {
-            if !busy && u.button("重新载入").clicked() {
-                self.send(u.ctx(), token, json!({"action":"open"}));
+            let mut part = region(
+                u,
+                "loading",
+                Rect::from_min_max(head.left_bottom(), area.max),
+            );
+            if busy {
+                part.spinner();
+            } else {
+                part.label(&self.note);
+                if part.button("重新载入").clicked() {
+                    self.send(u.ctx(), token, json!({"action":"open"}));
+                }
             }
             return None;
         }
-        if !home && self.scene != Scene::Review {
-            let label = if let Some(r) = self
-                .active()
-                .filter(|r| data["chat"]["provider"] == r["id"])
-            {
-                format!("{} · {}", st(&r["name"]), st(&r["model"]))
-            } else {
-                if flag(&data["localModel"]) {
-                    "本机模型".into()
-                } else {
-                    "本机指令 · 未连接模型".into()
-                }
-            };
-            u.horizontal(|u| {
-                let (r, _) = u.allocate_exact_size(vec2(9., 12.), Sense::hover());
-                u.painter().circle_filled(r.center(), 3.5, accent(u));
-                u.add(
-                    Label::new(
-                        RichText::new(format!("{}   ·   {}", st(&data["chat"]["label"]), label))
-                            .color(muted(u))
-                            .size(13.),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(label);
-            });
-            u.separator();
+        let mut top = head.bottom() + 5.;
+        if !self.note.is_empty() {
+            let mut note = region(
+                u,
+                "notice",
+                Rect::from_min_max(head.left_bottom(), pos2(x - pad, area.bottom())),
+            );
+            let height = note
+                .add(Label::new(RichText::new(&self.note).color(accent(&note)).size(14.)).wrap())
+                .rect
+                .height();
+            top += height + 6.;
         }
-        u.add_enabled_ui(!busy, |u| {
-            if matches!(self.scene, Scene::Chat | Scene::Confirm) {
-                let (action, id) = self.body(u, images, &data);
+        let left = Rect::from_min_max(pos2(area.left() + pad, top), pos2(x - pad, area.bottom()));
+        if !home {
+            u.painter().hline(
+                head.x_range(),
+                head.bottom() - 1.,
+                Stroke::new(1_f32, u.visuals().window_stroke.color),
+            );
+        }
+        if self.scene == Scene::Chat {
+            let mut body = region(u, "main", left);
+            if busy {
+                body.disable();
+            }
+            if home {
+                if let Some(v) = self.welcome(&mut body, &data) {
+                    cmd = Some(v);
+                }
+            } else {
+                let saved = !st(&chat["saved"]).is_empty();
+                let tiny = left.height() < 345.;
+                let compose_height = if saved {
+                    0.
+                } else if tiny {
+                    82.
+                } else {
+                    108.
+                };
+                let compose = Rect::from_min_size(
+                    pos2(left.left(), left.bottom() - compose_height - 7.),
+                    vec2(left.width(), compose_height),
+                );
+                if results && !split {
+                    let tabs = Rect::from_min_size(left.min, vec2(left.width(), 34.));
+                    let mut tabs = region(&mut body, "tabs", tabs);
+                    tabs.horizontal(|u| {
+                        if u.add(crate::ui::toggle_button(u, "对话", self.chat_tab))
+                            .clicked()
+                        {
+                            self.chat_tab = true;
+                        }
+                        if u.add(crate::ui::toggle_button(
+                            u,
+                            format!("候选 · {}", arr(&chat["rows"]).len()),
+                            !self.chat_tab,
+                        ))
+                        .clicked()
+                        {
+                            self.chat_tab = false;
+                            self.quick = false;
+                        }
+                    });
+                    top += 37.;
+                }
+                let content = Rect::from_min_max(
+                    pos2(left.left(), top),
+                    pos2(left.right(), compose.top() - 7.),
+                );
+                if split || !results || self.chat_tab {
+                    let mut pane = region(&mut body, "dialogue", content);
+                    if let Some(v) = self.thread(&mut pane, &data) {
+                        cmd = Some(v);
+                    }
+                }
+                if results && (split || !self.chat_tab) {
+                    let gallery = if split {
+                        Rect::from_min_max(pos2(x, area.top()), area.max)
+                    } else {
+                        content
+                    };
+                    let mut pane = region(u, "candidates", gallery);
+                    if busy {
+                        pane.disable();
+                    }
+                    let (action, id) = self.draw_candidates(&mut pane, images, &data, !split);
+                    if action.is_some() {
+                        cmd = action;
+                    }
+                    open = id;
+                }
+                if !saved {
+                    let mut field = region(&mut body, "compose", compose);
+                    if let Some(v) = self.composer(&mut field, &data, false) {
+                        cmd = Some(v);
+                    }
+                }
+            }
+        } else {
+            let w = left.width().min(752.);
+            let rect = Rect::from_center_size(left.center(), vec2(w, left.height()));
+            let mut page = region(u, "assistant details", rect);
+            if busy {
+                page.disable();
+            }
+            if self.scene == Scene::Confirm {
+                let (action, id) = self.confirmation(&mut page, images, &data);
                 if action.is_some() {
                     cmd = action;
                 }
                 open = id;
-            } else {
-                let w = u.available_width().min(752.);
-                let pad = (u.available_width() - w) * 0.5;
-                let rect = Rect::from_min_size(
-                    u.cursor().min + vec2(pad, 0.),
-                    vec2(w, u.available_height()),
-                );
-                u.scope_builder(UiBuilder::new().max_rect(rect), |u| {
-                    u.set_width(w);
-                    if let Some(action) = self.settings(u, &data) {
-                        cmd = Some(action);
-                    }
-                });
+            } else if let Some(action) = self.settings(&mut page, &data) {
+                cmd = Some(action);
             }
-        });
+        }
         if was_review && self.scene != Scene::Review && cmd.is_none() {
             cmd = Some(json!({"action":"cancel_review"}));
         }
@@ -1305,6 +1913,13 @@ impl App {
                 &self.preview_token,
                 json!({"action":"ignore","code":code}),
             );
+        }
+    }
+    pub(super) fn enter_assistant(&mut self) {
+        if self.mode != Assistant && !flag(&self.assistant.batch["running"]) {
+            self.assistant_all();
+        } else {
+            self.go(Assistant);
         }
     }
     pub(super) fn assistant_all(&mut self) {
@@ -1372,7 +1987,7 @@ impl App {
         }
     }
     pub(super) fn assistant_page(&mut self, u: &mut Ui) {
-        let width = u.available_width().min(932.);
+        let width = u.available_width().min(1220.);
         let pad = ((u.available_width() - width) * 0.5).max(0.);
         let open = u
             .scope_builder(
@@ -1399,7 +2014,7 @@ fn surface(u: &Ui) -> Color32 {
     if u.visuals().dark_mode {
         u.visuals().panel_fill.lerp_to_gamma(Color32::WHITE, 0.07)
     } else {
-        Color32::from_rgb(252, 254, 253)
+        u.visuals().panel_fill
     }
 }
 fn decode_preview(c: &Context, s: &str) -> Option<TextureHandle> {
@@ -1419,159 +2034,153 @@ fn decode_preview(c: &Context, s: &str) -> Option<TextureHandle> {
         TextureOptions::LINEAR,
     ))
 }
-// A miniature stack of original travel prints, drawn at display scale.
-// No thumbnails or library queries are needed on the welcome screen.
-fn prints(u: &mut Ui) {
-    let (rect, _) = u.allocate_exact_size(vec2(218., 122.), Sense::hover());
-    let p = u.painter();
-    let rgb = Color32::from_rgb;
-    for (i, dx, dy, angle) in [
-        (0, -55., 7., -0.22_f32),
-        (1, 55., 6., 0.21),
-        (2, 0., -3., -0.04),
-    ] {
-        let (s, c) = angle.sin_cos();
-        let at = |x: f32, y: f32| rect.center() + vec2(dx + c * x - s * y, dy + s * x + c * y);
-        let poly = |xy: &[(f32, f32)], col: Color32| {
-            p.add(Shape::convex_polygon(
-                xy.iter().map(|&(x, y)| at(x, y)).collect(),
-                col,
-                Stroke::NONE,
-            ));
-        };
-        let block = |x, y, w: f32, h: f32, col| {
-            poly(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], col)
-        };
-        for j in (1..7).rev() {
-            let d = j as f32 * 0.65;
-            block(
-                -42. - d,
-                -46. - d,
-                84. + 2. * d,
-                97. + 2. * d,
-                Color32::from_black_alpha(8),
-            );
-        }
-        block(-42., -49., 84., 98., rgb(251, 250, 243));
-        let (top, base) = [
-            ([92, 159, 202], [246, 231, 203]),
-            ([91, 156, 174], [254, 243, 200]),
-            ([236, 130, 99], [255, 219, 147]),
-        ][i];
-        let blend = |a: u8, b: u8, k: f32| (a as f32 * (1. - k) + b as f32 * k) as u8;
-        for j in 0..36 {
-            let k = j as f32 / 35.;
-            block(
-                -37.,
-                -44. + j as f32 * 1.5,
-                74.,
-                1.65,
-                rgb(
-                    blend(top[0], base[0], k),
-                    blend(top[1], base[1], k),
-                    blend(top[2], base[2], k),
-                ),
-            );
-        }
-        if i == 0 {
-            block(-37., 9., 74., 24., rgb(66, 107, 108));
-            poly(&[(-37., 9.), (-9., -31.), (26., 9.)], rgb(50, 96, 127));
-            poly(&[(-37., 9.), (-9., -31.), (-15., -8.)], rgb(148, 185, 198));
-            poly(
-                &[(-22., -12.), (-9., -31.), (6., -14.), (-9., -19.)],
-                rgb(255, 253, 237),
-            );
-            poly(
-                &[(-37., -5.), (37., 21.), (37., 33.), (-37., 33.)],
-                rgb(40, 76, 76),
-            );
-            for j in 0..8 {
-                let x = -32. + j as f32 * 5.;
-                poly(
-                    &[(x - 4., 21.), (x, 3. + (j * 7 % 11) as f32), (x + 4., 21.)],
-                    rgb(24, 63, 66),
-                );
-            }
-        } else if i == 1 {
-            block(-37., -2., 74., 35., rgb(34, 154, 163));
-            poly(
-                &[(-37., 30.), (37., 9.), (37., 33.), (-37., 33.)],
-                rgb(163, 219, 197),
-            );
-            poly(&[(-25., 33.), (37., 15.), (37., 33.)], rgb(254, 229, 183));
-            for &(x, y, r) in &[(14., -27., 4.), (19., -28., 6.), (25., -26., 3.)] {
-                p.circle_filled(at(x, y), r, rgb(254, 248, 231));
-            }
-            poly(&[(9., 7.), (15., -8.), (15., 7.)], Color32::WHITE);
-            poly(&[(16., 7.), (16., -6.), (24., 7.)], rgb(255, 243, 211));
-            poly(
-                &[(8., 8.), (25., 8.), (21., 11.), (11., 11.)],
-                rgb(39, 79, 98),
-            );
-        } else {
-            p.circle_filled(at(9., -14.), 12., rgb(255, 246, 191));
-            block(-37., 7., 74., 26., rgb(192, 126, 113));
-            poly(&[(-37., -16.), (15., 7.), (-37., 7.)], rgb(135, 101, 117));
-            poly(&[(-37., -9.), (0., 7.), (-37., 7.)], rgb(80, 80, 106));
-            poly(&[(37., -11.), (37., 8.), (-2., 8.)], rgb(96, 79, 101));
-            for j in 0..11 {
-                let x = 9. + (j * 5 % 7) as f32 - 3.;
-                let w = 3. + (j * 7 % 10) as f32;
-                block(x - w * 0.5, 9. + 2. * j as f32, w, 1., rgb(255, 215, 137));
-            }
-            poly(&[(-37., 15.), (4., 33.), (-37., 33.)], rgb(45, 55, 75));
-            poly(&[(37., 21.), (37., 33.), (12., 33.)], rgb(62, 63, 82));
-            for (x, y) in [(-18., -28.), (-9., -32.), (-5., -24.)] {
-                p.line(
-                    vec![at(x - 3., y), at(x, y + 1.5), at(x + 3., y - 0.4)],
-                    Stroke::new(1_f32, rgb(95, 63, 74)),
-                );
-            }
-        }
-    }
-}
 
-fn emblem(u: &mut Ui, size: f32) {
-    let (r, _) = u.allocate_exact_size(vec2(size, size), Sense::hover());
-    let p = u.painter();
-    let pt = |x: f32, y: f32| r.min + size * vec2(x, y);
-    p.rect_filled(
-        Rect::from_two_pos(pt(0.04, 0.12), pt(0.87, 0.90)),
-        size * 0.21,
-        accent(u).gamma_multiply(0.18),
+fn region(u: &mut Ui, key: &str, rect: Rect) -> Ui {
+    let mut page = u.new_child(
+        UiBuilder::new()
+            .id_salt(key)
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
     );
-    p.rect_filled(
-        Rect::from_two_pos(pt(0.12, 0.20), pt(0.94, 0.96)),
-        size * 0.21,
-        Color32::from_rgb(19, 132, 121),
-    );
-    p.circle_filled(
-        pt(0.37, 0.46),
-        size * 0.095,
-        Color32::from_rgb(255, 206, 114),
-    );
-    p.add(Shape::convex_polygon(
-        vec![pt(0.20, 0.76), pt(0.42, 0.55), pt(0.66, 0.79)],
-        Color32::from_rgb(140, 226, 193),
-        Stroke::NONE,
-    ));
-    p.add(Shape::convex_polygon(
-        vec![pt(0.32, 0.8), pt(0.67, 0.46), pt(0.86, 0.79)],
-        Color32::from_rgb(234, 255, 244),
-        Stroke::NONE,
-    ));
-    let star = Color32::from_rgb(255, 181, 70);
-    for (x, y) in [(0., 1.), (1., 0.), (0., -1.), (-1., 0.)] {
-        let a = pt(0.81, 0.18);
-        p.add(Shape::convex_polygon(
-            vec![
-                a + size * vec2(x, y) * 0.17,
-                a + size * vec2(y, -x) * 0.052,
-                a - size * vec2(y, -x) * 0.052,
-            ],
-            star,
-            Stroke::NONE,
-        ));
+    page.set_clip_rect(rect.intersect(u.clip_rect()));
+    page
+}
+fn icon_button(u: &mut Ui, key: &str, label: &str, size: f32) -> Response {
+    let (r, res) = u.allocate_exact_size(Vec2::splat(size), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, u.is_enabled(), label));
+    if res.hovered() || res.has_focus() {
+        u.painter()
+            .rect_filled(r, 10, u.visuals().widgets.hovered.weak_bg_fill);
+    }
+    glyph(u.painter(), r.center(), key, u.visuals().text_color(), 21.);
+    res.on_hover_text(label)
+        .on_hover_cursor(CursorIcon::PointingHand)
+}
+fn glyph(p: &Painter, pt: Pos2, name: &str, color: Color32, size: f32) {
+    let sc = size / 24.;
+    let a = |x: f32, y: f32| pt + vec2((x - 12.) * sc, (y - 12.) * sc);
+    let pen = Stroke::new(1.8_f32 * sc, color);
+    let ln = |v: &[(f32, f32)]| {
+        p.add(Shape::line(v.iter().map(|&(x, y)| a(x, y)).collect(), pen));
+    };
+    let ring = |x, y, r: f32| {
+        p.circle_stroke(a(x, y), r * sc, pen);
+    };
+    let bx = |x, y, w, h, r: f32| {
+        p.rect_stroke(
+            Rect::from_min_size(a(x, y), vec2(w, h) * sc),
+            r * sc,
+            pen,
+            StrokeKind::Middle,
+        );
+    };
+    let dot = |x, y, r: f32| {
+        p.circle_filled(a(x, y), r * sc, color);
+    };
+    match name {
+        "search" => {
+            ring(10.3, 10.3, 7.);
+            ln(&[(15.3, 15.3), (21., 21.)]);
+        }
+        "new" => {
+            ln(&[
+                (17., 3.),
+                (21., 7.),
+                (11., 17.),
+                (6., 18.),
+                (7., 13.),
+                (17., 3.),
+            ]);
+            ln(&[
+                (11., 4.),
+                (5., 4.),
+                (3., 6.),
+                (3., 19.),
+                (5., 21.),
+                (18., 21.),
+                (20., 19.),
+                (20., 13.),
+            ]);
+        }
+        "time" => {
+            ring(12., 12., 9.);
+            ln(&[(12., 6.5), (12., 12.), (16., 14.5)]);
+        }
+        "settings" => {
+            ln(&[(2., 7.), (6., 7.)]);
+            ring(9., 7., 2.8);
+            ln(&[(12., 7.), (22., 7.)]);
+            ln(&[(2., 17.), (12., 17.)]);
+            ring(15., 17., 2.8);
+            ln(&[(18., 17.), (22., 17.)]);
+        }
+        "up" => {
+            ln(&[(12., 21.), (12., 3.)]);
+            ln(&[(4., 11.), (12., 3.), (20., 11.)]);
+        }
+        "right" => {
+            ln(&[(3., 12.), (21., 12.)]);
+            ln(&[(13., 4.), (21., 12.), (13., 20.)]);
+        }
+        "down" => ln(&[(6., 9.), (12., 15.), (18., 9.)]),
+        "plus" => {
+            ln(&[(12., 3.), (12., 21.)]);
+            ln(&[(3., 12.), (21., 12.)]);
+        }
+        "stack" => {
+            bx(6., 3., 15., 15., 3.);
+            ln(&[(2., 7.), (2., 18.), (5., 21.), (17., 21.)]);
+            ln(&[(6., 15.), (11., 10.), (14., 13.), (16., 11.), (21., 16.)]);
+            dot(16., 7., 1.5);
+        }
+        "image" => {
+            bx(2., 3., 20., 18., 4.);
+            ln(&[(2., 17.), (9., 10.), (16., 17.)]);
+            ln(&[(14., 15.), (17., 12.), (22., 17.)]);
+            dot(16., 8., 1.8);
+        }
+        "book" => {
+            bx(4., 2., 16., 20., 3.);
+            ln(&[(8., 3.), (8., 21.)]);
+            ln(&[(11., 8.), (17., 8.)]);
+        }
+        "star" => {
+            ln(&[
+                (10., 3.),
+                (12.3, 9.7),
+                (19., 12.),
+                (12.3, 14.3),
+                (10., 21.),
+                (7.7, 14.3),
+                (1., 12.),
+                (7.7, 9.7),
+                (10., 3.),
+            ]);
+            ln(&[(19., 1.), (19., 8.)]);
+            ln(&[(15.5, 4.5), (22.5, 4.5)]);
+        }
+        "check" => ln(&[(4., 12.), (10., 18.), (21., 5.)]),
+        "lock" => {
+            bx(5., 10., 14., 11., 2.);
+            ln(&[
+                (8., 10.),
+                (8., 6.),
+                (9., 4.),
+                (12., 3.),
+                (15., 4.),
+                (16., 6.),
+                (16., 10.),
+            ]);
+            dot(12., 15., 1.3);
+        }
+        "grid" => {
+            for x in [3., 14.] {
+                for y in [3., 14.] {
+                    bx(x, y, 7., 7., 1.5);
+                }
+            }
+        }
+        _ => {}
     }
 }
 impl App {
@@ -1789,13 +2398,13 @@ mod tests {
                     draw(&mut desk, vec![]);
                     let out = draw(&mut desk, vec![]);
                     for word in [
-                        "连接设置",
-                        "历史",
-                        "新对话",
-                        "本机选片",
-                        "回车发送",
+                        "时光助手",
+                        "找照片",
+                        "整理成册",
+                        "挑选佳作",
+                        "描述照片",
                         "全库",
-                        "全部指令",
+                        "本机选片",
                     ] {
                         pos(&out, word, rect);
                     }
@@ -1807,6 +2416,13 @@ mod tests {
                     draw(&mut desk, vec![]);
                     let out = draw(&mut desk, vec![]);
                     pos(&out, "本机选片", rect);
+                    let chosen = pos(&out, "已选 12 张", rect);
+                    if rect.width() - 16. >= 696. {
+                        let reply = pos(&out, "找到 12 张", rect);
+                        assert!(reply.x < rect.center().x && chosen.x > rect.center().x);
+                    } else {
+                        pos(&out, "候选 · 12", rect);
+                    }
                     let p = pos(&out, "核对成册", rect);
                     draw(&mut desk, vec![Event::PointerMoved(p)]);
                     for pressed in [true, false] {
@@ -1833,6 +2449,37 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn session_changes_reset_the_pane_but_selection_keeps_the_draft() {
+        let ctx = Context::default();
+        let mut d = Desk {
+            loaded: true,
+            chat_tab: true,
+            draft: "继续找".into(),
+            pictures: vec!["a".into(), "b".into()],
+            state: json!({"chat":{"sid":"one"}}),
+            ..Default::default()
+        };
+        for (action, sid) in [("omit", "one"), ("resume", "two")] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(json!({"chat":{"sid":sid,"draft":"继续找","omitted":["b"],"rows":[{"id":"a"},{"id":"b"}]}}))).unwrap();
+            d.pending = Some(Job {
+                action: action.into(),
+                text: d.draft.clone(),
+                result: rx,
+                stopped: false,
+            });
+            assert!(d.poll(&ctx));
+            assert_eq!(d.draft, "继续找");
+            if action == "omit" {
+                assert_eq!(d.pictures, vec!["a"]);
+                assert!(d.chat_tab);
+            } else {
+                assert!(!d.chat_tab && d.pictures.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn switching_views_forgets_key_and_approval() {
         let mut d = Desk::default();

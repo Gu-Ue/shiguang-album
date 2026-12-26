@@ -534,7 +534,7 @@ impl App {
                                         nav.scroll_to_me(Some(Align::Center))
                                     }
                                     if nav.clicked() {
-                                        self.go(m)
+                                        if m==Assistant{self.enter_assistant()}else{self.go(m)}
                                     }
                                 }
                                 let mut first_tool=true;
