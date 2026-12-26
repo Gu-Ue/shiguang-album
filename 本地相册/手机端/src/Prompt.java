@@ -20,6 +20,40 @@ final class Prompt extends AlertDialog.Builder {
   super(owner);
   m=owner;danger=destructive;
  }
+ // Keep CheckBox semantics, touch feedback and state saving. The palette is
+ // already known, so avoid inflating a framework animated selector per option.
+ static CheckBox check(Main m){
+  CheckBox box=new CheckBox(m,null,0);
+  box.setClickable(true);box.setFocusable(true);box.setGravity(Gravity.CENTER_VERTICAL);
+  box.setButtonDrawable(new Drawable(){
+   final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+   final Path tick=new Path();
+   {tick.moveTo(10,16);tick.lineTo(14,20);tick.lineTo(22,12);
+    pen.setStrokeCap(Paint.Cap.ROUND);pen.setStrokeJoin(Paint.Join.ROUND);pen.setStrokeWidth(2);}
+   @Override public int getIntrinsicWidth(){return m.dp(32);}
+   @Override public int getIntrinsicHeight(){return m.dp(32);}
+   @Override public boolean isStateful(){return true;}
+   @Override protected boolean onStateChange(int[] state){invalidateSelf();return true;}
+   @Override public void draw(Canvas c){
+    android.graphics.Rect b=getBounds();c.save();c.translate(b.left,b.top);c.scale(b.width()/32f,b.height()/32f);
+    boolean on=box.isChecked();
+    pen.setColor(on?m.green:m.muted);pen.setAlpha(box.isEnabled()?255:102);
+    pen.setStyle(on?Paint.Style.FILL:Paint.Style.STROKE);
+    if(on){
+     c.drawRoundRect(7,7,25,25,2,2,pen);pen.setStyle(Paint.Style.STROKE);
+     pen.setColor(m.accentInk);c.drawPath(tick,pen);
+    }else c.drawRoundRect(8,8,24,24,1,1,pen);
+    c.restore();
+   }
+   @Override public void setAlpha(int a){}
+   @Override public void setColorFilter(android.graphics.ColorFilter f){}
+   @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+  });
+  box.setBackground(new RippleDrawable(ColorStateList.valueOf((m.green&0xffffff)|0x24000000),null,m.fill(m.white,12)));
+  return box;
+ }
+
+
  // Related settings share one inset surface. The dialog footer stays outside the scroll view.
  static LinearLayout group(Main m,LinearLayout parent){
   LinearLayout box=m.row(true);

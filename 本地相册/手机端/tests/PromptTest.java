@@ -88,4 +88,51 @@ public class PromptTest {
    }
   }
  }
+ @Test public void overlaysAreLazyAndResetOnRecycle()throws Exception{
+  java.util.ArrayList<Vault.Item> rows=new java.util.ArrayList<>();
+  for(int i=1;i<=2;i++){
+   String key=String.format(java.util.Locale.ROOT,"%032x",i);
+   Vault.Item item=new Vault.Item(new org.json.JSONObject().put("id",key.substring(8)).put("tag",key)
+    .put("version",key).put("name","sample"+i+".jpg").put("album","test").put("size",1)
+    .put("date","2026-01-02 12:00:00").put("video",i==2).put("seconds",90));
+   rows.add(item);
+   m.cache.put(item.key(),android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888));
+  }
+  m.vault.list=rows;m.filter();m.cols=3;
+  Main.GridAdapter.PhotoCell c=(Main.GridAdapter.PhotoCell)m.adapter.bindCell(0,null,180);
+  assertEquals(1,c.getChildCount());
+  String tag=rows.get(1).tag;
+  m.vault.pref.edit().putBoolean("keep."+tag,true).putBoolean("heart."+tag,true).apply();
+  assertSame(c,m.adapter.bindCell(1,c,180));
+  for(View v:new View[]{c.keep,c.play,c.star})assertEquals(View.VISIBLE,v.getVisibility());
+  assertNull(c.check);
+  m.selection.begin();c.performClick();assertTrue(m.selection.has(tag));
+  c.overlay(rows.get(1),180);
+  assertTrue(c.isSelected());assertEquals(View.VISIBLE,c.check.getVisibility());
+  assertEquals(View.GONE,c.star.getVisibility());
+  m.selection.end();
+  m.adapter.bindCell(0,c,180);
+  assertFalse(c.isSelected());assertEquals(1f,c.image.getAlpha(),0f);
+  for(View v:new View[]{c.keep,c.play,c.star,c.check})assertEquals(View.GONE,v.getVisibility());
+  assertEquals(rows.get(0).name,c.image.getContentDescription());
+  assertEquals(5,c.getChildCount());
+ }
+ @Test public void changeThemeRetainsListAndRebindsRows(){
+  View grid=m.grid,empty=m.grid.getEmptyView();
+  m.manage();idle();
+  m.switchSkin(m.night?Appearance.LIGHT:Appearance.DARK);idle();
+  assertSame(grid,m.grid);assertNotSame(empty,m.grid.getEmptyView());
+  assertSame(m.adapter,m.grid.getAdapter());assertEquals(4,m.deck.slot);
+  assertNotNull(m.grid.getParent());
+  m.deck.open(0);idle();assertEquals(0,m.deck.slot);
+ }
+ @Test public void columnScaleExposesAccessibleLabels(){
+  Main.GridOption option=m.new GridOption();m.cols=4;
+  option.bind(4);assertEquals("4 列，按日分组，已选",option.getContentDescription());
+  option.bind(10);assertEquals("10 列，按月分组",option.getContentDescription());
+  option.bind(20);assertEquals("20 列，按年分组",option.getContentDescription());
+  assertTrue(option.stacked(90));
+  m.tab=4;option.bind(4);assertEquals("4 列，已选",option.getContentDescription());
+ }
+
 }

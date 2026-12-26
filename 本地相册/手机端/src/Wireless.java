@@ -168,7 +168,7 @@ final class Wireless {
   m.jobs.execute(()->{try{run(auto);}finally{m.ui(()->{m.busy=false;m.note("");});}});
  }
  void option(LinearLayout body,String key,String title,boolean def){
-  CheckBox box=new CheckBox(m);box.setText(title);box.setTextColor(m.fg);
+  CheckBox box=Prompt.check(m);box.setText(title);box.setTextColor(m.fg);
   box.setChecked(v.pref.getBoolean(key,def));
   box.setOnCheckedChangeListener((b,on)->v.pref.edit().putBoolean(key,on).apply());body.addView(box);
  }
