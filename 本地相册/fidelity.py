@@ -47,7 +47,7 @@ def light(rgb):
     return bicubic(Image.fromarray((total / weight).round().clip(0, 255).astype("uint8")))
 
 
-def tiled(rgb, operation, *, scale=2, core=112, halo=32, cancel=None):
+def tiled(rgb, operation, *, scale=2, core=112, halo=32, cancel=None, progress=None):
     """Discard overlapping halos. Keep global edges at the same location as full inference."""
     if rgb.mode != "RGB" or scale not in (1, 2, 4) or core < 1 or halo < 0:
         raise ValueError("Invalid tile parameters")
@@ -58,6 +58,8 @@ def tiled(rgb, operation, *, scale=2, core=112, halo=32, cancel=None):
 
     check()
     out = Image.new("RGB", (scale * rgb.width, scale * rgb.height))
+    total = ((rgb.width + core - 1) // core) * ((rgb.height + core - 1) // core)
+    done = 0
     for y in range(0, rgb.height, core):
         for x in range(0, rgb.width, core):
             check()
@@ -70,6 +72,9 @@ def tiled(rgb, operation, *, scale=2, core=112, halo=32, cancel=None):
                 raise ValueError("Unexpected tile output")
             region = (x - left, y - top, right - left, bottom - top)
             out.paste(processed.crop(tuple(i * scale for i in region)), (x * scale, y * scale))
+            if progress:
+                done += 1
+                progress(done, total)
     return out
 
 
@@ -105,7 +110,7 @@ class OneAtATime:
         self.run(basic_factory, cancel, remaining)
         return "basic", message
 
-    def run(self, process_factory, cancel, timeout):
+    def run(self, process_factory, cancel, timeout, *, tick=None):
         """Worker exit is the resource boundary. The caller owns its private temp directory."""
         from subprocess import TimeoutExpired, CalledProcessError
         from time import monotonic
@@ -126,6 +131,8 @@ class OneAtATime:
                         try:
                             code = child.wait(timeout=0.03)
                         except TimeoutExpired:
+                            if tick:
+                                tick()
                             continue
                         if cancel.is_set():
                             raise CancelledError()

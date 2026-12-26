@@ -1,7 +1,7 @@
 //! Only a reviewed full image can be promoted from a temporary comparison.
 use super::*;
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     net::{Shutdown, TcpStream},
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -21,6 +21,7 @@ type Render = Result<(ColorImage, String, String), String>;
 struct Link {
     closed: bool,
     socket: Option<TcpStream>,
+    progress: Option<(Value, Instant)>,
 }
 struct Pending {
     started: Instant,
@@ -58,21 +59,122 @@ fn fetch(link: Arc<Mutex<Link>>, body: Value, token: String) -> Render {
     socket
         .set_read_timeout(Some(Duration::from_secs(timeout + 15)))
         .map_err(|_| error)?;
-    let mut raw = Vec::new();
-    socket
-        .take(32 * 1024 * 1024)
-        .read_to_end(&mut raw)
-        .map_err(|_| error)?;
-    let i = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or(error)? + 4;
-    let data = &raw[i..];
-    if !(raw.starts_with(b"HTTP/1.0 200 ") || raw.starts_with(b"HTTP/1.1 200 ")) {
-        let msg = serde_json::from_slice::<Value>(data)
+    let mut reader = BufReader::new(socket.take(32 * 1024 * 1024));
+    let mut status = String::new();
+    reader.read_line(&mut status).map_err(|_| error)?;
+    let mut header = String::new();
+    loop {
+        header.clear();
+        if reader.read_line(&mut header).map_err(|_| error)? == 0 {
+            return Err(error.into());
+        }
+        if header.trim().is_empty() {
+            break;
+        }
+    }
+    if !(status.starts_with("HTTP/1.0 200 ") || status.starts_with("HTTP/1.1 200 ")) {
+        let msg = serde_json::from_reader::<_, Value>(reader)
             .ok()
             .and_then(|v| v["error"].as_str().map(str::to_owned));
         return Err(msg.unwrap_or("请重启相册后台后再试".into()));
     }
-    unpack(data)
+    read_preview(reader, &link)
 }
+
+// A complete metadata line ends the progress stream. Everything after it
+// belongs to the PNG, which can itself contain arbitrary newline bytes.
+fn read_preview(mut reader: impl BufRead, link: &Mutex<Link>) -> Render {
+    let error = "预览连接中断，请重试";
+    let mut packet = Vec::new();
+    loop {
+        packet.clear();
+        (&mut reader)
+            .take(8192)
+            .read_until(b'\n', &mut packet)
+            .map_err(|_| error)?;
+        if packet.last() != Some(&b'\n') {
+            return Err(error.into());
+        }
+        let meta: Value = serde_json::from_slice(&packet).map_err(|_| error)?;
+        if let Some(msg) = meta["error"].as_str() {
+            return Err(msg.to_owned());
+        }
+        if let Some(event) = meta.get("progress") {
+            let mut guard = link.lock().map_err(|_| error)?;
+            if guard.closed {
+                return Err("已取消".into());
+            }
+            guard.progress = Some((event.clone(), Instant::now()));
+        } else {
+            reader.read_to_end(&mut packet).map_err(|_| error)?;
+            return unpack(&packet);
+        }
+    }
+}
+
+fn progress_text(event: &Value, age: Duration) -> (f32, String, String) {
+    let stage = event["stage"].as_str().unwrap_or("");
+    let device = match event["device"].as_str() {
+        Some("gpu") => "独显加速",
+        Some("cpu_retry") => "已切换 CPU",
+        Some("cpu") => "CPU",
+        _ => "基础轻锐化",
+    };
+    let (fraction, label) = match stage {
+        "retry" => (0., "独显不可用，正在切换 CPU".into()),
+        "model" => (0., format!("正在加载模型  ·  {device}")),
+        "tiles" => {
+            let total = n(&event["total"]).max(1);
+            let done = n(&event["done"]).min(total);
+            (
+                0.95 * (done as f32 / total as f32),
+                format!("{device}  ·  已处理 {done} / {total} 块"),
+            )
+        }
+        "encode" => (0.95, "正在生成完整增强图".into()),
+        "compare" => (0.98, "正在生成对比图".into()),
+        "finish" => (0.99, "正在载入预览".into()),
+        _ => (0., "正在准备图片".into()),
+    };
+    let eta = match event["eta"].as_f64() {
+        Some(seconds) => {
+            let left = (seconds - age.as_secs_f64()).ceil() as u64;
+            if left <= 2 {
+                "预计剩余几秒".into()
+            } else if left < 60 {
+                format!("预计剩余 {left} 秒")
+            } else {
+                format!("预计剩余 {} 分 {:02} 秒", left / 60, left % 60)
+            }
+        }
+        None if stage == "finish" => "即将完成".into(),
+        None => "正在估算剩余时间…".into(),
+    };
+    (fraction, label, eta)
+}
+
+fn show_progress(u: &mut Ui, job: &Pending) {
+    let snapshot = job
+        .link
+        .lock()
+        .ok()
+        .and_then(|guard| guard.progress.clone());
+    let (event, at) = snapshot.unwrap_or((Value::Null, job.started));
+    let (fraction, label, eta) = progress_text(&event, at.elapsed());
+    u.horizontal_wrapped(|u| {
+        u.strong(format!("{}%", (fraction * 100.).round() as u32));
+        u.label(label);
+        u.separator();
+        u.label(eta);
+    });
+    u.add(
+        ProgressBar::new(fraction)
+            .desired_width(u.available_width())
+            .desired_height(12.),
+    );
+    u.ctx().request_repaint_after(Duration::from_millis(150));
+}
+
 fn unpack(data: &[u8]) -> Render {
     let err = "未收到完整的对比图";
     let n = data.iter().position(|x| *x == b'\n').ok_or(err)?;
@@ -195,6 +297,7 @@ impl Preview {
         });
         self.token = token.to_owned();
         let (mut body, token, ctx) = (self.request(), token.to_owned(), c.clone());
+        body["progress"] = json!(true);
         if !self.local {
             body["retain"] = Value::Bool(true);
         }
@@ -320,7 +423,9 @@ impl Preview {
                     self.begin(c, token);
                 }
             });
-            if self.result.is_some() {
+            if let Some(job) = &self.pending {
+                show_progress(u, job);
+            } else if self.result.is_some() {
                 if !self.local {
                     u.label(
                         "保存完整 2 倍 PNG 到电脑，默认显示增强版 · 暂不备份。预览保留 30 分钟。",
@@ -422,6 +527,116 @@ impl Drop for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_and_cancel_fit_a_small_window() {
+        for dark in [false, true] {
+            let ctx = Context::default();
+            ctx.set_visuals(if dark {
+                Visuals::dark()
+            } else {
+                Visuals::light()
+            });
+            ctx.set_pixels_per_point(1.25);
+            let mut p =
+                Preview::new("test".into(), "rev".into(), true).with_dimensions([4624, 3468]);
+            p.local = false;
+            let (_tx, rx) = mpsc::channel();
+            let link = Arc::new(Mutex::new(Link {
+                progress: Some((
+                    json!({"stage":"tiles","device":"gpu","done":168,"total":336,"eta":78}),
+                    Instant::now(),
+                )),
+                ..Default::default()
+            }));
+            p.pending = Some(Pending {
+                started: Instant::now(),
+                link: link.clone(),
+                rx,
+            });
+            let mut images = Images::new(ctx.clone());
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(720., 480.) / 1.25);
+            let mut draw = |events| {
+                ctx.run(
+                    RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
+                    |c| {
+                        p.show(c, &mut images, "", false);
+                    },
+                )
+            };
+            draw(vec![]);
+            let out = draw(vec![]);
+            let locate = |word: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| {
+                        if let epaint::Shape::Text(t) = &s.shape {
+                            if t.galley.text().contains(word) {
+                                let label = Rect::from_min_size(t.pos, t.galley.size());
+                                assert!(rect.contains_rect(label), "{word} at {label:?}");
+                                return Some(label.center());
+                            }
+                        }
+                        None
+                    })
+                    .unwrap_or_else(|| panic!("missing {word}"))
+            };
+            locate("168 / 336");
+            locate("预计剩余");
+            locate("48%");
+            let pos = locate("取消");
+            draw(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            assert!(p.pending.is_none() && link.lock().unwrap().closed);
+        }
+    }
+    #[test]
+    fn progress_uses_live_tiles_and_resets_on_fallback() {
+        let current = json!({"stage":"tiles","device":"gpu","done":50,"total":100,"eta":69});
+        let (p, label, eta) = progress_text(&current, Duration::from_secs(4));
+        assert_eq!(p, 0.475);
+        assert!(label.contains("50 / 100") && label.contains("独显"));
+        assert_eq!(eta, "预计剩余 1 分 05 秒");
+        let reset = progress_text(&json!({"stage":"retry"}), Duration::ZERO);
+        assert!(reset.0 == 0. && reset.1.contains("CPU") && reset.2.contains("估算"));
+        for stage in ["encode", "compare", "finish"] {
+            let (fraction, _, _) = progress_text(&json!({"stage":stage}), Duration::ZERO);
+            assert!(fraction >= 0.95 && fraction < 1.);
+        }
+    }
+    #[test]
+    fn reads_fragmented_progress_then_binary_preview_or_error() {
+        let link = Mutex::new(Link::default());
+        let start = b"{\"progress\":{\"stage\":\"tiles\",\"done\":4,\"total\":8}}\n";
+        let mut packet = start.to_vec();
+        packet.extend_from_slice(b"{\"method\":\"strong\",\"ticket\":\"ok\"}\n");
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(60, 20)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        packet.extend(out.into_inner());
+        let (img, _, ticket) =
+            read_preview(BufReader::with_capacity(3, &packet[..]), &link).unwrap();
+        assert_eq!(img.size, [60, 20]);
+        assert_eq!(ticket, "ok");
+        assert_eq!(link.lock().unwrap().progress.as_ref().unwrap().0["done"], 4);
+        let mut failed = start.to_vec();
+        failed.extend_from_slice(b"{\"error\":\"too large\"}\n");
+        assert_eq!(read_preview(&failed[..], &link).err().unwrap(), "too large");
+        assert!(read_preview(&start[..], &link).is_err());
+        link.lock().unwrap().closed = true;
+        assert_eq!(read_preview(&packet[..], &link).err().unwrap(), "已取消");
+    }
     #[test]
     fn reports_source_dimensions_without_rounding_to_whole_megapixels() {
         let p = Preview::new("id".into(), "rev".into(), true);

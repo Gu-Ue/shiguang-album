@@ -119,7 +119,56 @@ def _image(path, key, version):
     return rgb
 
 
-def _render(rgb, region, engine, strength):
+class _Progress:
+    """Small append-only events in this attempt's private temporary directory."""
+    def __init__(self, job, pixels):
+        self.path = job.get("events")
+        self.first = self.last = None
+        # Include an allowance for encoding the full PNG and building the comparison.
+        self.tail = 0.5 + pixels / 4_000_000 if job.get("stage") else 0.2
+
+    def emit(self, stage, **details):
+        if self.path:
+            try:
+                with open(self.path, "ab") as stream:
+                    stream.write(json.dumps(dict(stage=stage, **details)).encode() + b"\n")
+            except OSError:
+                self.path = None  # Reporting must not break an otherwise usable preview.
+
+    def tile(self, done, total):
+        now = monotonic()
+        if self.first is None:
+            self.first = now
+        if self.last is not None and done < total and now - self.last < .18:
+            return
+        self.last = now
+        # Tile one includes driver warm-up. Estimate from subsequent completed tiles.
+        eta = None
+        if done > 1:
+            eta = round((now - self.first) / (done - 1) * (total - done) + self.tail, 1)
+        self.emit("tiles", done=done, total=total, eta=eta)
+
+
+def _relay(path, send, device):
+    offset = 0
+
+    def read():
+        nonlocal offset
+        try:
+            with path.open("rb") as events:
+                events.seek(offset)
+                chunk = events.read()
+        except OSError:
+            return
+        for line in chunk.splitlines(keepends=True):
+            if not line.endswith(b"\n"):
+                break
+            offset += len(line)
+            send(dict(json.loads(line), device=device))
+    return read
+
+
+def _render(rgb, region, engine, strength, progress=None):
     def operation(tile):
         if engine is None:
             return crisp(tile)
@@ -135,7 +184,7 @@ def _render(rgb, region, engine, strength):
         area = rgb
     else:
         area = rgb.crop((left, top, right, bottom))
-    result = tiled(area, operation, core=224, halo=HALO)
+    result = tiled(area, operation, core=224, halo=HALO, progress=progress)
     if region is None:
         return result
     return result.crop((2 * (x - left), 2 * (y - top), 2 * (r - left), 2 * (b - top)))
@@ -168,8 +217,10 @@ def _child(job):
     required = (r - x) * (b - y) * 16 + 1048576
     if shutil.disk_usage(dest.parent).free < required * (2 if job.get("stage") else 1):
         return NO_SPACE
+    report = _Progress(job, (r - x) * (b - y))
     engine = None
     if job["model"]:
+        report.emit("model")
         try:
             from scenery_model import Engine
 
@@ -177,12 +228,14 @@ def _child(job):
         except Exception:
             return GPU_RETRY if gpu else UNAVAILABLE
     try:
-        image = _render(rgb, job["region"], engine, job["strength"])
+        image = _render(rgb, job["region"], engine, job["strength"],
+                        report.tile if report.path else None)
     except Exception:
         if gpu:
             return GPU_RETRY
         raise
     if job.get("stage"):
+        report.emit("encode", eta=report.tail)
         folder = Path(job["stage"])
         with (folder / "full.png").open("xb") as f:
             image.save(f, "PNG", compress_level=2)
@@ -195,6 +248,7 @@ def _child(job):
             f.flush()
             os.fsync(f.fileno())
     if job.get("pair"):
+        report.emit("compare", eta=1)
         image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
         base = bicubic(rgb.crop((x, y, r, b)))
         base.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
@@ -211,7 +265,7 @@ def _child(job):
 
 
 def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENGTH, region=None, timeout=FULL_TIMEOUT,
-            pair=False, center=None, stage=None, execution=None):
+            pair=False, center=None, stage=None, execution=None, progress=None):
     """Return volatile PNG bytes, actual method and any fallback notice."""
     if stage is not None and (not pair or center is not None or region is not None):
         raise ValueError("只能保存整图")
@@ -248,6 +302,14 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
                 region=region, pair=pair, center=center, stage=str(stage) if stage else None,
             )
 
+            device = "basic" if method == "basic" else "gpu" if gpu else "cpu_retry" if retry else "cpu"
+            relay = None
+            if progress:
+                events = dest.with_suffix(".events")
+                job["events"] = str(events)
+                relay = _relay(events, progress, device)
+                progress(dict(stage="retry" if retry and method != "basic" else "prepare", device=device))
+
             def start():
                 return subprocess.Popen(
                     [sys.executable, "-B", str(Path(__file__).resolve()), json.dumps(job)],
@@ -261,7 +323,10 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
             if remaining <= 0:
                 raise TimeoutError("画质增强超时")
             try:
-                _SLOT.run(start, cancel, remaining)
+                if relay:
+                    _SLOT.run(start, cancel, remaining, tick=relay)
+                else:
+                    _SLOT.run(start, cancel, remaining)
             except subprocess.CalledProcessError as e:
                 fv.check(src, key, version)
                 # Native driver faults can terminate Python without a traceback.
@@ -277,6 +342,9 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
                 if e.returncode in ERRORS:
                     raise ValueError(ERRORS[e.returncode]) from e
                 raise ValueError(f"增强进程异常退出（代码 {e.returncode}），请重试") from e
+            if relay:
+                relay()
+                progress(dict(stage="finish", device=device))
             fv.check_cache(dest)
             with Image.open(dest, formats=["PNG"]) as im:
                 if im.mode != "RGB" or im.width * im.height > MAX_PIXELS * 4:
@@ -287,7 +355,7 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
             if cancel.is_set():
                 raise CancelledError()
             if execution is not None and method != "basic":
-                execution["device"] = "gpu" if gpu else ("cpu_retry" if retry else "cpu")
+                execution["device"] = device
             return raw, method, notice
     raise RuntimeError("未生成预览")
 

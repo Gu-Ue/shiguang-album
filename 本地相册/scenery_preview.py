@@ -23,7 +23,7 @@ class Disconnected:
             return True
 
 
-def compare(app, body, cancel):
+def compare(app, body, cancel, progress=None):
     if not isinstance(body, dict) or body.keys() - {"id", "version", "strength", "center", "retain"}:
         raise ValueError("无效的预览请求")
     key, stamp = body.get("id"), body.get("version")
@@ -50,7 +50,7 @@ def compare(app, body, cancel):
         execution = {}
         raw, mode, message = worker.preview(
             path, key, stamp, app.DATA, app.DATA / "models", cancel,
-            strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True, execution=execution,
+            strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True, execution=execution, progress=progress,
             center=center, timeout=worker.FULL_TIMEOUT if center is None else 360, stage=folder,
         )
         with app.LOCK:
@@ -64,17 +64,48 @@ def compare(app, body, cancel):
 
 
 def serve(app, handler, body):
-    try:
-        packet = compare(app, body, Disconnected(handler.connection))
+    # Only opt-in clients receive JSON progress lines before the original
+    # metadata line and PNG. The request connection also owns cancellation.
+    streaming = isinstance(body, dict) and body.get("progress") is True
+
+    def headers(length=None):
         handler.send_response(200)
         handler.send_header("Content-Type", "application/octet-stream")
-        handler.send_header("Content-Length", str(len(packet)))
+        if length is not None:
+            handler.send_header("Content-Length", str(length))
+        else:
+            handler.send_header("Connection", "close")
+            handler.close_connection = True
         handler.send_header("Cache-Control", "no-store")
         handler.end_headers()
+
+    def send(record):
+        handler.wfile.write(json.dumps(record).encode() + b"\n")
+        handler.wfile.flush()
+
+    def progress(event):
+        try:
+            send({"progress": event})
+        except OSError as exc:
+            raise CancelledError() from exc
+
+    try:
+        if streaming:
+            headers()
+            body = dict(body)
+            del body["progress"]
+        packet = compare(app, body, Disconnected(handler.connection), progress if streaming else None)
+        if not streaming:
+            headers(len(packet))
         handler.wfile.write(packet)
+        return
     except (CancelledError, ConnectionError):
         return
     except (ValueError, TimeoutError, RuntimeError) as exc:
-        handler.send_json(dict(error=str(exc)), 400)
+        message = str(exc)
     except OSError:
-        handler.send_json(dict(error="请检查原图及临时空间"), 400)
+        message = "请检查原图及临时空间"
+    if streaming:
+        send({"error": message})
+    else:
+        handler.send_json(dict(error=message), 400)
