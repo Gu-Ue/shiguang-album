@@ -1,4 +1,4 @@
-"""Optional CPU SRVGG adapter for a disposable local process. Read only raw floats from the hash-pinned archive."""
+"""Optional GPU or CPU SRVGG adapter for a disposable local process. Read only raw floats from the hash-pinned archive."""
 from io import BytesIO
 from hashlib import sha256
 import zipfile
@@ -72,17 +72,35 @@ def graph(path):
 
 
 class Engine:
-    def __init__(self, path):
+    def __init__(self, path, device=None):
         opt = ort.SessionOptions()
         opt.intra_op_num_threads = 3
         opt.inter_op_num_threads = 1
         opt.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self.net = ort.InferenceSession(graph(path), opt, providers=["CPUExecutionProvider"])
+        if device is None:
+            self.net = ort.InferenceSession(graph(path), opt, providers=["CPUExecutionProvider"])
+            return
+        if "DmlExecutionProvider" not in ort.get_available_providers():
+            raise RuntimeError("DirectML unavailable")
+        opt.enable_mem_pattern = False
+        opt.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opt.intra_op_num_threads = 1
+        opt.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+        self.net = ort.InferenceSession(
+            graph(path), opt, providers=[("DmlExecutionProvider", {"device_id": device})]
+        )
+        self.net.disable_fallback()
+        if self.net.get_providers()[0] != "DmlExecutionProvider":
+            raise RuntimeError("DirectML did not initialize")
 
     def apply(self, im):
         a = np.array(im, dtype=np.float32) / 255
         h, w = a.shape[:2]
         y = self.net.run(None, {"input": a.transpose(2, 0, 1)[None]})[0]
         y = y.reshape(3, 4, 4, h, w).transpose(3, 1, 4, 2, 0)
-        pixels = (y + a[:, None, :, None, :]).reshape(4 * h, 4 * w, 3)
-        return Image.fromarray((pixels.clip(0, 1) * 255).round().astype("uint8"))
+        # Quantize before interleaving the subpixels to avoid a second 4x float image.
+        pixels = y + a[:, None, :, None, :]
+        np.clip(pixels, 0, 1, out=pixels)
+        pixels *= 255
+        np.rint(pixels, out=pixels)
+        return Image.fromarray(pixels.astype("uint8").reshape(4 * h, 4 * w, 3))

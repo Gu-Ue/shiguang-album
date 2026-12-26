@@ -47,9 +47,10 @@ def compare(app, body, cancel):
     if type(retain) is not bool or retain and center is not None:
         raise ValueError("请先预览整图")
     with scenery_saved.staging(app, key, stamp, retain) as (folder, finish):
+        execution = {}
         raw, mode, message = worker.preview(
             path, key, stamp, app.DATA, app.DATA / "models", cancel,
-            strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True,
+            strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True, execution=execution,
             center=center, timeout=worker.FULL_TIMEOUT if center is None else 360, stage=folder,
         )
         with app.LOCK:
@@ -58,7 +59,7 @@ def compare(app, body, cancel):
             if cancel.is_set():
                 raise CancelledError()
             ticket = finish(mode)
-        meta = dict(method=mode, message=message, ticket=ticket)
+        meta = dict(method=mode, message=message, ticket=ticket, **execution)
         return json.dumps(meta, ensure_ascii=False).encode() + b"\n" + raw
 
 

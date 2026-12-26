@@ -4,6 +4,34 @@ from PIL import Image, ImageFilter
 
 DEFAULT_STRENGTH = "strong"
 
+def _contrast(y):
+    """Exact 5x5 local range. Each extremum separates into two linear passes."""
+    import numpy as np
+
+    def extrema(a, combine):
+        for axis in (0, 1):
+            src = a.swapaxes(0, axis)
+            dst = src.copy()
+            for shift in (1, 2):
+                combine(dst[shift:], src[:-shift], out=dst[shift:])
+                combine(dst[:-shift], src[shift:], out=dst[:-shift])
+            a = dst.swapaxes(0, axis)
+        return a
+
+    pixels = np.asarray(y)
+    return (extrema(pixels, np.maximum) - extrema(pixels, np.minimum)).astype(np.float32)
+
+
+def _clip_rgb(delta, rgb):
+    """Bound a common luminance offset without reducing millions of tiny arrays."""
+    import numpy as np
+
+    r, g, b = (rgb[:, :, i] for i in range(3))
+    low = np.minimum(np.minimum(r, g), b)
+    high = np.maximum(np.maximum(r, g), b)
+    np.clip(delta, -low, 255 - high, out=delta)
+
+
 def landscape(rgb, prediction, strength=DEFAULT_STRENGTH):
     """Fuse a 2x prediction with measured screenshot detail in luminance only.
 
@@ -21,9 +49,7 @@ def landscape(rgb, prediction, strength=DEFAULT_STRENGTH):
     arr = np.asarray(base, dtype=np.int16)
     # The local range comes exclusively from the input. The prediction cannot
     # raise its own confidence by adding texture to the sky.
-    lo = np.asarray(y.filter(ImageFilter.MinFilter(5)), dtype=np.float32)
-    hi = np.asarray(y.filter(ImageFilter.MaxFilter(5)), dtype=np.float32)
-    contrast = hi - lo
+    contrast = _contrast(y)
     texture = np.clip((contrast - 3) / 25, 0, 1)
     edge = np.clip((contrast - 65) / 90, 0, 1)
     delta = np.asarray(ai, dtype=np.float32) - np.asarray(y, dtype=np.float32)
@@ -38,7 +64,7 @@ def landscape(rgb, prediction, strength=DEFAULT_STRENGTH):
         amount = .94
     adj = np.clip(detail * amount, -limit, limit).round().astype(np.int16)
     # Apply identical offsets without clipping any individual colour channel.
-    np.clip(adj, -arr.min(axis=2), 255 - arr.max(axis=2), out=adj)
+    _clip_rgb(adj, arr)
     return Image.fromarray((arr + adj[:, :, None]).astype("uint8"))
 
 
@@ -72,5 +98,5 @@ def guided(base, enhanced, strength=DEFAULT_STRENGTH):
     gain = np.where(same, 1.7 if strong else 1.15, .44 if strong else .30)
     limit = np.minimum(29 if strong else 17, np.abs(signal) * gain)
     change = np.sign(delta) * np.minimum(np.abs(delta), np.floor(limit))
-    np.clip(change, -a.min(axis=2), 255 - a.max(axis=2), out=change)
+    _clip_rgb(change, a)
     return Image.fromarray((a + change[:, :, None]).astype("uint8"))

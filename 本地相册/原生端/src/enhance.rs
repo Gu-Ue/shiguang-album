@@ -77,12 +77,20 @@ fn unpack(data: &[u8]) -> Render {
     let err = "未收到完整的对比图";
     let n = data.iter().position(|x| *x == b'\n').ok_or(err)?;
     let meta: Value = serde_json::from_slice(&data[..n]).map_err(|_| err)?;
-    let label = match meta["method"].as_str() {
+    let mut label = match meta["method"].as_str() {
         Some("strong") => "C 细节加强".to_owned(),
         Some("balanced") => "B 自然增强".to_owned(),
         Some("basic") => format!("基础轻锐化  ·  {}", st(&meta["message"])),
         _ => return Err(err.into()),
     };
+    if meta["method"] != "basic" {
+        label.push_str(match meta["device"].as_str() {
+            Some("gpu") => "  ·  独显加速",
+            Some("cpu") => "  ·  CPU",
+            Some("cpu_retry") => "  ·  独显不可用，已切换 CPU",
+            _ => "",
+        });
+    }
     let png = &data[n + 1..];
     let (w, h) =
         image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
@@ -579,6 +587,27 @@ mod tests {
             click(&mut p, &mut images, "移除增强版");
             click(&mut p, &mut images, "确认移除增强版");
             assert_eq!(p.command.take().unwrap()["action"], "remove");
+        }
+    }
+    #[test]
+    fn reports_only_the_device_that_completed_processing() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(32, 16)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        for (device, suffix) in [
+            ("gpu", "独显加速"),
+            ("cpu", "CPU"),
+            ("cpu_retry", "已切换 CPU"),
+            ("", "细节加强"),
+        ] {
+            let mut packet = json!({"method":"strong","device":device})
+                .to_string()
+                .into_bytes();
+            packet.push(b'\n');
+            packet.extend(png.get_ref());
+            let (_, label, _) = unpack(&packet).unwrap();
+            assert!(label.starts_with("C 细节加强") && label.ends_with(suffix));
         }
     }
     #[test]

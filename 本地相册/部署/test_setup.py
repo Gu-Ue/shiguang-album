@@ -38,6 +38,19 @@ class SetupChecks(unittest.TestCase):
     def install(self):
         return s.install(self.root, self.kit, self.digest)
 
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_optional_gpu_never_requires_a_download_for_cpu_or_offline_kit(self):
+        with patch.object(s.subprocess, "run") as detect, patch.object(s, "run") as run:
+            detect.return_value.returncode = 1
+            s.setup_acceleration("python", self.app, {}, [])
+            detect.return_value.returncode = 0
+            s.setup_acceleration("python", self.app, {}, ["--no-index", "--find-links=.wheels"])
+            run.assert_not_called()
+            run.side_effect = s.subprocess.CalledProcessError(1, "pip")
+            s.setup_acceleration("python", self.app, {}, [])
+            self.assertIn("--no-deps", run.call_args.args[0])
+            self.assertFalse((self.app / "增强依赖").exists())
+
     def test_wrong_bundle(self):
         with self.assertRaises(ValueError):
             s.install(self.root, self.kit, "wrong")

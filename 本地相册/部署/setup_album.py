@@ -71,6 +71,31 @@ def validate(folder, kit):
     return app
 
 
+def setup_acceleration(python, app, env, source):
+    # DirectML and the CPU wheel both supply onnxruntime. Never mix their files.
+    if os.name != "nt":
+        return
+    probe = ("import sys; sys.path.insert(0, '.'); import scenery_gpu as g; "
+             "sys.exit(0 if g.select_device(g.adapters()) is not None else 1)")
+    try:
+        hardware = subprocess.run([python, "-I", "-B", "-c", probe], cwd=app, env=env,
+                                  capture_output=True, timeout=15)
+        if hardware.returncode:
+            return
+        if source and not any((app / ".wheels").glob("onnxruntime_directml-1.24.4-*.whl")):
+            print("离线包未附独显组件，画质增强将使用 CPU。")
+            return
+        run([python, "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
+             "--no-cache-dir", "--only-binary=:all:", "--no-deps", "--target", ".tmp/gpu",
+             *source, "onnxruntime-directml==1.24.4"], cwd=app, env=env, timeout=180)
+        run([python, "-I", "-B", "-c", "import sys;sys.path.insert(0,'.tmp/gpu');"
+             "import onnxruntime as ort;sys.exit(0 if 'DmlExecutionProvider' in ort.get_available_providers() else 1)"],
+            cwd=app, env=env, timeout=30)
+        (app / ".tmp/gpu").rename(app / "增强依赖")
+    except (OSError, subprocess.SubprocessError):
+        print("独显组件未就绪，画质增强将使用 CPU。")
+
+
 def setup_runtime(app):
     env = clean_env()
     tmp = app / ".tmp"
@@ -86,6 +111,7 @@ def setup_runtime(app):
         cwd=app, env=env)
     probe = subprocess.run([python, "-I", "-c", "import cv2, onnxruntime"], cwd=app, env=env,
                            capture_output=True)
+    setup_acceleration(python, app, env, source)
     if probe.returncode:
         print("视觉组件未就绪，仍可浏览照片。请检查 x64 Visual C++ 运行库与 Python 版本。")
 

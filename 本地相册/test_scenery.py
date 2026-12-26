@@ -6,6 +6,17 @@ from scenery import crisp, landscape
 
 
 class SceneTests(unittest.TestCase):
+    def test_separable_range_matches_rank_filters_including_edges(self):
+        from PIL import ImageFilter
+        import numpy as np
+        from scenery import _contrast
+
+        for size in ((1, 1), (2, 9), (53, 41), (448, 448)):
+            y = Image.effect_noise(size, 90)
+            expected = ImageChops.subtract(y.filter(ImageFilter.MaxFilter(5)),
+                                           y.filter(ImageFilter.MinFilter(5)))
+            np.testing.assert_array_equal(_contrast(y), np.asarray(expected))
+
     def test_no_detail_in_flat_sky(self):
         rgb = Image.new("RGB", (51, 29), "#6bb1de")
         guessed = Image.effect_noise((102, 58), 100).convert("RGB")

@@ -14,6 +14,8 @@ from concurrent.futures import CancelledError
 from time import monotonic
 
 UNAVAILABLE = 41
+NO_GPU = 52
+GPU_RETRY = 53
 
 if __name__ == "__main__":
     _job = json.loads(sys.argv[1])
@@ -140,6 +142,20 @@ def _render(rgb, region, engine, strength):
 
 
 def _child(job):
+    gpu = job.get("gpu", False)
+    device = None
+    if gpu:
+        try:
+            import scenery_gpu
+
+            if not (scenery_gpu.RUNTIME_DIR / "onnxruntime").is_dir():
+                return NO_GPU
+            device = scenery_gpu.select_device(scenery_gpu.adapters())
+            if device is None:
+                return NO_GPU
+            sys.path.insert(0, str(scenery_gpu.RUNTIME_DIR))
+        except Exception:
+            return GPU_RETRY
     src = Path(job["src"])
     rgb = _image(src, job["key"], job["version"])
     dest = Path(job["out"])
@@ -157,10 +173,15 @@ def _child(job):
         try:
             from scenery_model import Engine
 
-            engine = Engine(Path(job["model"]))
-        except (ImportError, OSError, ValueError, RuntimeError):
-            return UNAVAILABLE
-    image = _render(rgb, job["region"], engine, job["strength"])
+            engine = Engine(Path(job["model"]), device=device)
+        except Exception:
+            return GPU_RETRY if gpu else UNAVAILABLE
+    try:
+        image = _render(rgb, job["region"], engine, job["strength"])
+    except Exception:
+        if gpu:
+            return GPU_RETRY
+        raise
     if job.get("stage"):
         folder = Path(job["stage"])
         with (folder / "full.png").open("xb") as f:
@@ -190,7 +211,7 @@ def _child(job):
 
 
 def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENGTH, region=None, timeout=FULL_TIMEOUT,
-            pair=False, center=None, stage=None):
+            pair=False, center=None, stage=None, execution=None):
     """Return volatile PNG bytes, actual method and any fallback notice."""
     if stage is not None and (not pair or center is not None or region is not None):
         raise ValueError("只能保存整图")
@@ -207,14 +228,22 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
     use_model = weight.is_file()
     notice = "" if use_model else "模型未安装，已使用基础轻锐化"
     with tempfile.TemporaryDirectory(dir=Path(cache).absolute(), prefix="scenery-") as folder:
-        for method in [strength, "basic"] if use_model else ["basic"]:
-            dest = Path(folder) / (method + ".png")
+        # A fresh process isolates driver failures and keeps CPU inference on
+        # the existing runtime. Only one attempt can be running at any time.
+        attempts = [("basic", False)]
+        if use_model:
+            attempts.insert(0, (strength, False))
+            if os.name == "nt":
+                attempts.insert(0, (strength, True))
+        retry = False
+        for method, gpu in attempts:
+            dest = Path(folder) / ("gpu.png" if gpu else method + ".png")
             job = dict(
                 src=str(src),
                 key=key,
                 version=version,
                 out=str(dest),
-                model=str(weight) if method != "basic" else None,
+                model=str(weight) if method != "basic" else None, gpu=gpu,
                 strength=strength,
                 region=region, pair=pair, center=center, stage=str(stage) if stage else None,
             )
@@ -235,6 +264,13 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
                 _SLOT.run(start, cancel, remaining)
             except subprocess.CalledProcessError as e:
                 fv.check(src, key, version)
+                # Native driver faults can terminate Python without a traceback.
+                # Never retry bad input, disk failures or a partial saved output.
+                if gpu and (e.returncode not in ERRORS or e.returncode == MEMORY):
+                    if stage is not None and any(Path(stage).iterdir()):
+                        raise ValueError("增强文件写入中断，请重新预览") from e
+                    retry = e.returncode != NO_GPU
+                    continue
                 if e.returncode == UNAVAILABLE and method != "basic":
                     notice = "模型或运行环境不可用，已使用基础轻锐化"
                     continue
@@ -250,6 +286,8 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
             fv.check(src, key, version)
             if cancel.is_set():
                 raise CancelledError()
+            if execution is not None and method != "basic":
+                execution["device"] = "gpu" if gpu else ("cpu_retry" if retry else "cpu")
             return raw, method, notice
     raise RuntimeError("未生成预览")
 
