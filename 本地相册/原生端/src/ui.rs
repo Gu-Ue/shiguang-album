@@ -716,6 +716,9 @@ impl App {
                 u.painter().layout_no_wrap(s.clone(), FontId::proportional(13.), muted(u)).size().x
                     + 18. + gap
             });
+            if u.available_width()>636. && (!self.work.scope.is_empty() || self.mode!=All) {
+                crate::panels::badge(u,&name,self.aurora,false);
+            }
             // Preserve search, view and selection even for long mixed-script album names.
             let actions = if list || self.mode == Albums { 244. } else { 172. };
             let font = heading(if u.available_width() > 880. { 28. } else { 23. });

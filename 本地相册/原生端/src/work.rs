@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct Tools {
+    pub edited: bool,
     pub scope: String,
     pub rule: Value,
     pub running: bool,
@@ -423,7 +424,7 @@ impl App {
         if self.mode == Albums && !self.selecting {
             let mut clicked = None;
             u.horizontal_wrapped(|u| {
-                if u.button("＋ 新建相册").clicked() {
+                if u.add(primary(u,"＋ 新建相册",false)).clicked() {
                     self.work_open("新建相册");
                 }
                 if u.button("新建智能相册").clicked() {
@@ -557,8 +558,17 @@ impl App {
                 ScrollArea::vertical().id_salt("available-tags").max_height(84.).min_scrolled_height(34.).show(u,|u|{
                     u.horizontal_wrapped(|u|{
                         for tag in &self.work.tags {
-                            if u.add(Button::new(tag).truncate()).on_hover_text(tag).clicked(){
-                                self.dialog.text=tag.clone();
+                            let chosen=self.dialog.text.split([',','，']).any(|s|s.trim()==tag);
+                            let mut button=Button::new(tag).truncate().selected(chosen);
+                            if self.dialog.ids.len()==1 && self.index.get(&self.dialog.ids[0]).is_some_and(|&i|
+                                arr(&self.photos[i].notes["tags"]).iter().any(|x|x.as_str()==Some(tag))) {
+                                button=button.stroke(Stroke::new(1_f32,accent(u)));
+                            }
+                            if u.add(button).on_hover_text(tag).clicked(){
+                                let mut words=self.dialog.text.split([',','，']).map(str::trim)
+                                    .filter(|s| !s.is_empty() && *s!=tag).collect::<Vec<_>>();
+                                if !chosen {words.push(tag);}
+                                self.dialog.text=words.join("，");
                             }
                         }
                     });
@@ -569,9 +579,9 @@ impl App {
                 .filter(|s| !s.is_empty()).map(str::to_owned).collect();
             u.add_enabled_ui(!words.is_empty(),|u|{
                 u.horizontal(|u|{
-                    let size=vec2((u.available_width()-8.)/2.,36.);
+                    let size=vec2(((u.available_width()-8.)/2.).floor(),36.);
                     for t in ["添加标签","移除标签"]{
-                        if u.add_sized(size,Button::new(t)).clicked(){
+                        if u.add_sized(size,if t=="添加标签"{primary(u,t,false)}else{Button::new(t)}).clicked(){
                             self.work_edit("tags",json!(words),t=="移除标签");
                         }
                     }
@@ -580,52 +590,101 @@ impl App {
         });
         section(u,"备注",|u|{
             u.add(TextEdit::multiline(&mut self.dialog.extra).margin(Margin::symmetric(12,9))
-                .desired_rows(4).desired_width(u.available_width()-24.)
+                .desired_rows(if u.ctx().screen_rect().height()<645. {3} else {4}).desired_width(u.available_width()-24.)
                 .hint_text("输入备注，留空保存会清除原备注"));
-            if u.add_sized([u.available_width(),38.],primary(u,"保存备注",false)).clicked(){
-                self.work_edit("note",json!(self.dialog.extra),false);
+            if u.add_sized([u.available_width(),38.],Button::new("保存备注").stroke(Stroke::new(1_f32,accent(u)))).clicked(){
+                self.work_edit("note",json!(self.dialog.extra.trim()),false);
             }
         });
     }
     fn rating_tools(&mut self, u:&mut Ui) {
         u.spacing_mut().item_spacing.x=8.;
+        let tone=accent(u);
         section(u,"评分",|u|{
             u.horizontal(|u|{
-                u.spacing_mut().item_spacing.x=5.;
-                u.spacing_mut().button_padding.x=4.;
-                let size=vec2(((u.available_width()-98.)/5.).floor(),34.);
+                let current=self.dialog.editor.rating;
+                let gold=if u.visuals().dark_mode {Color32::from_rgb(255,199,98)} else {Color32::from_rgb(158,91,0)};
+                u.spacing_mut().item_spacing.x=3.;
+                let w=((u.available_width()-100.)/5.).floor().clamp(26.,43.);
                 for i in 1..=5 {
-                    if u.add_sized(size,Button::new(format!("{i} 星"))).clicked(){
-                        self.work_edit("rating",json!(i),false);
-                    }
+                    let active=current.is_some_and(|x|x>=i);
+                    let col=if active {gold} else {crate::ui::muted(u)};
+                    let label=format!("{i} 星");
+                    let star=RichText::new(if active {"\u{e735}"} else {"\u{e734}"}).size(23.).color(col);
+                    let b=u.add_sized([w,34.],Button::new(star).frame(false)).on_hover_text(&label);
+                    b.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label.clone()));
+                    if b.clicked(){self.work_edit("rating",json!(i),false);}
                 }
-                if u.add_sized([72.,34.],Button::new("清除评分")).clicked(){
+                u.spacing_mut().button_padding.x=4.;
+                if u.add_sized([76.,34.],Button::new("清除评分").frame(false)).clicked(){
                     self.work_edit("rating",json!(0),false);
                 }
             });
         });
         section(u,"整理标记",|u|{
-            for (field,on,off) in [("reject","待删","取消待删"),("hide","不进回忆","恢复回忆")] {
+            u.horizontal_wrapped(|u|{
+                let width=((u.available_width()-8.)/2.).floor().max(127.);
+                for (key,label,off,state) in [
+                    ("reject","待删","取消待删",self.dialog.editor.reject),
+                    ("hide","不进回忆","恢复回忆",self.dialog.editor.hide)
+                ] {
+                    let enabled=state==Some(true);
+                    let color=if key=="reject" {crate::panels::warning_color(u)} else {tone};
+                    let (r,response)=u.allocate_exact_size(vec2(width,37.),Sense::click());
+                    let action=if enabled {off} else {label};
+                    response.widget_info(||WidgetInfo::selected(WidgetType::Checkbox,true,enabled,action));
+                    let response=response.on_hover_text(if state.is_none() {"部分已标记，点击全部标记"}else{action});
+                    let p=u.painter();
+                    p.text(r.left_center()+vec2(4.,0.),Align2::LEFT_CENTER,label,FontId::proportional(16.),u.visuals().text_color());
+                    let center=r.right_center()-vec2(26.,0.);
+                    let track=Rect::from_center_size(center,vec2(40.,22.));
+                    let base=u.visuals().window_fill;
+                    p.rect_filled(track,11,if enabled {color} else {base.lerp_to_gamma(u.visuals().text_color(),0.29)});
+                    if response.hovered() {p.rect_stroke(track.expand(2.),13,Stroke::new(1_f32,color),StrokeKind::Inside);}
+                    let kn=if enabled&&u.visuals().dark_mode {base} else {Color32::WHITE};
+                    let dx=if state.is_none(){0.}else if enabled{9.}else{-9.};
+                    p.circle_filled(center+vec2(dx,0.),8.,kn);
+                    if state.is_none(){p.hline(center.x-4. ..= center.x+4.,center.y,Stroke::new(2_f32,Color32::DARK_GRAY));}
+                    if response.clicked(){self.work_edit(key,json!(!enabled),false);}
+                }
+            });
+        });
+
+        section(u,"资料分类",|u|{
+            for row in [&["自动","截屏","表情","文档"][..], &["票据","证件","生活照片"][..]] {
                 u.horizontal(|u|{
-                    let size=vec2((u.available_width()-8.)/2.,34.);
-                    for (text,flag) in [(on,true),(off,false)] {
-                        if u.add_sized(size,Button::new(text)).clicked(){self.work_edit(field,json!(flag),false);}
+                    let size=vec2(((u.available_width()+8.)/row.len() as f32-8.).floor(),34.);
+                    u.spacing_mut().button_padding.x=4.;
+                    for &t in row {
+                        let value=if t=="生活照片"{""}else{t};
+                        let active=self.dialog.editor.category.as_deref()==Some(value);
+                        let button=if active{primary(u,t,false)}else{Button::new(t)};
+                        let r=u.add_sized(size,button);
+                        if active {
+                            let col=if u.visuals().dark_mode {u.visuals().window_fill} else {Color32::WHITE};
+                            u.painter().text(r.rect.left_center()+vec2(11.,0.),Align2::CENTER_CENTER,"\u{e73e}",FontId::proportional(11.),col);
+                        }
+                        if r.clicked() && !active {self.work_edit("category",json!(value),false);}
                     }
                 });
             }
         });
-        section(u,"资料分类",|u|{
-            for row in [&["自动","截屏","表情","文档"][..], &["票据","证件","生活照片"][..]] {
-                u.horizontal(|u|{
-                    let size=vec2((u.available_width()+8.)/row.len() as f32-8.,34.);
-                    u.spacing_mut().button_padding.x=6.;
-                    for &t in row {
-                        if u.add_sized(size,Button::new(t)).clicked(){
-                            self.work_edit("category",json!(if t=="生活照片"{""}else{t}),false);
-                        }
-                    }
-                });
+    }
+
+
+    pub(crate) fn selection_preview(&mut self,u:&mut Ui,caption:&str) {
+        let n=self.dialog.ids.len().min(if u.available_width()>400.{3}else{1});
+        u.horizontal(|u|{
+            if n!=0 {
+                let (r,_)=u.allocate_exact_size(vec2(46.+(n-1) as f32*32.,46.),Sense::hover());
+                for (i,id) in self.dialog.ids.iter().take(n).enumerate().rev() {
+                    let pos=r.min+vec2(i as f32*32.,0.);
+                    let card=Rect::from_min_size(pos,Vec2::splat(46.));
+                    u.painter().rect_filled(card.expand(2.),16,u.visuals().window_fill);
+                    thumb(u,&mut self.images,id,card,None);
+                }
             }
+            u.add(Label::new(RichText::new(caption).strong()).wrap());
         });
     }
 
@@ -636,7 +695,7 @@ impl App {
             "最近操作" => self.history_panel(u),
             "新建相册" | "加入相册" => {
                 if k == "加入相册" {
-                    u.label(format!("已选 {count} 项 · 可重复加入不同相册"));
+                    self.selection_preview(u,&format!("已选 {count} 项 · 可重复加入不同相册"));
                     let mut selected = None;
                     u.horizontal_wrapped(|u| {
                         for t in &self.work.choices {
@@ -678,14 +737,23 @@ impl App {
                 u.weak("不移动原件。手机连上后可查看，电脑「连接手机 → Wi-Fi 备份」可允许手机同步相册。");
             }
             "标签与备注" => {
-                u.horizontal_wrapped(|u| {
+                let info=&self.dialog.editor;
+                u.horizontal(|u|{
+                    if let Some(id)=self.dialog.ids.first() {
+                        let (r,_)=u.allocate_exact_size(vec2(40.,40.),Sense::hover());
+                        thumb(u,&mut self.images,id,r,None);
+                    }
                     u.strong(format!("已选 {count} 项"));
-                    if count==1 {
+                    let summary=if count==1 {
                         let r=&self.photos[self.index[&self.dialog.ids[0]]].notes;
                         let tags=arr(&r["tags"]).iter().map(st).collect::<Vec<_>>().join(" · ");
-                        let tags=if tags.is_empty(){"无"} else {&tags};
-                        u.label(format!("当前标签  {tags}     评分  {} 星",n(&r["rating"])));
-                    }
+                        if tags.is_empty() {"暂无标签".to_owned()} else {tags}
+                    } else {"更改将应用到所选照片".to_owned()};
+                    let space=(u.available_width()-124.).max(48.);
+                    u.add_sized([space,28.],Label::new(summary.clone()).truncate().halign(Align::Min)).on_hover_text(summary);
+                    let status=if self.busy=="annotation" {"保存中…"} else {&info.status};
+                    let color=if status.starts_with("未保存") {crate::panels::warning_color(u)} else {accent(u)};
+                    u.add(Label::new(RichText::new(status).color(color)).truncate()).on_hover_text(status);
                 });
                 if u.available_width()>=652. {
                     u.spacing_mut().item_spacing.x=16.;
@@ -703,7 +771,7 @@ impl App {
                     let p = &self.photos[self.index[&self.dialog.ids[0]]];
                     u.label(format!("{}  ·  {}", p.date, p.source));
                 }
-                u.label(format!("修改 {count} 项的日期，保留各自时分秒。原件不变。"));
+                self.selection_preview(u,&format!("修改 {count} 项的日期，保留各自时分秒。原件不变。"));
                 input(u, &mut self.dialog.text, "年-月-日，例如 2026-05-15");
                 u.horizontal_wrapped(|u| {
                     if u.add_enabled(valid_iso_day(&self.dialog.text), primary(u,"保存日期",false))
@@ -783,7 +851,7 @@ impl App {
             }
             "导出" => {
                 let modes = ["去定位", "微信", "证件", "原图"];
-                u.label(format!("{count} 项 · 导出到本机 ZIP 文件"));
+                self.selection_preview(u,&format!("{count} 项 · 导出到本机 ZIP 文件"));
                 if let Some(i) = crate::ui::segments(u, &modes, self.dialog.option) {
                     self.dialog.option = i;
                 }
@@ -960,6 +1028,7 @@ impl App {
         let total=arr(&self.work.groups).len();
         let waiting=self.work.waiting.is_some_and(|t|t.elapsed().as_secs()<12);
         crate::ui::toolbar(u, |u| {
+            if u.available_width()>622. {crate::panels::badge(u,title,self.aurora,false);}
             u.label(RichText::new(title).font(crate::ui::heading(if u.available_width()>850. {28.}else{23.})));
             if !self.work.groups.is_null(){u.weak(format!("{total} 组"));}
             u.with_layout(Layout::right_to_left(Align::Center),|u|{
@@ -1199,6 +1268,105 @@ impl App {
         }
         if let Some(data) = request {
             self.work_call(data);
+        }
+    }
+}
+// Values common to all selected items. None means that the selection is mixed.
+#[derive(Default)]
+pub(crate) struct Editor {
+    rating: Option<usize>,
+    category: Option<String>,
+    reject: Option<bool>,
+    hide: Option<bool>,
+    pub status: String,
+}
+
+impl Editor {
+    fn selection<'a>(mut rows: impl Iterator<Item=&'a Value>) -> Self {
+        let Some(first)=rows.next() else {return Self::default()};
+        let category=|row:&Value|row["category"].as_str().unwrap_or("自动").to_owned();
+        let mut s=Self {
+            rating:Some(n(&first["rating"])),category:Some(category(first)),
+            reject:Some(flag(&first["reject"])),hide:Some(flag(&first["hide"])),status:String::new()
+        };
+        for row in rows {
+            s.rating=s.rating.filter(|r|*r==n(&row["rating"]));
+            s.reject=s.reject.filter(|v|*v==flag(&row["reject"]));
+            s.hide=s.hide.filter(|v|*v==flag(&row["hide"]));
+            if s.category.as_deref()!=Some(row["category"].as_str().unwrap_or("自动")) {s.category=None;}
+        }
+        s
+    }
+}
+
+// Mirror only acknowledged fields until the next authoritative library refresh.
+fn apply_note(notes:&mut Value, key:&str, value:&Value, remove:bool) {
+    if key=="category" && value=="自动" {
+        if let Some(map)=notes.as_object_mut(){map.remove(key);}
+    } else if key=="tags" {
+        let mut tags=arr(&notes[key]).to_vec();
+        for item in arr(value) {
+            if remove {tags.retain(|old|old!=item);}
+            else if !tags.contains(item) {tags.push(item.clone());}
+        }
+        notes[key]=Value::Array(tags);
+    } else {
+        notes[key]=value.clone();
+    }
+}
+
+#[test]
+fn editing_preserves_other_fields_and_distinguishes_mixed_values() {
+    let mut a=json!({"note":"草稿","tags":["风景"],"rating":4,"category":""});
+    let mut b=Value::Null;
+    let mixed=Editor::selection([&a,&b].into_iter());
+    assert_eq!(mixed.category,None);
+    assert_eq!(mixed.rating,None);
+    assert_eq!(mixed.hide,Some(false));
+    for notes in [&mut a,&mut b] {
+        apply_note(notes,"tags",&json!(["风景","旅行"]),false);
+        apply_note(notes,"tags",&json!(["旅行"]),true);
+        apply_note(notes,"rating",&json!(5),false);
+        apply_note(notes,"category",&json!("自动"),false);
+    }
+    let saved=Editor::selection([&a,&b].into_iter());
+    assert_eq!(saved.rating,Some(5));
+    assert_eq!(saved.category.as_deref(),Some("自动"));
+    assert_eq!(a["note"],"草稿");
+    assert_eq!(a["tags"],json!(["风景"]));
+    assert_eq!(a["tags"],b["tags"]);
+}
+
+impl App {
+    pub(crate) fn init_editor(&mut self) {
+        self.dialog.editor=Editor::selection(self.dialog.ids.iter()
+            .filter_map(|id|self.index.get(id).map(|i|&self.photos[*i].notes)));
+    }
+    pub fn annotation_saved(&mut self, mut v:Value) {
+        let edit=v["applied"].take();
+        let key=st(&edit["field"]);
+        let value=&edit["value"];
+        let remove=flag(&edit["remove"]);
+        if self.dialog.kind!="标签与备注" || edit["ids"]!=json!(self.dialog.ids) {
+            self.client.get("library");
+            return;
+        }
+        for id in &self.dialog.ids {
+            if let Some(&i)=self.index.get(id) {
+                apply_note(&mut self.photos[i].notes,&key,value,remove);
+            }
+        }
+        if key=="tags" {
+            if !remove {self.work.tags.extend(arr(value).iter().map(st));}
+            self.dialog.text.clear();
+        }
+        self.init_editor();
+        if v["change"]["token"].is_string() {
+            self.history.notify(&v["change"]);
+            self.dialog.editor.status="已保存".into();
+            self.work.edited=true;
+        } else {
+            self.dialog.editor.status="没有变化".into();
         }
     }
 }

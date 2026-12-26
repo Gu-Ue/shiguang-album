@@ -322,6 +322,7 @@ struct LayoutData {
 }
 #[derive(Default)]
 struct Dialog {
+    editor: work::Editor,
     cross: Value,
     phone_tab: usize,
     option: usize,
@@ -716,10 +717,13 @@ impl App {
                 }
             })
         }
+        let edited=std::mem::take(&mut self.work.edited) && same_album;
+        let top=self.layout.top;
         self.images.refresh_grid(same_album);
         self.work.reload=self.work.grouped();
         self.client.post("studio", json!({"action":"overview","client":"native"}));
         self.rebuild();
+        if edited {self.layout.jump=Some(top);}
     }
     fn order(&self) -> usize {
         self.sort
@@ -833,8 +837,13 @@ impl App {
                     return;
                 }
             }
-            self.busy = k.into();
-            self.client.post(k, b);
+            // Keep the backend version check above, but distinguish the reply
+            // from background studio status and overview requests.
+            let route=if k=="studio" && b["action"]=="edit" && self.dialog.kind=="标签与备注" {
+                "annotation"
+            } else {k};
+            self.busy = route.into();
+            self.client.post(route, b);
         }
     }
     fn phone_cmd(&mut self, action: &str) {
@@ -850,6 +859,10 @@ impl App {
             let v = match res {
                 Ok(v) => v,
                 Err(err) => {
+                    if op=="annotation" && self.dialog.kind=="标签与备注" {
+                        self.dialog.editor.status=format!("未保存 · {err}");
+                        continue;
+                    }
                     if op == "studio" && self.dialog.kind == "最近操作" && busy {
                         self.history.failed(err);
                         continue;
@@ -888,7 +901,7 @@ impl App {
                 "status" => {
                     if self.ready
                         && self.tour == 0
-                        && self.revision != v["revision"]
+                        && (self.work.edited || self.revision != v["revision"])
                         && !flag(&v["scanning"])
                         && self.view.is_none() && self.compare.is_none() && self.slides.is_none()
                         && !self.selecting
@@ -937,6 +950,7 @@ impl App {
                     self.say(if added {"已加入个人收藏"} else {"已取消收藏"});
                     self.until = Instant::now() + Duration::from_millis(1050);
                 }
+                "annotation" => self.annotation_saved(v),
                 "studio" => self.work_response(v),
                 "guide-video" => self.say("已打开演示视频"),
                 "similar" => self.show_similar(&v),

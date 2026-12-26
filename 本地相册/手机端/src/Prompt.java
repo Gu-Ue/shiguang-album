@@ -3,6 +3,9 @@ package org.shiguang.album;
 import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.drawable.*;
 import android.view.*;
 import android.widget.*;
@@ -38,17 +41,52 @@ final class Prompt extends AlertDialog.Builder {
       new int[]{m.muted&0x66ffffff,on,off});
  }
  private int accent(){return danger?m.warningColor:m.green;}
+ // Draw once with the dialog. No icon font or animation is needed.
+ static View badge(Main m,String label,boolean danger){
+  final int ink=danger?m.warningColor:m.green;
+  final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+  pen.setColor(ink);pen.setStyle(Paint.Style.STROKE);pen.setStrokeWidth(1.8f);
+  pen.setStrokeCap(Paint.Cap.ROUND);pen.setStrokeJoin(Paint.Join.ROUND);
+  final Path path=new Path();
+  if(danger){
+   path.moveTo(12,3);path.lineTo(22,20);path.lineTo(2,20);path.close();
+   path.moveTo(12,9);path.lineTo(12,13);path.moveTo(12,16);path.lineTo(12,16.1f);
+  }else if(label.contains("无线")||label.contains("连接")){
+   for(int r:new int[]{16,11,6})path.addArc(12-r,19-r,12+r,19+r,228,84);
+   path.addCircle(12,19,0.8f,Path.Direction.CW);
+  }else if(label.contains("搜索")){
+   path.addCircle(10,10,7,Path.Direction.CW);path.moveTo(15,15);path.lineTo(21,21);
+  }else if(label.contains("相册")){
+   path.addRoundRect(3,6,21,20,3,3,Path.Direction.CW);path.moveTo(7,3);path.lineTo(17,3);
+   path.moveTo(8,13);path.lineTo(16,13);path.moveTo(12,9);path.lineTo(12,17);
+  }else if(label.contains("保留")||label.contains("排除")||label.contains("标记")){
+   path.moveTo(5,21);path.lineTo(5,4);path.lineTo(19,4);path.lineTo(19,21);
+   path.lineTo(12,16);path.close();
+  }else if(label.contains("空间")||label.contains("核对")){
+   path.addCircle(12,12,9,Path.Direction.CW);path.moveTo(8,12);path.lineTo(11,15);path.lineTo(16,9);
+  }else{
+   for(int x:new int[]{3,14})for(int y:new int[]{3,14})path.addRoundRect(x,y,x+7,y+7,1.6f,1.6f,Path.Direction.CW);
+  }
+  View view=new View(m){
+   @Override protected void onDraw(Canvas canvas){
+    float scale=getWidth()/38f;canvas.save();canvas.scale(scale,scale);canvas.translate(7,7);
+    canvas.drawPath(path,pen);canvas.restore();
+   }
+  };
+  GradientDrawable tile=m.fill((ink&0xffffff)|0x1d000000,13);
+  if(m.aurora&&!danger){
+   tile.setOrientation(GradientDrawable.Orientation.TL_BR);
+   tile.setColors(new int[]{0x2e20b6fa,0x26a660fa});
+  }
+  view.setBackground(tile);view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+  return view;
+ }
+
  @Override public Prompt setTitle(CharSequence label){
   super.setTitle(label);
   LinearLayout header=m.row(false);header.setGravity(Gravity.CENTER_VERTICAL);
-  header.setPadding(m.dp(20),m.dp(19),m.dp(18),m.dp(11));
-  View mark=new View(m);
-  GradientDrawable stripe=m.fill(accent(),4);
-  if(m.aurora&&!danger){
-   stripe.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-   stripe.setColors(m.night?new int[]{0xff7de3ff,m.green,0xffcf92ff}:new int[]{0xff126ab6,m.green,0xff8739cb});
-  }
-  mark.setBackground(stripe);header.addView(mark,m.dp(4),m.dp(20));
+  header.setPadding(m.dp(20),m.dp(16),m.dp(18),m.dp(9));
+  header.addView(badge(m,label.toString(),danger),m.dp(36),m.dp(36));
   TextView title=m.text(label.toString(),19,danger?m.warningColor:m.fg,true);
   title.setPadding(m.dp(10),0,0,0);
   if(android.os.Build.VERSION.SDK_INT>=28)title.setAccessibilityHeading(true);

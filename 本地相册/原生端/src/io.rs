@@ -103,7 +103,15 @@ impl Client {
         thread::spawn(move || {
             let mut token = String::new();
             for (op, arg) in commands {
-                let result = api(&op, arg.as_ref(), &token);
+                let result = if op=="annotation" {
+                    api("studio",arg.as_ref(),&token).and_then(|mut v|{
+                        if !flag(&v["ok"]) || v["operation"]!="edit" {
+                            return Err("未收到保存确认，请刷新后核对".into());
+                        }
+                        v["applied"]=arg.unwrap_or_default();
+                        Ok(v)
+                    })
+                } else {api(&op, arg.as_ref(), &token)};
                 if op == "library" {
                     if let Ok(v) = &result {
                         token = st(&v["token"]);
