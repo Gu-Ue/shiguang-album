@@ -4,7 +4,7 @@ use crate::ui::{accent, muted};
 #[derive(Default, Clone, Copy)]
 pub struct Orientation { turns: usize, mirrored: bool }
 impl Orientation {
-    fn clockwise(&mut self) {
+    pub(super) fn clockwise(&mut self) {
         self.turns=(self.turns+if self.mirrored {3}else{1})%4;
     }
     fn size(self, size: Vec2) -> Vec2 {

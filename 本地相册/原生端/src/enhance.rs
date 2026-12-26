@@ -246,6 +246,7 @@ impl Preview {
             command: None,
         }
     }
+    pub(super) fn strength(mut self,strong:bool)->Self{self.strong=strong;self}
     pub(super) fn with_dimensions(mut self, dimensions: [usize; 2]) -> Self {
         self.dimensions = dimensions;
         self

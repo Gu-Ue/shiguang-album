@@ -1171,6 +1171,7 @@ impl App {
     }
     fn layout_scope(&self) -> Option<usize> {
         if self.mode != All {return None;}
+        if self.work.rule["assistantIds"].is_array(){return Some(0);}
         if !self.album.is_empty() || !self.folder.is_empty() || self.work.rule["album"].is_string()
             || self.work.info["smart"].get(&self.work.scope).is_some() {Some(1)}
         else if self.work.scope.is_empty() {Some(0)} else {None}

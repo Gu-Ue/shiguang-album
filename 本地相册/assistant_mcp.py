@@ -53,15 +53,19 @@ def validate(tool, args):
             valid = type(v) is bool
         else:
             valid = isinstance(v, str) and len(v) <= rule["maxLength"] and v.isprintable()
-        if not valid:
+        if not valid or ('enum' in rule and v not in rule['enum']) or (rule.get('minLength') and not v.strip()):
             raise ValueError("请检查条件或编号")
 
 
 class Server:
     def __init__(self, app, chat, stop, *, private=False, mobile=False):
+        import assistant_actions as actions
         self.app, self.chat, self.stop = app, chat, stop
         self.private, self.mobile = private, mobile
-        self.tools = {t["name"]: t for t in TOOLS if not (mobile and t["name"] == "propose_favorites")}
+        self.whole = chat.get("ids") is None
+        self.tools = {t["name"]: t for t in TOOLS+actions.EXTRA if not mobile or
+                      (t in TOOLS and t["name"]!="propose_favorites") or t["name"] in actions.MOBILE}
+        self.ui=[]
         self.stage = 0
         self.trace = []
         self.focus = None
@@ -105,7 +109,7 @@ class Server:
                 content = self.invoke(name,args)
                 result = dict(content=[dict(type="text",text=json.dumps(content,ensure_ascii=False))],isError=False)
                 self.trace.append(name)
-            except (ValueError, KeyError, OSError, TypeError):
+            except (ValueError, KeyError, OSError, TypeError, IndexError, StopIteration):
                 result = dict(content=[dict(type="text",text="条件无效、没有候选或范围已变化，请调整后再试。")],isError=True)
         else:
             return error(-32601,"Method not found")
@@ -139,6 +143,7 @@ class Server:
                     and (self.private or desk.shareable(app.INDEX[k]))}
 
     def invoke(self, name, a):
+        import assistant_actions as actions
         import assistant_desk as desk
         from assistant_selection import Selection, TOPICS
         import books, insights
@@ -146,6 +151,8 @@ class Server:
         items = self.allowed()
         stars = set(self.app.favorite_ids())
         rows = [r for r in chat["rows"] if r["id"] in items and items[r["id"]]["version"] == r["version"]]
+        if name in actions.NAMES:
+            return actions.invoke(self,name,a,items,rows)
         if name == "album_stats":
             return dict(照片=len(items),收藏=len(stars.intersection(items)),候选=len(rows),
                         截图=sum(desk.screenshot(r) for r in items.values()))
@@ -154,6 +161,9 @@ class Server:
             return dict(相册=[dict(名称=title if self.private else f"相册{i+1}",数量=n)
                           for i,(title,n) in enumerate((x for x in entries if x[1])) if i<40])
         if name == "search_photos":
+            if a.get("reset"):chat.pop("subset",None)
+            self.ui=[]
+            chat["plan"]=None
             prev = chat["filters"]
             f = Selection([]).filters() if a.get("reset") or not prev else dict(prev)
             f["excluded"] = prev.get("excluded",[])
@@ -206,10 +216,11 @@ class Server:
             if group:
                 chat["rows"]=[dict(id=k,version=items[k]["version"],topics=[],reason="画面相近",
                                     year=0) for k in group[:80]]
-                chat["proposal"]=""
+                chat.update(proposal="",plan=None,subset=group[:80])
             return dict(相似组照片数=len(group))
         if name in ("propose_album","propose_favorites"):
             chat["rows"]=rows
+            chat["plan"]=None
         if name=="propose_album":
             chat["title"]=books.title(a["title"])
             chat["proposal"]="album"
@@ -221,6 +232,7 @@ class Server:
 # Optional standard stdio client bridge. Only a live, per-scope desktop grant works.
 class Grant:
     def __init__(self, desk):
+        import assistant_actions as actions
         from copy import deepcopy
         self.token=secrets.token_urlsafe(32)
         self.until=monotonic()+600
@@ -229,7 +241,7 @@ class Grant:
         self.lock=Lock()
         chat=deepcopy(desk.chats[0])
         self.server=Server(desk.app,chat,Event())
-        chat["ids"]=list(self.server.allowed())
+        chat["ids"]=list(self.server.allowed())+list(actions.videos(self.server))
 
     def exchange(self, body):
         if monotonic()>=self.until or not secrets.compare_digest(self.token,body.get('token','')):

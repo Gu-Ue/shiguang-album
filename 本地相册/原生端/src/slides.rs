@@ -84,7 +84,7 @@ impl App {
             || self.tour != 0
             || !self.busy.is_empty()
             || !self.dialog.kind.is_empty()
-            || !self.photo_list()
+            || (!self.photo_list() && self.mode != Assistant)
             || self.view.is_some()
             || self.compare.is_some()
             || self.slides.is_some()

@@ -65,11 +65,13 @@ final class AlbumAssistant {
   action("历史",this::history);
   action("重新连接",this::connect);
   status=m.text("",13,m.muted,false);m.pad(status,4,6);body.addView(status);
-  feed=m.row(true);feed.setGravity(Gravity.TOP);
+  status.setBackground(m.fill(m.pale,14));status.setTextColor(m.green);m.pad(status,10,7);
+  feed=m.row(true);feed.setGravity(Gravity.TOP);m.pad(feed,2,6);
   scroller=new ScrollView(m);scroller.addView(feed);m.add(body,scroller,-1,0,1,0);
   input=new EditText(m);m.styleInput(input,"问助手，或输入选片条件");
   input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});
-  input.setText(m.vault.pref.getString(draftKey,""));body.addView(input);
+  input.setText(m.vault.pref.getString(draftKey,""));input.setBackground(m.fill(m.surface,20));
+  m.pad(input,15,11);input.setMaxLines(3);m.add(body,input,-1,-2,0,3);
   LinearLayout bottom=m.row(false);body.addView(bottom);
   send=m.button("发送",true,()->ask(true));
   local=m.button("本机选片",false,()->ask(false));
@@ -91,13 +93,33 @@ final class AlbumAssistant {
  void line(String label,boolean emph){
   TextView t=m.text(label,emph?16:14,emph?m.fg:m.muted,emph);m.pad(t,5,8);t.setTextIsSelectable(true);feed.addView(t);
  }
+ void welcome(){
+  LinearLayout hero=m.row(true);hero.setBackground(m.fill(m.surface,24));m.pad(hero,14,18);
+  TextView mark=m.text("✦",25,m.green,true);mark.setGravity(Gravity.CENTER);hero.addView(mark);
+  TextView title=m.text("想找哪段回忆？",21,m.fg,true);title.setGravity(Gravity.CENTER);hero.addView(title);
+  TextView sub=m.text("点选一句话，修改后再发送",13,m.muted,false);
+  sub.setGravity(Gravity.CENTER);m.pad(sub,0,8);hero.addView(sub);
+  for(String s:new String[]{"找去年海边的日落，最多 12 张","优选照片","往年今日"}){
+   TextView card=m.button(s,false,()->{input.setText(s);input.setSelection(s.length());input.requestFocus();});
+   card.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);m.pad(card,14,10);card.setBackground(m.fill(m.pale,16));
+   m.add(hero,card,-1,-2,0,3);
+  }
+  feed.addView(hero);
+ }
+ void bubble(String text,boolean mine){
+  LinearLayout outer=m.row(false);outer.setGravity(mine?Gravity.END:Gravity.START);m.pad(outer,3,6);
+  TextView msg=m.text(text,15,mine?m.accentInk:m.fg,false);
+  msg.setMaxWidth((int)(m.getResources().getDisplayMetrics().widthPixels*.78));
+  msg.setTextIsSelectable(true);msg.setBackground(m.fill(mine?m.green:m.surface,18));
+  m.pad(msg,14,11);outer.addView(msg);feed.addView(outer);
+ }
  void show(){
   dialog.setContentView(body);
   dialog.setOnDismissListener(d->{if(busy||waiting)cancel();});
   dialog.show();Window win=dialog.getWindow();
   if(win!=null){win.setLayout(-1,-1);win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}
-  line("先在电脑「连接手机 → Wi-Fi 备份」给本机开启助手权限。仅同一局域网内可用。",false);
-  line("试试「去年海边日落，排除截图，最多 12 张」。没有对话模型时用本机选片。",false);
+  welcome();
+  line("在电脑「连接手机 → Wi-Fi 备份」开启助手权限，仅限同一局域网。",false);
   opening=!scope.equals("resume");connect();
  }
  void connect(){
@@ -114,7 +136,7 @@ final class AlbumAssistant {
   String text=input.getText().toString().trim();
   if(text.isEmpty()||busy||waiting)return;
   if(sid.isEmpty()){m.toast("请先重新连接电脑");return;}
-  request(obj("action",chat?"chat":"ask","text",text));
+  request(obj("action","chat","offline",!chat,"text",text));
  }
  void cancel(){
   sequence++;waiting=false;enabled(true);
@@ -218,13 +240,20 @@ final class AlbumAssistant {
   feed.removeAllViews();
   status.setText(c.optString("label")+" · "+result.optString("model")+" "+result.optString("endpoint"));
   JSONArray turns=c.optJSONArray("turns"),photos=c.optJSONArray("rows"),removed=c.optJSONArray("omitted");
-  if(turns.length()==0)line("试试「统计照片」「去年海边的日落」「缩到 12 张」或「打开第 2 张」。自由聊天需电脑授权模型。",false);
+  if(turns.length()==0)welcome();
   for(int i=0;i<turns.length();i++){
    JSONObject t=turns.optJSONObject(i);
-   line("你  ·  "+t.optString("text"),true);
-   if(t.has("tools"))line("工具  ·  "+t.optJSONArray("tools").toString().replace("\"",""),false);
-   line(t.optString("reply"),false);
+   bubble(t.optString("text"),true);
+   JSONArray tools=t.optJSONArray("tools");
+   StringBuilder caption=new StringBuilder("✦  时光助手");
+   if(tools!=null)for(int j=0;j<tools.length();j++)caption.append("  ·  ").append(tools.optString(j));
+   TextView meta=m.text(caption.toString(),12,m.green,true);m.pad(meta,5,3);feed.addView(meta);
+   bubble(t.optString("reply"),false);
    if(!t.optString("delta").isEmpty())line(t.optString("delta"),false);
+  }
+  if(turns.length()>0){
+   View last=feed.getChildAt(Math.max(0,feed.getChildCount()-3));
+   scroller.post(()->{if(current==result)scroller.scrollTo(0,last.getTop());});
   }
   if(photos.length()==0)return;
   line(result.optString("conditions"),true);
@@ -238,7 +267,9 @@ final class AlbumAssistant {
    if(photo==null||!photo.key().equals(photo.tag+"-"+p.optString("version"))){missing++;continue;}
    if(!omit.contains(id))picked.add(id);
    LinearLayout row=m.row(false);
+   row.setBackground(m.fill(m.surface,16));m.pad(row,4,6);
    ImageView preview=new ImageView(m);preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+   preview.setBackground(m.fill(m.pale,12));preview.setClipToOutline(true);
    m.add(row,preview,m.dp(92),m.dp(76),0,4);
    m.requestPreview(photo,true,()->dialog.isShowing()&&result==current,preview::setImageBitmap);
    Runnable showPhoto=()->{
@@ -257,7 +288,7 @@ final class AlbumAssistant {
    });
    toggle.setEnabled(!saved);m.add(row,toggle,0,-2,1,2);
    if(!saved)row.addView(m.button("排除",false,()->request(obj("action","exclude","id",id))));
-   feed.addView(row);
+   m.add(feed,row,-1,-2,0,3);
   }
   if(missing>0){line("部分预览已变化，请更新预览后再核对。",false);return;}
   if(saved){line("已建相册 · "+c.optString("saved"),true);return;}

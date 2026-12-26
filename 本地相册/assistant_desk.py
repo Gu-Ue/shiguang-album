@@ -94,6 +94,9 @@ def find(app, chat, stop):
     filters = chat['filters']
     topics = filters['topics']
     scope = chat['ids']
+    if chat.get('subset') is not None:
+        allowed=set(scope) if scope is not None else None
+        scope=[k for k in chat['subset'] if allowed is None or k in allowed]
     with app.LOCK:
         if not app.READY or app.SCANNING:
             raise ValueError("图库正在更新，请稍后重试")
@@ -185,6 +188,10 @@ class Desk:
         self.chats = json.loads(_protect(self.path.read_bytes(), True)) if self.path.exists() else []
         if not self.chats:
             self.chats = [fresh(provider=self.store.active)]
+        elif (not mobile and self.store.active and not self.chats[0].get('provider')
+              and not any(c.get('provider') == self.store.active for c in self.chats)
+              and len(self.chats) < 40):
+            self.chats.insert(0, fresh(provider=self.store.active))
         self.lock = Lock()
         self.stop = Event()
         self.review = None
@@ -229,7 +236,7 @@ class Desk:
         chat = self.chats[0]
         summary = [{k: r[k] for k in ('sid', 'label', 'saved')} | dict(
             name=r['title'] or r['draft'][:32] or '新对话') for r in self.chats]
-        visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters','album_members')}
+        visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters','album_members','subset')}
         visible['omitted'] = sorted(set(chat['omitted']) & {r['id'] for r in chat['rows']})
         import assistant_local
         return dict(chat=visible,localModel=assistant_local.available(),
@@ -346,6 +353,9 @@ class Desk:
         chat = chats[0]
         if b.get('sid') != chat['sid']:
             raise ValueError('对话已切换，请重新载入')
+        if action in ('batch_state','stop_batch') and not self.mobile:
+            import assistant_actions
+            return assistant_actions.batch_state(self,chat,b)
         if action=='keep_results' and self.turn:
             turn,self.turn=self.turn,None
             return turn.keep(self,b)
@@ -356,9 +366,15 @@ class Desk:
             return self.approve(b, chats)
         self.store.cancel()
         self.review = self.turn = None
-        if action in ('chat','confirm_favorites') and self.grant:
+        if action in ('chat','confirm_favorites','confirm_plan','dismiss_plan') and self.grant:
             self.grant.server.stop.set()
             self.grant=None
+        if action=='confirm_plan' and not self.mobile:
+            import assistant_actions
+            return assistant_actions.confirm(self,chats,b)
+        if action=='dismiss_plan' and not self.mobile:
+            chat.update(plan=None,proposal='')
+            return self.commit(chats)
         if action=='probe' and not self.mobile:
             import assistant_chat
             return assistant_chat.probe(self,b)
@@ -377,10 +393,17 @@ class Desk:
                     draft=session.server.chat
                     for k in ('rows','filters','title','proposal','album_members'):
                         chat[k]=deepcopy(draft.get(k,'')) if k=='proposal' else deepcopy(draft.get(k,[]))
-                    self.candidates(chat)
+                    for k in ('plan','subset'):
+                        chat[k]=deepcopy(draft.get(k))
+                    if any(r.get('video') for r in chat['rows']):
+                        import assistant_actions
+                        clips=assistant_actions.videos(session.server)
+                        if any(r['id'] not in clips or clips[r['id']]['version']!=r['version'] for r in chat['rows']):
+                            raise ValueError('视频不在当前范围')
+                    else:self.candidates(chat)
                     chat['turns'].append(dict(text='接收本次 MCP 选片',reply='请核对本机候选，尚未写入。'))
                 self.grant=None
-                return self.commit(chats,focus=session.server.focus)
+                return self.commit(chats,focus=session.server.focus,ui=session.server.ui)
             if action=='grant' and chat['saved']:
                 raise ValueError('已成册，请新建对话')
             if self.grant:self.grant.server.stop.set()
@@ -437,6 +460,10 @@ class Desk:
             other = next((x for x in chats if x['sid'] == b['id']), None)
             if not other:
                 raise ValueError('对话已删除')
+            if action=='erase' and getattr(self,'batch_sid',None)==other['sid']:
+                self.batch_stop.set()
+                self.batch_images=[]
+                self.batch_sid=None
             chats.remove(other)
             if action == 'resume':
                 chats.insert(0, other)
@@ -474,7 +501,7 @@ class Desk:
         elif action in ('ask', 'exclude'):
             if chat['saved']:
                 raise ValueError('已成册，请新建对话')
-            chat['proposal']=''
+            chat.update(proposal='',plan=None)
             s = Selection.resume([], chat['filters'])
             if action == 'ask':
                 text = b['text']
@@ -514,6 +541,7 @@ class Desk:
             ids = b['ids']
             if not isinstance(ids, list) or not set(ids) <= {r['id'] for r in chat['rows']}:
                 raise ValueError('请重新检查候选')
+            if chat.get('proposal')=='plan':chat.update(plan=None,proposal='')
             outside = set(chat['omitted']) - {r['id'] for r in chat['rows']}
             chat['omitted'] = sorted(set(ids) | outside)
             chat['title'] = books.title(b['title'])

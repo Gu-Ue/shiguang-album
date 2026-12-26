@@ -295,10 +295,24 @@ def request_json(item, text, connected=None, timeout=30):
             connected(conn.sock)
         conn.request("POST", url.path, text.encode(), headers)
         res = conn.getresponse()
-        if res.status in (401, 403):
-            raise ValueError("鉴权失败，请检查凭据")
         if res.status != 200:
-            raise ValueError("服务未接受请求，未跳转或重试")
+            status = res.status
+            hint = {400:"请求格式不兼容",401:"凭据无效或已过期",403:"服务拒绝访问",
+                    404:"接口或模型不存在",405:"接口不支持此方法",413:"请求过大",
+                    422:"参数不兼容",429:"请求过多或额度不足"}.get(status,
+                    "服务暂时不可用" if status >= 500 else "服务未接受请求")
+            # Remote diagnostics can echo credentials, prompts and paths. Never display them.
+            if status in (400, 404, 422):
+                try:
+                    error = json.loads(res.read(4096)).get('error')
+                    message = error.get('message','') if isinstance(error,dict) else error
+                    for field in ('max_output_tokens','instructions','stream','temperature','store','tools','input','model'):
+                        if isinstance(message,str) and re.search(r'\b'+field+r'\b',message,re.I):
+                            hint += "，请核对 " + field
+                            break
+                except (ValueError, AttributeError, OSError, http.client.HTTPException, RecursionError):
+                    pass
+            raise ValueError(f"HTTP {status}，{hint}，未自动重试")
         raw = res.read(131073)
         if len(raw) > 131072:
             raise ValueError("返回内容过大")

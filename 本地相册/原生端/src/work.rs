@@ -63,6 +63,7 @@ impl Tools {
             return true;
         }
         let rule = &self.rule;
+        if let Some(keys)=rule["assistantIds"].as_array(){return keys.iter().any(|k|*k==p.id);}
         let r = &p.notes;
         let day = p.date.get(..10).unwrap_or("");
         for (key, field) in [("album", "albums"), ("tag", "tags")] {
