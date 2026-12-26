@@ -8,6 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PC = """album_batch app books catalog cross_review face_worker file_versions import_checks
+fidelity scenery scenery_model scenery_worker scenery_preview
 insights organizer_history people phone_control places recovery studio trash_cleanup
 visual_search wireless standby 一键同步 相册备份""".split()
 PHONE = "audit bridge build compact documents previews".split()

@@ -54,6 +54,7 @@ impl App {
         self.return_id = id;
     }
     pub fn close_view(&mut self) {
+        self.enhance = None;
         self.stop_player();
         self.images.clear_large();
         self.view = None;
@@ -90,6 +91,15 @@ impl App {
         let j = self.view.unwrap();
         let idx = self.filtered[j];
         let p = &self.photos[idx];
+        if let Some(panel) = self.enhance.as_mut() {
+            if !panel.matches(p) || panel.show(c, &mut self.images, &self.preview_token) {
+                self.enhance = None;
+                c.request_repaint();
+            }
+            return;
+        }
+        let can_enhance = enhance::supported(p);
+        let preview_version = p.version.clone();
         let id = p.id.clone();
         let video = p.video;
         let name = p.name.clone();
@@ -600,8 +610,17 @@ impl App {
                 }
                 if !self.sample {
                     controls(u, &mut next);
-                    let z =
-                        Rect::from_center_size(r.center_bottom() - vec2(0., 30.), vec2(181., 44.));
+                    let shift = if can_enhance { 54. } else { 0. };
+                    let z = Rect::from_center_size(r.center_bottom() - vec2(shift, 30.), vec2(181., 44.));
+                    if can_enhance {
+                        let at = Rect::from_center_size(z.center() + vec2(224., 0.), vec2(96.,34.));
+                        let button = u.put(at, Button::new("画质增强")).on_hover_text("风景截图 · 仅本机预览");
+                        self.mark("画质增强",button.rect);
+                        if button.clicked() {
+                            self.enhance = Some(enhance::Preview::new(photo_id.clone(), preview_version.clone(), self.scenery_model));
+                            c.request_repaint();
+                        }
+                    }
                     self.mark("预览", z);
                     // Discrete buttons leave the photograph visible in each gap.
                 for (dx,label,help,active) in [

@@ -23,6 +23,7 @@ mod aurora;
 mod motion;
 mod mosaic;
 mod viewer;
+mod enhance;
 mod video_host;
 mod media_foundation;
 mod native_video;
@@ -406,6 +407,9 @@ struct App {
     last: Instant,
     phone_at: Instant,
     view: Option<usize>,
+    enhance: Option<enhance::Preview>,
+    preview_token: String,
+    scenery_model: bool,
     return_id: Option<String>,
     return_mark: Option<(usize, Instant)>,
     orientation: viewer::Orientation,
@@ -551,6 +555,9 @@ impl App {
             last: now,
             phone_at: now,
             view: None,
+            enhance: None,
+            preview_token: String::new(),
+            scenery_model: false,
             return_id: None,
             return_mark: None,
             orientation: Default::default(),
@@ -693,6 +700,8 @@ impl App {
         if !flag(&v["ready"]) {
             return;
         }
+        self.preview_token = st(&v["token"]);
+        self.scenery_model = flag(&v["sceneryModel"]);
         let root = st(&v["root"]);
         let same_album = !root.is_empty() && self.root == root;
         self.root = root;

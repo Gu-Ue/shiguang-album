@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 
 import file_versions as fv
 from fidelity import OneAtATime, bicubic, tiled
-from scenery import crisp, landscape, guided
+from scenery import DEFAULT_STRENGTH, crisp, landscape, guided
 
 
 _SLOT = OneAtATime()
@@ -89,6 +89,11 @@ def _child(job):
     src = Path(job["src"])
     rgb = _image(src, job["key"], job["version"])
     dest = Path(job["out"])
+    if job.get("center") is not None:
+        def start(size, at):
+            return max(0, min(size - 160, round(at * size) - 80))
+        x, y = map(start, rgb.size, job["center"])
+        job["region"] = (x, y, min(x + 160, rgb.width), min(y + 160, rgb.height))
     x, y, r, b = _box(rgb.size, job["region"])
     required = (r - x) * (b - y) * 16 + 1048576
     if shutil.disk_usage(dest.parent).free < required:
@@ -96,12 +101,31 @@ def _child(job):
     engine = None
     if job["model"]:
         try:
+            # The PC launcher carries its optional search runtime alongside the app.
+            # A fresh worker does not inherit the parent's sys.path or DLL handles.
+            deps = Path(__file__).resolve().parent / "数据" / "搜索依赖"
+            if os.name == "nt" and (deps / "onnxruntime").is_dir():
+                import ctypes
+
+                system = Path(os.environ["SystemRoot"]) / "System32"
+                dlls = [ctypes.WinDLL(str(system / name)) for name in (
+                    "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"
+                )]
+                sys.path.insert(0, str(deps))
             from scenery_model import Engine
 
             engine = Engine(Path(job["model"]))
         except (ImportError, OSError, ValueError, RuntimeError):
             return UNAVAILABLE
     image = _render(rgb, job["region"], engine, job["strength"])
+    if job.get("pair"):
+        image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        base = bicubic(rgb.crop((x, y, r, b)))
+        base.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        pair = Image.new("RGB", (image.width * 2, image.height))
+        pair.paste(base)
+        pair.paste(image, (image.width, 0))
+        image = pair
     fv.check(src, job["key"], job["version"])
     if shutil.disk_usage(dest.parent).free < required:
         return NO_SPACE
@@ -110,7 +134,8 @@ def _child(job):
     return 0
 
 
-def preview(src, key, version, cache, models, cancel, *, strength="balanced", region=None, timeout=180):
+def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENGTH, region=None, timeout=180,
+            pair=False, center=None):
     """Return volatile PNG bytes, actual method and any fallback notice."""
     if strength not in ("balanced", "strong"):
         raise ValueError("未知增强强度")
@@ -134,7 +159,7 @@ def preview(src, key, version, cache, models, cancel, *, strength="balanced", re
                 out=str(dest),
                 model=str(weight) if method != "basic" else None,
                 strength=strength,
-                region=region,
+                region=region, pair=pair, center=center,
             )
 
             def start():

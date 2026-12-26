@@ -23,7 +23,7 @@ pub fn base() -> PathBuf {
 pub fn prefs() -> PathBuf {
     base().join("原生端/preferences.json")
 }
-fn connect(path: &str, post: Option<&Value>, token: &str) -> std::io::Result<TcpStream> {
+pub(super) fn connect(path: &str, post: Option<&Value>, token: &str) -> std::io::Result<TcpStream> {
     let mut s = TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], 18764)),
         Duration::from_millis(180),

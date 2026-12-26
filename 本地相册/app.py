@@ -595,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
                     page=list(itertools.islice(INDEX.values(),offset,offset+limit))
                     result=dict(revision=REVISION,ready=READY,scanning=SCANNING,total=len(INDEX),
                                 items=[{k:v for k,v in x.items() if k not in ('priorVersions','favoriteKey','sha256','stableTag')} for x in page])
-                    if not offset:result.update(token=TOKEN,documents=document_ids(),favorites=favorite_ids(),guideVideo=guide_available(),root=str(ROOT),missing=__import__("insights").check(DATA))
+                    if not offset:result.update(token=TOKEN,sceneryModel=(DATA/'models'/'realesr-general-x4v3.pth').is_file(),documents=document_ids(),favorites=favorite_ids(),guideVideo=guide_available(),root=str(ROOT),missing=__import__("insights").check(DATA))
                 return self.send_json(result)
             if path == '/api/trash':
                 return self.send_json(album_batch.trash_entries(TRASH))
@@ -664,6 +664,9 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
+            if self.path=='/api/scenery-preview':
+                import scenery_preview
+                return scenery_preview.serve(sys.modules[__name__],self,body)
             if self.path=='/api/studio':
                 import studio
                 with LOCK:

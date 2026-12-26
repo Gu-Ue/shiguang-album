@@ -2,7 +2,9 @@
 from PIL import Image, ImageFilter
 
 
-def landscape(rgb, prediction, strength="balanced"):
+DEFAULT_STRENGTH = "strong"
+
+def landscape(rgb, prediction, strength=DEFAULT_STRENGTH):
     """Fuse a 2x prediction with measured screenshot detail in luminance only.
 
     Accept an already aligned prediction. Keep the screenshot's chroma and
@@ -46,7 +48,7 @@ def crisp(rgb):
         ImageFilter.UnsharpMask(radius=1.5, percent=82, threshold=4))
 
 
-def guided(base, enhanced, strength="balanced"):
+def guided(base, enhanced, strength=DEFAULT_STRENGTH):
     """Reduce changes that erase or reverse local brightness contrast.
 
     Use the original screenshot as evidence. The proposed change is strongest

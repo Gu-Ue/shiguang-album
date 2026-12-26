@@ -1,0 +1,70 @@
+"""Local PC-only comparisons. Requests contain catalog identities, never paths."""
+from concurrent.futures import CancelledError
+import json
+import math
+import re
+import select
+import socket
+
+import scenery_worker as worker
+
+
+class Disconnected:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def is_set(self):
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(
+                1, socket.MSG_PEEK
+            )
+        except OSError:
+            return True
+
+
+def compare(app, body, cancel):
+    if not isinstance(body, dict) or body.keys() - {"id", "version", "strength", "center"}:
+        raise ValueError("无效的预览请求")
+    key, stamp = body.get("id"), body.get("version")
+    center = body.get("center", [.5, .5])
+    if center is not None and (
+        not isinstance(center, list) or len(center) != 2
+        or any(type(x) not in (int, float) or not 0 <= x <= 1 or not math.isfinite(x) for x in center)
+    ):
+        raise ValueError("请选择照片内的区域")
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{24}", key):
+        raise ValueError("请选择单张照片")
+    if not isinstance(stamp, str) or not re.fullmatch("[a-f0-9]{32}", stamp):
+        raise ValueError("请刷新相册后重试")
+    with app.LOCK:
+        if not app.READY or app.SCANNING:
+            raise ValueError("正在扫描，请稍候")
+        item, path = app.checked_item(key, stamp)
+        if item["video"] or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+            raise ValueError("仅支持 JPEG、PNG 和 WebP 照片")
+    raw, mode, message = worker.preview(
+        path, key, stamp, app.DATA, app.DATA / "models", cancel,
+        strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True,
+        center=center, timeout=360,
+    )
+    with app.LOCK:
+        if app.checked_item(key, stamp)[1] != path:
+            raise ValueError("原图已变动，请刷新后重试")
+    return json.dumps(dict(method=mode, message=message), ensure_ascii=False).encode() + b"\n" + raw
+
+
+def serve(app, handler, body):
+    try:
+        packet = compare(app, body, Disconnected(handler.connection))
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/octet-stream")
+        handler.send_header("Content-Length", str(len(packet)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(packet)
+    except (CancelledError, ConnectionError):
+        return
+    except (ValueError, TimeoutError, RuntimeError) as exc:
+        handler.send_json(dict(error=str(exc)), 400)
+    except OSError:
+        handler.send_json(dict(error="请检查原图及临时空间"), 400)
