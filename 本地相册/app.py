@@ -64,28 +64,61 @@ CLOSED_AT=None
 STARTED=time.monotonic()
 TRANSCODERS=set()
 
+def keep_backend(standby, mobile):
+    # sys.modules contains modules even while another thread is importing them.
+    # Wait for initialization on a later tick, outside the catalog lock.
+    module = sys.modules.get("phone_control")
+    if READY and module is None and (standby.folder() / "standby-request.json").is_file():
+        import phone_control as module
+    hub = getattr(module, "hub", None)
+    if module is not None and hub is None:
+        return True
+    if hub is not None and READY and hub.tick(REVISION):
+        return True
+    with LOCK:
+        studio = sys.modules.get("studio")
+        if studio is not None:
+            tasks = getattr(studio, "task_lock", None)
+            jobs = getattr(getattr(studio, "insights", None), "lock", None)
+            if tasks is None or jobs is None or tasks.locked() or jobs.locked():
+                return True
+        if CONNECTED or SCANNING or getattr(sys.modules.get("cross_review"), "phone_active", False):
+            return True
+        if CLOSED_AT is None:
+            if mobile:
+                if not (hub and hub.woken) and time.monotonic() - STARTED < standby.GRACE:
+                    return True
+            elif time.monotonic() - STARTED < 180:
+                return True
+        elif time.monotonic() - CLOSED_AT < 10:
+            return True
+        if hub and hub.process is not None:
+            return True
+        # An authenticated signal can arrive between polling and the idle check.
+        return READY and (standby.folder() / "standby-request.json").is_file()
+
+
 def supervise(server):
     import standby
-    mobile = '--mobile' in sys.argv
+    mobile = "--mobile" in sys.argv
+    next_log = 0
     while True:
         time.sleep(1)
-        module=sys.modules.get('phone_control')
-        if READY and not module and (standby.folder()/'standby-request.json').is_file():
-            import phone_control as module
-        if module and READY and module.hub.tick(REVISION):
-            continue
-        with LOCK:
-            studio=sys.modules.get('studio')
-            if studio and (studio.task_lock.locked() or studio.insights.lock.locked()):continue
-            if CONNECTED or SCANNING or getattr(sys.modules.get('cross_review'),'phone_active',False): continue
-            if CLOSED_AT is None:
-                if mobile:
-                    if not (module and module.hub.woken) and time.monotonic()-STARTED<standby.GRACE:continue
-                elif time.monotonic()-STARTED<180:continue
-            elif time.monotonic()-CLOSED_AT<10:continue
-            if module and module.hub.process is not None:continue
-            break
+        try:
+            if not keep_backend(standby, mobile):
+                break
+        except Exception as error:
+            # Never strand a live HTTP port with no one consuming wake requests.
+            # Only retain the last fault type and time, never packets or credentials.
+            if time.monotonic() >= next_log:
+                next_log = time.monotonic() + 60
+                try:
+                    standby.save(standby.folder() / "standby-watch.json",
+                                 dict(at=int(time.time()), error=type(error).__name__))
+                except OSError:
+                    pass
     server.shutdown()
+
 
 def start_search():
     global ENGINE
@@ -574,7 +607,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not SCANNING and time.monotonic()-LAST_SCAN>45:
                     threading.Thread(target=scan,daemon=True).start()
                 module=sys.modules.get('phone_control')
-                connected=bool(module and (module.hub.state or module.hub.process))
+                hub=getattr(module,"hub",None)
+                connected=bool(hub and (hub.state or hub.process))
                 return self.send_json(dict(revision=REVISION,scanning=SCANNING,visual=ENGINE.status if ENGINE else {},phone=connected))
             if path == '/api/backup-status':
                 status=DATA/'U盘备份'/'状态.json'
@@ -858,7 +892,8 @@ def main():
                 if child and child.poll() is None:
                     child.terminate()
                     child.wait(timeout=5)
-        if 'phone_control' in sys.modules:sys.modules['phone_control'].hub.stop()
+        hub=getattr(sys.modules.get("phone_control"),"hub",None)
+        if hub is not None:hub.stop()
         server.server_close()
 
 if __name__=='__main__': main()

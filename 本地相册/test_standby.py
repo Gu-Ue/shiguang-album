@@ -218,3 +218,56 @@ class Control(unittest.TestCase):
         self.assertEqual(send(71, blob[71:], lambda: True)["verified"], digest)
         self.assertEqual([p.read_bytes() for p in app.ROOT.rglob("*.jpg")], [blob])
         self.assertEqual(source.read_bytes(), blob)
+
+
+
+class BackendWatch(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        import sys
+        self.sys = sys
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        spec = importlib.util.spec_from_file_location("isolated_watch", Path(__file__).with_name("app.py"))
+        self.app = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, ALBUM_DATA=tmp.name, ALBUM_ROOT=tmp.name):
+            spec.loader.exec_module(self.app)
+        self.app.READY = True
+        self.app.CLOSED_AT = time.monotonic() - 60
+
+    def test_partial_imports_do_not_disable_wake(self):
+        from unittest.mock import Mock
+        mod = SimpleNamespace()
+        hub = SimpleNamespace(process=None, tick=Mock(return_value=False))
+        with patch.dict(self.sys.modules, phone_control=mod, studio=SimpleNamespace()), \
+                patch.object(wake, "folder", return_value=self.root):
+            self.assertTrue(self.app.keep_backend(wake, False))
+            mod.hub = hub
+            self.assertTrue(self.app.keep_backend(wake, False))
+            self.sys.modules.pop("studio")
+            self.assertFalse(self.app.keep_backend(wake, False))
+            self.assertEqual(hub.tick.call_count, 2)
+
+    def test_transient_tick_error_recovers_and_does_not_log_private_input(self):
+        from unittest.mock import Mock
+        hub = SimpleNamespace(process=None, tick=Mock(side_effect=[OSError("private input"), True, False]))
+        server = Mock()
+        with patch.dict(self.sys.modules, phone_control=SimpleNamespace(hub=hub), studio=None), \
+                patch.object(wake, "folder", return_value=self.root), \
+                patch.object(time, "sleep", side_effect=[None]*3+[SystemExit()]):
+            self.app.supervise(server)
+        server.shutdown.assert_called_once()
+        self.assertEqual(hub.tick.call_count, 3)
+        fault = json.loads((self.root / "standby-watch.json").read_text())
+        self.assertEqual(set(fault), {"at","error"})
+        self.assertEqual(fault["error"], "OSError")
+
+    def test_late_signal_prevents_idle_exit(self):
+        def late(_):
+            (self.root / "standby-request.json").write_text("{}")
+            return False
+        hub = SimpleNamespace(process=None, tick=late)
+        with patch.dict(self.sys.modules, phone_control=SimpleNamespace(hub=hub), studio=None), \
+                patch.object(wake, "folder", return_value=self.root):
+            self.assertTrue(self.app.keep_backend(wake, True))
