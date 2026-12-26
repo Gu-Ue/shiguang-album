@@ -3255,7 +3255,6 @@ public class Main extends Activity {
    }
   }
   final int newsCount=9;
-  View photoTarget(){return grid.getChildCount()>0?grid.getChildAt(0):empty;}
   final Tip[] tips={
    new Tip("把几年的照片放进一屏","跨照片双指捏合，或点「列」。8 至 12 列按月，16 和 20 列按年。12 列以上轻点小图，会展开到 5 列并框出刚才的位置。多选时轻点仍是勾选。",()->colButton),
    new Tip("按年、月、日找照片","点「列」可以切换年、月、日，也可以直接点年份或月份标题逐级展开。长截图看不全，点「显示完整照片」。搜索里点「近7天」可保留已经输入的地点。",()->colButton),
@@ -3271,7 +3270,7 @@ public class Main extends Activity {
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->filters.getChildAt(1)),
    new Tip("按人物浏览","点头像查看合照。可以搜人名，命名和纠正分组在电脑上操作。",()->filters.getChildAt(2)),
-   new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months.getVisibility()==View.VISIBLE?months:grid),
+   new Tip("按年月滑动","向上滚动时，日期和地点停在顶部，下一天的标题会把它推走。跨日自动更新。上下拖动右侧滑块可跳转到相应月份。按相似度排序时隐藏滑块。",()->months),
    new Tip("批量保留","长按照片后滑动连选，滑回可缩短范围，靠近上下边缘自动滚动。从已选照片起滑可取消一段。也可先点「选择」再横滑。",()->chooseButton),
    new Tip("取消保留","进入「保留」，点「选择」后勾选多项，点「取消保留」。只移除标记，不会删除原件。也可在这里复核疑似证件。",()->filters.getChildAt(3)),
    new Tip("跨设备删除同步","用 USB 连接电脑，在电脑「相册管理 → 跨设备删除同步」发起。手机长按预览、勾选并交给系统确认。保留项会跳过。",()->filters.getChildAt(4)),
@@ -3310,25 +3309,106 @@ public class Main extends Activity {
    prev.setVisibility(i==0?INVISIBLE:VISIBLE);next.setText(i+1==tips.length?"完成":"下一步");
    requestLayout();invalidate();announceForAccessibility(tips[i].title+"。"+tips[i].description);
   }
-  RectF hole=new RectF();
-  @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+  final RectF hole=new RectF(),bounds=new RectF(),visibleGrid=new RectF();
+  final int[] origin=new int[2],location=new int[2];
+  final Path mask=new Path(),outline=new Path();
+  final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+  final ViewTreeObserver.OnGlobalLayoutListener follow=()->place(false);
+  @Override protected void onAttachedToWindow(){
+   super.onAttachedToWindow();getViewTreeObserver().addOnGlobalLayoutListener(follow);
+  }
+  @Override protected void onDetachedFromWindow(){
+   getViewTreeObserver().removeOnGlobalLayoutListener(follow);super.onDetachedFromWindow();
+  }
+  void rect(View v,RectF out){
+   v.getLocationInWindow(location);
+   int x=location[0]-origin[0],y=location[1]-origin[1];
+   out.set(x,y,x+v.getWidth(),y+v.getHeight());
+  }
+  View photoTarget(){
+   if(!grid.isShown())return null;
+   rect(grid,visibleGrid);
+   visibleGrid.top+=grid.getPaddingTop();
+   if(pinned.isShown()){
+    rect(pinned,bounds);visibleGrid.top=Math.max(visibleGrid.top,bounds.bottom-pinned.getPaddingBottom());
+   }
+   if(filters.isShown()){
+    rect(filters,bounds);visibleGrid.bottom=Math.min(visibleGrid.bottom,bounds.top);
+   }
+   View best=null;
+   float bestArea=0;
+   for(int i=0;i<grid.getChildCount();i++){
+    View row=grid.getChildAt(i);
+    if(!(row instanceof ViewGroup))continue;
+    ViewGroup cells=(ViewGroup)row;
+    for(int j=0;j<cells.getChildCount();j++){
+     View tile=cells.getChildAt(j);
+     Object tag=tile.getTag();
+     if(!(tag instanceof Vault.Item)||((Vault.Item)tag).video||!tile.isShown())continue;
+     rect(tile,bounds);
+     if(bounds.isEmpty())continue;
+     if(visibleGrid.contains(bounds))return tile;
+     if(bounds.intersect(visibleGrid)&&bounds.width()*bounds.height()>bestArea){
+      bestArea=bounds.width()*bounds.height();best=tile;
+     }
+    }
+   }
+   return best;
+  }
+  void locate(){
+   getLocationInWindow(origin);
    View target=tips[step].target.get();
-   if(target==null||!target.isShown())target=grid;
-   int[] a=new int[2],o=new int[2];target.getLocationInWindow(a);getLocationInWindow(o);
-   int x=a[0]-o[0],y=a[1]-o[1],h=b-t;
-   hole.set(x,y,x+target.getWidth(),y+Math.min(target.getHeight(),dp(98)));hole.inset(-dp(2),-dp(2));
-   int w=Math.min(r-l-dp(24),dp(r-l>h?520:390)),below=h-(int)hole.bottom,above=(int)hole.top;
-   int limit=Math.max(below,above)-dp(20);
-   if(limit<lineHeight(195,60,108)){limit=h-dp(12);below=above=0;}
-   card.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
-   int ch=card.getMeasuredHeight(),cy=below>above?h-below+dp(10):above-dp(10)-ch;
-   cy=Math.max(dp(6),Math.min(cy,h-ch-dp(6)));int left=(r-l-w)/2;
-   card.layout(left,cy,left+w,cy+ch);
+   if(target==null||!target.isShown()||target.getWidth()==0||target.getHeight()==0){
+    bounds.setEmpty();return;
+   }
+   rect(target,bounds);
+   if(target==months){
+    float x=bounds.right-dp(13),y=bounds.top+months.y(months.index);
+    bounds.set(x-dp(9),y-dp(19),x+dp(9),y+dp(19));
+   }else if(target.getTag() instanceof Vault.Item){
+    if(!bounds.intersect(visibleGrid)||bounds.height()<Math.min(dp(16),target.getHeight()/2f)){
+     bounds.setEmpty();return;
+    }
+   }
+   bounds.inset(-dp(2),-dp(2));
+   if(!bounds.intersect(dp(1),dp(1),getWidth()-dp(1),getHeight()-dp(1)))bounds.setEmpty();
+  }
+  @Override protected void onLayout(boolean changed,int l,int t,int r,int b){place(true);}
+  void place(boolean layout){
+   int w=getWidth(),h=getHeight();
+   if(w<=0||h<=0)return;
+   locate();
+   GuidePlacement area=GuidePlacement.fit(w,h,(int)bounds.left,(int)bounds.top,(int)bounds.right,(int)bounds.bottom,
+     dp(10),dp(12),dp(290),lineHeight(190,58,103));
+   if(!area.highlight)bounds.setEmpty();
+   if(!layout&&hole.equals(bounds))return;
+   hole.set(bounds);
+   int width=Math.min(area.width,dp(w>h?520:390));
+   card.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(area.height,MeasureSpec.AT_MOST));
+   int height=card.getMeasuredHeight(),left=area.left+(area.width-width)/2;
+   int top=area.top+(area.height-height)/2;
+   if(area.highlight&&area.top>=hole.bottom)top=area.top;
+   else if(area.highlight&&area.top+area.height<=hole.top)top=area.top+area.height-height;
+   card.layout(left,top,left+width,top+height);
+   mask.rewind();outline.rewind();
+   mask.setFillType(Path.FillType.EVEN_ODD);
+   mask.addRect(0,0,w,h,Path.Direction.CW);
+   if(!hole.isEmpty()){
+    float radius=Math.min(dp(14),Math.min(hole.width(),hole.height())/2);
+    outline.addRoundRect(hole,radius,radius,Path.Direction.CW);
+    mask.addPath(outline);
+   }
+   invalidate();
   }
   @Override protected void onDraw(Canvas c){
-   Path path=new Path();path.addRoundRect(hole,dp(13),dp(13),Path.Direction.CW);
-   c.save();c.clipOutPath(path);c.drawColor((aurora?0xb30e1030:0xb309201c));c.restore();
-   Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setColor((aurora?0xffb9baff:0xff9deacb));c.drawPath(path,p);
+   paint.setStyle(Paint.Style.FILL);
+   paint.setColor(aurora?0xb30e1030:0xb309201c);
+   c.drawPath(mask,paint);
+   if(!hole.isEmpty()){
+    paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(2));
+    paint.setColor(aurora?0xffb9baff:0xff9deacb);c.drawPath(outline,paint);
+   }
   }
  }
 

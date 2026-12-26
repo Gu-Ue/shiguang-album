@@ -104,3 +104,5 @@ devices.json
 !/demo/images/[0-9].jpg
 !/demo/images/1[0-5].jpg
 !/docs/preview/try.svg
+!/本地相册/手机端/src/GuidePlacement.java
+!/本地相册/手机端/GuidePlacementTest.java
