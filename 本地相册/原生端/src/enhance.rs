@@ -336,8 +336,7 @@ impl Preview {
                 painter.vline(x, r.y_range(), Stroke::new(2.0_f32, Color32::WHITE));
                 painter.circle_filled(pos2(x, r.center().y), 6., Color32::WHITE);
             } else {
-                let path = images.original("/thumb/", &self.id);
-                if let Some((tex, size)) = images.image(path) {
+                if let Some((tex, size)) = images.enhancement_source(&self.id) {
                     let r = fit(size);
                     painter.image(
                         tex,
@@ -360,6 +359,22 @@ impl Preview {
                             painter.circle_stroke(at, 12., Stroke::new(w, col));
                         }
                     }
+                } else if images.failed(&images.full) {
+                    let retry = Rect::from_center_size(area.center(), vec2(220., 36.));
+                    if u.put(retry, Button::new("高清原图加载失败，点击重试"))
+                        .clicked()
+                    {
+                        images.retry();
+                        c.request_repaint();
+                    }
+                } else {
+                    painter.text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        "正在加载高清原图…",
+                        FontId::proportional(16.),
+                        Color32::WHITE,
+                    );
                 }
             }
         });

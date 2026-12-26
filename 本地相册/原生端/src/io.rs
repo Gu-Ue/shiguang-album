@@ -327,6 +327,25 @@ impl Images {
         self.other = right.into();
         self.cache.retain(|p, _| p.starts_with("/thumb/") || p == left || p == right);
     }
+    // Keep the viewer's fitted image only until this exact original is ready.
+    pub(super) fn enhancement_source(&mut self, key: &str) -> Option<(TextureId, Vec2)> {
+        let id = self.original("", key);
+        let full = format!("/media/{id}");
+        let source = self.image(full.clone());
+        let previous = if self.full == full { &self.other } else { &self.full };
+        let keep_fit = source.is_none() && !self.failed(&full)
+            && previous.strip_prefix("/fit/").and_then(|s| s.split_once('/'))
+                .is_some_and(|(_, photo)| photo == id)
+            && self.cache.contains_key(previous);
+        if keep_fit {
+            let fit = previous.clone();
+            self.set_pair(&full, &fit);
+            self.image(fit)
+        } else {
+            self.set_pair(&full, "");
+            source
+        }
+    }
     pub fn clear_large(&mut self) {
         self.other.clear();
         self.gif = None;
@@ -472,6 +491,94 @@ impl Drop for Images {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn enhancement_panel_draws_the_cached_original_and_tracks_the_selection() {
+        for (w, h, scale, dark) in [(1440, 900, 1., false), (900, 1440, 1.25, true)] {
+            let ctx = Context::default();
+            ctx.set_visuals(if dark { Visuals::dark() } else { Visuals::light() });
+            ctx.set_pixels_per_point(scale);
+            let mut images = Images::with_workers(ctx.clone(), 0);
+            images.versions.insert("photo".into(), "v1".into());
+            let full = "/media/photo?v=v1";
+            images.set_pair(full, "");
+            let t = ctx.load_texture("original", ColorImage::new([w, h], Color32::WHITE), TextureOptions::LINEAR);
+            let id = t.id();
+            images.cache.insert(full.into(), (t, 0));
+            let mut panel = crate::enhance::Preview::new("photo".into(), "v1".into(), true);
+            let mut draw = |events| {
+                ctx.run(RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.) / scale)),
+                    events,
+                    ..Default::default()
+                }, |c| { panel.show(c, &mut images, "", false); })
+            };
+            draw(vec![]); // Apply the scale change before measuring the viewport.
+            let out = draw(vec![]);
+            let rect = out.shapes.iter().find_map(|piece| match &piece.shape {
+                epaint::Shape::Mesh(m) if m.texture_id == id => Some(m.calc_bounds()),
+                _ => None,
+            }).expect("original texture");
+            assert!((rect.aspect_ratio() - w as f32 / h as f32).abs() < 0.001);
+            let pos = rect.min + rect.size() * vec2(0.25, 0.75);
+            draw(vec![Event::PointerMoved(pos)]);
+            let click = |pressed| Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            draw(vec![click(true)]);
+            let out = draw(vec![click(false)]);
+
+            assert!(out.shapes.iter().any(|piece| matches!(&piece.shape,
+                epaint::Shape::Circle(c) if c.radius == 12. && c.center.distance(pos) < 1.)));
+            assert!(images.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn enhancement_reuses_only_the_matching_fit_until_the_original_arrives() {
+        let ctx = Context::default();
+        let mut images = Images::with_workers(ctx.clone(), 0);
+        images.versions.insert("photo".into(), "v1".into());
+        let fit = "/fit/1280x800/photo?v=v1";
+        let full = "/media/photo?v=v1";
+        let texture = |size| ctx.load_texture("source", ColorImage::new(size, Color32::WHITE), TextureOptions::LINEAR);
+        images.set_pair(fit, "");
+        images.cache.insert(fit.into(), (texture([1280, 720]), 0));
+        for _ in 0..2 {
+            assert_eq!(images.enhancement_source("photo").unwrap().1, vec2(1280., 720.));
+            assert_eq!(images.full, full);
+            assert_eq!(images.other, fit);
+            images.finish_frame();
+        }
+        assert_eq!(images.queue.lock().unwrap().len(), 1);
+        assert!(images.pending.contains_key(full));
+        images.cache.insert(full.into(), (texture([1920, 1080]), 0));
+        assert_eq!(images.enhancement_source("photo").unwrap().1, vec2(1920., 1080.));
+        assert!(images.other.is_empty() && !images.cache.contains_key(fit));
+    }
+
+    #[test]
+    fn enhancement_never_picks_a_thumbnail_saved_version_or_stale_photo() {
+        let ctx = Context::default();
+        let full = "/media/photo?v=v1";
+        for path in ["/thumb/photo?v=v1", "/fit/800x600/photo?v=v0",
+                     "/fit/800x600/other?v=v1", "/media/photo?v=v1&enhanced=saved",
+                     "/fit/800x600/photo?v=v1&enhanced=saved"] {
+            let mut images = Images::with_workers(ctx.clone(), 0);
+            images.versions.insert("photo".into(), "v1".into());
+            images.enhanced.insert("photo".into(), "saved".into());
+            images.set_pair(path, "");
+            let t = ctx.load_texture("old", ColorImage::new([480, 320], Color32::WHITE), TextureOptions::LINEAR);
+            images.cache.insert(path.into(), (t, 0));
+            images.fail.insert(full.into());
+            assert!(images.enhancement_source("photo").is_none());
+            assert!(images.pending.is_empty());
+            images.retry();
+            assert!(images.enhancement_source("photo").is_none());
+            assert_eq!(images.pending.len(), 1);
+            assert!(images.pending.contains_key(full) && images.full == full);
+        }
+    }
 
     #[test]
     fn cache_keeps_visible_and_recent_thumbnails_by_count() {
