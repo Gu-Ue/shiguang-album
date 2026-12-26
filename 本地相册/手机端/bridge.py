@@ -101,6 +101,16 @@ class Server(ThreadingHTTPServer):
         s.settimeout(25)
         return self.ctx.wrap_socket(s,server_side=True,do_handshake_on_connect=False),a
     def handle_error(self,*args):pass
+def display_row(tags, value):
+    key, sep, ticket = value.partition("~")
+    row = catalog_row(tags, key)
+    if not row or sep and ("-" not in key or row["video"] or not re.fullmatch(
+        r"[0-9a-f]{32}-(?:basic|strong|balanced)", ticket
+    )):
+        return None
+    return row, ticket
+
+
 def catalog_row(tags,key):
     tag,sep,stamp=key.partition('-')
     row=tags.get(tag)
@@ -307,19 +317,27 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<len(text)<=100:return self.reply(status=400)
             try:return self.reply(st.search(text))
             except Exception:return self.reply(status=503)
-        if self.path=='/catalog':return self.reply(rows)
+        if self.path=='/catalog':
+            with app.LOCK:
+                versions=app.scenery_saved.index(app)
+                visible=[dict(row,enhanced=versions[row["id"]]) if row.get("id") in versions
+                         and app.INDEX[row["id"]]["version"]==row.get("version") else row for row in rows]
+            return self.reply(visible)
         if self.path=='/ping':
             data={'count':len(rows)}
             if getattr(st,'routes',None):data['routes']=st.routes
             return self.reply(data)
         if self.path.startswith('/batch/'):
             ids=self.path[7:].split(',')
-            if len(ids)>48 or not all(catalog_row(tags,k) for k in ids):return self.reply(status=400)
+            if len(ids)>48 or not all(display_row(tags,k) for k in ids):return self.reply(status=400)
             data=io.BytesIO()
             with zipfile.ZipFile(data,'w') as z:
                 for k in ids:
-                    row=catalog_row(tags,k)
-                    try:z.writestr(k,compact(app.thumbnail(row['id'],row['version'])))
+                    row,ticket=display_row(tags,k)
+                    try:
+                        thumb=(app.scenery_saved.resource(app,row["id"],row["version"],ticket,True)
+                               if ticket else app.thumbnail(row["id"],row["version"]))
+                        z.writestr(k,compact(thumb))
                     except Exception:continue
             return self.reply(data.getvalue(),'application/zip')
         if self.path.startswith('/share-image/'):
@@ -358,8 +376,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(clip,'video/mp4')
             finally:CLIP_SLOT.release()
         if not self.path.startswith('/media/'):return self.reply(status=404)
-        row=catalog_row(tags,self.path[7:])
-        if not row:return self.reply(status=409)
+        display=display_row(tags,self.path[7:])
+        if not display:return self.reply(status=409)
+        row,ticket=display
+        if ticket:
+            try:
+                p=app.scenery_saved.resource(app,row["id"],row["version"],ticket,False)
+                if p.stat().st_size>24*1024*1024:
+                    return self.reply(app.display_jpeg(p,(4096,4096)),"image/jpeg")
+                return app.Handler.serve_file(self,p,"image/png")
+            except (ValueError,OSError,KeyError):return self.reply(status=409)
         try:it,p=app.checked_item(row['id'],row['version'])
         except (ValueError,OSError,KeyError):return self.reply(status=409)
         if it['video']:

@@ -1,6 +1,6 @@
 [package]
 name="shiguang"
-version="1.5.10"
+version="1.5.11"
 default-run="shiguang"
 edition="2021"
 [dependencies]

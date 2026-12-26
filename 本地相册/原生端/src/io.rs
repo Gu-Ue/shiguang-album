@@ -161,6 +161,7 @@ struct Animation {
 pub struct Images {
     pub previews: motion::Previews,
     pub versions: HashMap<String, String>,
+    pub enhanced: HashMap<String, String>,
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
     check_budget: bool,
@@ -181,6 +182,14 @@ impl Images {
     }
     // Keep the hot thumbnail path to one allocation, even with a version suffix.
     pub fn resource(&self, prefix: &str, key: &str) -> String {
+        let mut path = self.original(prefix, key);
+        if let Some(ticket) = self.enhanced.get(key) {
+            path.push_str("&enhanced=");
+            path.push_str(ticket);
+        }
+        path
+    }
+    pub fn original(&self, prefix: &str, key: &str) -> String {
         let stamp = if key.starts_with("review-") { None } else {
             Some(self.versions.get(key).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("unknown"))
         };
@@ -221,6 +230,7 @@ impl Images {
         Self {
             gif: None,
             versions: HashMap::new(),
+            enhanced: HashMap::new(),
             cache: HashMap::new(),
             check_budget: false,
             queue,
@@ -430,12 +440,14 @@ impl Images {
     }
     pub fn refresh_grid(&mut self, same_album: bool) {
         let versions = &self.versions;
+        let saved = &self.enhanced;
         self.cache.retain(|path, _| {
             if !same_album { return false; }
             let Some((key, stamp)) = path.strip_prefix("/thumb/").and_then(|s| s.split_once("?v=")) else {
                 return false;
             };
-            !stamp.is_empty() && stamp != "unknown" && !key.starts_with("review-")
+            let (stamp, ticket) = stamp.split_once("&enhanced=").map_or((stamp,None), |(v,t)| (v,Some(t)));
+            ticket == saved.get(key).map(String::as_str) && !stamp.is_empty() && stamp != "unknown" && !key.starts_with("review-")
                 && versions.get(key).is_some_and(|current| current == stamp)
         });
         self.pending.clear();

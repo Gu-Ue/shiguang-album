@@ -19,6 +19,8 @@ final class Vault {
  static class Item {
   String id,tag,name,album,date,previewKey,dateSource,category,searchNotes; boolean noMemory;
   String key(){return previewKey;}
+  String displayKey;
+  boolean enhanced(){return !previewKey.equals(displayKey);}
   boolean phoneMovie(){
    return video&&previewKey.indexOf('-')>=0&&name.toLowerCase(Locale.ROOT).matches(".*\\.(3gp|3gpp|3g2|3gp2|3gpp2)");
   }
@@ -26,6 +28,7 @@ final class Vault {
   long size,offset; boolean video; int bytes,seconds,width,height;
   Item(JSONObject j)throws Exception {
    id=j.getString("id");tag=j.getString("tag");previewKey=VersionKey.preview(tag,j.has("version")?j.optString("version",""):null);name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
+   displayKey=VersionKey.display(previewKey,video?"":j.optString("enhanced",""));
    dateSource=j.optString("dateSource","");category=j.optString("category","");noMemory=j.optBoolean("noMemory");
    JSONObject note=j.optJSONObject("notes");
    virtualAlbums=note==null?null:note.optJSONArray("albums");
@@ -98,7 +101,7 @@ final class Vault {
    pref.edit().putString("pack",uri.toString()).commit();
   }catch(Exception e){input.close();throw e;}
  }
- File small(Item x){return new File(folder,x.key()+".jpg");}
+ File small(Item x){return new File(folder,x.displayKey+".jpg");}
  // The private JPEG files are replaced atomically. Only the shared offline
  // pack descriptor needs the same lock as open().
  static class Scratch {
@@ -168,7 +171,7 @@ final class Vault {
    }
   }
   synchronized(this){
-   Item entry=packed.get(x.key());
+   Item entry=packed.get(x.displayKey);
    if(entry==null||stream==null)throw new FileNotFoundException();
    if(work!=null)work.packed=true;
    byte[] data=work==null?new byte[entry.bytes]:work.bytes(entry.bytes);
@@ -202,7 +205,7 @@ final class Vault {
   }catch(Exception ignored){return null;}
  }
  Bitmap tiny(Item item,boolean micro){
-  if(!micro||item.key().length()!=65)return preview(item,micro?8:4);
+  if(!micro||item.enhanced()||item.key().length()!=65)return preview(item,micro?8:4);
   Scratch s=scratch.get();TileStore disk=tileStore();
   int wh=disk.read(item.key(),s.pixels);
   if(wh!=0)try{
@@ -499,7 +502,7 @@ final class Vault {
   for(Item x:next){
    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
    try{if(validPreview(blob(x)))continue;}catch(Exception ignored){}
-   need.add(x.key());
+   need.add(x.displayKey);
   }
   for(int i=0;i<need.size();i+=32){
    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
@@ -520,8 +523,11 @@ final class Vault {
   return need.size();
  }
  Bitmap original(Item x,java.util.function.BooleanSupplier current)throws Exception{
+  return picture(x,false,current);
+ }
+ Bitmap picture(Item x,boolean enhanced,java.util.function.BooleanSupplier current)throws Exception{
   if(!current.getAsBoolean())throw new InterruptedIOException();
-  byte[] data=get("media/"+x.key(),100000000);
+  byte[] data=get("media/"+(enhanced?x.displayKey:x.key()),100000000);
   if(!current.getAsBoolean())throw new InterruptedIOException();
   BitmapFactory.Options opts=new BitmapFactory.Options();
   opts.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,opts);

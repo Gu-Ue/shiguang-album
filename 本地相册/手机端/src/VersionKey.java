@@ -18,6 +18,12 @@ final class VersionKey {
   if(!hex(version,32))throw new IOException("文件版本缺失，请重新扫描同步");
   return tag+"-"+version;
  }
+ static String display(String original,String saved)throws IOException{
+  if(saved.isEmpty())return original;
+  if(original.length()!=65||!saved.matches("[a-f0-9]{32}-(basic|balanced|strong)"))
+   throw new IOException("增强版本信息无效，请重新同步");
+  return original+"~"+saved;
+ }
  static void check(int selected,int verified,boolean current)throws IOException{
   int bad=current?selected-verified:selected;
   if(selected<=0||bad!=0)throw new IOException("冲突 "+Math.max(0,bad)+" 项，整批未提交。请刷新后重新选择");

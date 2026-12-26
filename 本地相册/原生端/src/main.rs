@@ -410,6 +410,7 @@ struct App {
     enhance: Option<enhance::Preview>,
     preview_token: String,
     scenery_model: bool,
+    show_original: bool,
     return_id: Option<String>,
     return_mark: Option<(usize, Instant)>,
     orientation: viewer::Orientation,
@@ -558,6 +559,7 @@ impl App {
             enhance: None,
             preview_token: String::new(),
             scenery_model: false,
+            show_original: false,
             return_id: None,
             return_mark: None,
             orientation: Default::default(),
@@ -715,6 +717,8 @@ impl App {
         }
         self.favorites = arr(&v["favorites"]).iter().map(st).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
+        self.images.enhanced = v["enhanced"].as_object().into_iter().flatten()
+            .filter_map(|(k,t)| t.as_str().map(|s| (k.clone(),s.to_owned()))).collect();
         self.images.versions = self.photos.iter().map(|p| (p.id.clone(), p.version.clone())).collect();
         self.index.clear();
         self.folders.clear();
@@ -981,6 +985,29 @@ impl App {
                 }
                 "annotation" => self.annotation_saved(v),
                 "studio" => self.work_response(v),
+                "scenery-change" => {
+                    let key = st(&v["id"]);
+                    let ticket = st(&v["ticket"]);
+                    if !flag(&v["ok"]) || self.images.versions.get(&key).map(String::as_str) != v["version"].as_str() {
+                        self.say("版本已变化，请刷新相册");
+                        continue;
+                    }
+                    if v["action"] == "save" {
+                        if let Some(panel) = &mut self.enhance {panel.committed(&ticket);}
+                        self.images.enhanced.insert(key, ticket);
+                        self.say("增强版已保存在电脑，原图保留 · 未备份");
+                    } else if v["action"] == "remove" {
+                        self.images.enhanced.remove(&key);
+                        self.say("已移除增强版，原图保留");
+                    }
+                    self.enhance = None;
+                    self.show_original = false;
+                    self.images.clear_large();
+                    self.images.retry();
+                    self.zoom = 1.;
+                    self.pan = Vec2::ZERO;
+                    c.request_repaint();
+                }
                 "guide-video" => self.say("已打开演示视频"),
                 "similar" => self.show_similar(&v),
                 "visual" => {

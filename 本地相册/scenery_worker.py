@@ -96,7 +96,7 @@ def _child(job):
         job["region"] = (x, y, min(x + 160, rgb.width), min(y + 160, rgb.height))
     x, y, r, b = _box(rgb.size, job["region"])
     required = (r - x) * (b - y) * 16 + 1048576
-    if shutil.disk_usage(dest.parent).free < required:
+    if shutil.disk_usage(dest.parent).free < required * (2 if job.get("stage") else 1):
         return NO_SPACE
     engine = None
     if job["model"]:
@@ -118,6 +118,18 @@ def _child(job):
         except (ImportError, OSError, ValueError, RuntimeError):
             return UNAVAILABLE
     image = _render(rgb, job["region"], engine, job["strength"])
+    if job.get("stage"):
+        folder = Path(job["stage"])
+        with (folder / "full.png").open("xb") as f:
+            image.save(f, "PNG", compress_level=2)
+            f.flush()
+            os.fsync(f.fileno())
+        thumb = image.copy() if max(image.size) <= 480 else image.reduce(max(1, max(image.size) // 480))
+        thumb.thumbnail((480, 480), Image.Resampling.LANCZOS)
+        with (folder / "thumb.jpg").open("xb") as f:
+            thumb.save(f, "JPEG", quality=90)
+            f.flush()
+            os.fsync(f.fileno())
     if job.get("pair"):
         image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
         base = bicubic(rgb.crop((x, y, r, b)))
@@ -135,8 +147,10 @@ def _child(job):
 
 
 def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENGTH, region=None, timeout=180,
-            pair=False, center=None):
+            pair=False, center=None, stage=None):
     """Return volatile PNG bytes, actual method and any fallback notice."""
+    if stage is not None and (not pair or center is not None or region is not None):
+        raise ValueError("只能保存整图")
     if strength not in ("balanced", "strong"):
         raise ValueError("未知增强强度")
     if cancel.is_set():
@@ -159,7 +173,7 @@ def preview(src, key, version, cache, models, cancel, *, strength=DEFAULT_STRENG
                 out=str(dest),
                 model=str(weight) if method != "basic" else None,
                 strength=strength,
-                region=region, pair=pair, center=center,
+                region=region, pair=pair, center=center, stage=str(stage) if stage else None,
             )
 
             def start():

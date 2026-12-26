@@ -7,6 +7,7 @@ from PIL import Image, ImageOps
 from types import SimpleNamespace
 import album_batch, catalog
 import file_versions as fv
+import scenery_saved
 
 def document_ids():
     try: flags=json.loads((DATA/'证件保护.json').read_text('utf8'))
@@ -595,10 +596,18 @@ class Handler(BaseHTTPRequestHandler):
                     page=list(itertools.islice(INDEX.values(),offset,offset+limit))
                     result=dict(revision=REVISION,ready=READY,scanning=SCANNING,total=len(INDEX),
                                 items=[{k:v for k,v in x.items() if k not in ('priorVersions','favoriteKey','sha256','stableTag')} for x in page])
-                    if not offset:result.update(token=TOKEN,sceneryModel=(DATA/'models'/'realesr-general-x4v3.pth').is_file(),documents=document_ids(),favorites=favorite_ids(),guideVideo=guide_available(),root=str(ROOT),missing=__import__("insights").check(DATA))
+                    if not offset:result.update(token=TOKEN,enhanced=scenery_saved.index(SimpleNamespace(DATA=DATA,INDEX=INDEX)),sceneryModel=(DATA/'models'/'realesr-general-x4v3.pth').is_file(),documents=document_ids(),favorites=favorite_ids(),guideVideo=guide_available(),root=str(ROOT),missing=__import__("insights").check(DATA))
                 return self.send_json(result)
             if path == '/api/trash':
                 return self.send_json(album_batch.trash_entries(TRASH))
+            enhanced = urllib.parse.parse_qs(address.query, keep_blank_values=True).get("enhanced")
+            if enhanced is not None:
+                media = re.fullmatch(r"/(thumb|media|compare|fit/[0-9]{3,4}x[0-9]{3,4})/([a-f0-9]{24})", path)
+                if not media or len(enhanced) != 1:
+                    raise ValueError("无效的增强版请求")
+                thumb = media[1] == "thumb"
+                saved = scenery_saved.resource(sys.modules[__name__],media[2],expected,enhanced[0],thumb)
+                return self.serve_file(saved,"image/jpeg" if thumb else "image/png")
             if path.startswith('/thumb/review-'):
                 import cross_review
                 return self.serve_file(cross_review.image(TRASH,path[14:],expected),'image/jpeg')
@@ -664,6 +673,12 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
             body=json.loads(self.rfile.read(length) or b'{}')
+            if self.path=='/api/scenery-change':
+                try:
+                    result=scenery_saved.change(sys.modules[__name__],body)
+                except OSError:
+                    raise ValueError("文件不可用，请检查增强版本目录及磁盘空间") from None
+                return self.send_json(result)
             if self.path=='/api/scenery-preview':
                 import scenery_preview
                 return scenery_preview.serve(sys.modules[__name__],self,body)
@@ -832,6 +847,7 @@ def main():
     except OSError:
         if '--no-browser' not in sys.argv: webbrowser.open(f'http://127.0.0.1:{port}')
         return
+    scenery_saved.startup(sys.modules[__name__])
     threading.Thread(target=supervise,args=(server,),daemon=True).start()
     threading.Thread(target=scan,kwargs={'startup':True},daemon=True).start()
     if '--no-browser' not in sys.argv: webbrowser.open(f'http://127.0.0.1:{port}')

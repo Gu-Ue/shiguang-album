@@ -63,6 +63,40 @@ class PhoneMediaTests(unittest.TestCase):
         self.assertEqual(len(status), 1)
         return status[0], headers.get("Content-Type"), handler.wfile.getvalue()
 
+    def test_saved_version_is_separate_from_original_and_verification(self):
+        from threading import Event
+        import json, zipfile
+        import scenery_preview, scenery_saved
+        source = self.folder / "view.png"
+        Image.linear_gradient("L").resize((220, 160)).convert("RGB").save(source)
+        original = source.read_bytes()
+        self.scan()
+        row = self.rows["view.png"]
+        key = row["tag"] + "-" + row["version"]
+        ref = dict(id=row["id"], version=row["version"])
+        packet = scenery_preview.compare(self.app, dict(ref, center=None, retain=True), Event())
+        ticket = json.loads(packet.split(b"\n", 1)[0])["ticket"]
+        scenery_saved.change(self.app, dict(ref, action="save", ticket=ticket))
+        remote = json.loads(self.request("/catalog")[2])[0]
+        self.assertEqual(remote["enhanced"], ticket)
+        self.assertEqual(key, remote["tag"] + "-" + remote["version"])
+        saved_key = key + "~" + ticket
+        self.assertEqual(self.request("/media/" + saved_key, auth=False)[0], 401)
+        self.assertEqual(self.request("/media/" + key)[2], original)
+        self.assertEqual(self.request("/media/" + saved_key)[0], 200)
+        with Image.open(io.BytesIO(self.request("/media/" + saved_key)[2])) as img:
+            self.assertEqual(img.size, (440, 320))
+        with zipfile.ZipFile(io.BytesIO(self.request("/batch/" + saved_key)[2])) as z:
+            self.assertEqual(z.namelist(), [saved_key])
+            with Image.open(io.BytesIO(z.read(saved_key))) as img:
+                self.assertEqual(max(img.size), 320)
+        self.assertEqual(self.request("/media/" + row["tag"] + "~" + ticket)[0], 409)
+        self.assertEqual(self.request("/media/" + key + "~../")[0], 409)
+        scenery_saved.change(self.app, dict(ref, action="remove", ticket=ticket))
+        self.assertNotIn("enhanced", json.loads(self.request("/catalog")[2])[0])
+        self.assertEqual(self.request("/media/" + saved_key)[0], 409)
+        self.assertEqual(self.request("/media/" + key)[2], original)
+
     def test_legacy_stills(self):
         for i, ext in enumerate(["JPE", "jfif", "TiF", "TIFF"]):
             p = self.folder / ("20070423." + ext)

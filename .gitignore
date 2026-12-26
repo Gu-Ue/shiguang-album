@@ -125,3 +125,4 @@ devices.json
 
 !/本地相册/手机端/src/Mosaic.java
 !/本地相册/手机端/tests/MosaicTest.java
+!/本地相册/手机端/tests/EnhancedTest.java

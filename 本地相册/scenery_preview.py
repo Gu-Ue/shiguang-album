@@ -7,6 +7,7 @@ import select
 import socket
 
 import scenery_worker as worker
+import scenery_saved
 
 
 class Disconnected:
@@ -23,7 +24,7 @@ class Disconnected:
 
 
 def compare(app, body, cancel):
-    if not isinstance(body, dict) or body.keys() - {"id", "version", "strength", "center"}:
+    if not isinstance(body, dict) or body.keys() - {"id", "version", "strength", "center", "retain"}:
         raise ValueError("无效的预览请求")
     key, stamp = body.get("id"), body.get("version")
     center = body.get("center", [.5, .5])
@@ -42,15 +43,23 @@ def compare(app, body, cancel):
         item, path = app.checked_item(key, stamp)
         if item["video"] or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
             raise ValueError("仅支持 JPEG、PNG 和 WebP 照片")
-    raw, mode, message = worker.preview(
-        path, key, stamp, app.DATA, app.DATA / "models", cancel,
-        strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True,
-        center=center, timeout=360,
-    )
-    with app.LOCK:
-        if app.checked_item(key, stamp)[1] != path:
-            raise ValueError("原图已变动，请刷新后重试")
-    return json.dumps(dict(method=mode, message=message), ensure_ascii=False).encode() + b"\n" + raw
+    retain = body.get("retain", False)
+    if type(retain) is not bool or retain and center is not None:
+        raise ValueError("请先预览整图")
+    with scenery_saved.staging(app, key, stamp, retain) as (folder, finish):
+        raw, mode, message = worker.preview(
+            path, key, stamp, app.DATA, app.DATA / "models", cancel,
+            strength=body.get("strength", worker.DEFAULT_STRENGTH), pair=True,
+            center=center, timeout=360, stage=folder,
+        )
+        with app.LOCK:
+            if app.checked_item(key, stamp)[1] != path:
+                raise ValueError("原图已变动，请刷新后重试")
+            if cancel.is_set():
+                raise CancelledError()
+            ticket = finish(mode)
+        meta = dict(method=mode, message=message, ticket=ticket)
+        return json.dumps(meta, ensure_ascii=False).encode() + b"\n" + raw
 
 
 def serve(app, handler, body):

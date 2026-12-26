@@ -55,6 +55,7 @@ impl App {
     }
     pub fn close_view(&mut self) {
         self.enhance = None;
+        self.show_original = false;
         self.stop_player();
         self.images.clear_large();
         self.view = None;
@@ -92,13 +93,16 @@ impl App {
         let idx = self.filtered[j];
         let p = &self.photos[idx];
         if let Some(panel) = self.enhance.as_mut() {
-            if !panel.matches(p) || panel.show(c, &mut self.images, &self.preview_token) {
+            if !panel.matches(p) || panel.show(c, &mut self.images, &self.preview_token, !self.busy.is_empty()) {
                 self.enhance = None;
                 c.request_repaint();
+            } else if let Some(cmd) = panel.command.take() {
+                self.post("scenery-change",cmd);
             }
             return;
         }
         let can_enhance = enhance::supported(p);
+        let has_saved = self.images.enhanced.contains_key(&p.id);
         let preview_version = p.version.clone();
         let id = p.id.clone();
         let video = p.video;
@@ -502,7 +506,8 @@ impl App {
                 self.pan = pivot - (pivot - self.pan) * (z / self.zoom);
                 self.zoom = z;
                 let dims = r.size() * c.pixels_per_point();
-                let id = self.images.versioned(&id);
+                let use_saved = has_saved && !self.show_original && !self.sample;
+                let id = if use_saved { self.images.versioned(&id) } else { self.images.original("", &id) };
                 let fit = format!(
                     "/fit/{}x{}/{}",
                     (dims.x as usize).clamp(640, 9999),
@@ -512,7 +517,7 @@ impl App {
                 let full = format!("/media/{id}");
                 let jpg =
                     name.to_lowercase().ends_with(".jpg") || name.to_lowercase().ends_with(".jpeg");
-                let path = if !jpg
+                let path = if use_saved || !jpg
                     || self.zoom > 1.
                     || self.sample
                     || self.images.failed(&fit)
@@ -576,7 +581,11 @@ impl App {
                     }
                 }
                 if ready.is_none() {
-                    if self.images.failed(&path) {
+                    if use_saved && self.images.failed(&path) {
+                        self.show_original = true;
+                        self.say("增强版暂时无法读取，已切回原图");
+                        c.request_repaint();
+                    } else if self.images.failed(&path) {
                         if u.put(
                             Rect::from_center_size(r.center(), vec2(220., 40.)),
                             Button::new("加载失败，点击重试"),
@@ -593,7 +602,7 @@ impl App {
                             c.request_repaint_after(wait);
                         } else {
                             let badge = Rect::from_center_size(
-                                r.center_top() + vec2(0., 27.),
+                                r.center_top() + vec2(0., if has_saved {76.} else {27.}),
                                 vec2(148., 32.),
                             );
                             let painter = u.painter_at(r);
@@ -610,11 +619,26 @@ impl App {
                 }
                 if !self.sample {
                     controls(u, &mut next);
+                    if has_saved {
+                        let center = r.center_top() + vec2(0., 29.);
+                        for (dx,label,original) in [(-47., "增强版", false),(47., "原图", true)] {
+                            let at=Rect::from_center_size(center+vec2(dx,0.),vec2(90.,36.));
+                            let b=u.put(at, Button::new(label).selected(original==self.show_original))
+                                .on_hover_text("仅本次查看 · 重新打开默认显示增强版");
+                            self.mark(label,b.rect);
+                            if b.clicked() && original!=self.show_original {
+                                self.show_original=original;
+                                self.images.clear_large();
+                                self.images.retry();
+                                c.request_repaint();
+                            }
+                        }
+                    }
                     let shift = if can_enhance { 54. } else { 0. };
                     let z = Rect::from_center_size(r.center_bottom() - vec2(shift, 30.), vec2(181., 44.));
                     if can_enhance {
                         let at = Rect::from_center_size(z.center() + vec2(224., 0.), vec2(96.,34.));
-                        let button = u.put(at, Button::new("画质增强")).on_hover_text("风景截图 · 仅本机预览");
+                        let button = u.put(at, Button::new(if has_saved {"增强管理"} else {"画质增强"})).on_hover_text("本机处理，原图保留");
                         self.mark("画质增强",button.rect);
                         if button.clicked() {
                             self.enhance = Some(enhance::Preview::new(photo_id.clone(), preview_version.clone(), self.scenery_model));

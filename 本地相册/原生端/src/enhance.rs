@@ -1,4 +1,4 @@
-//! A comparison lives only for the lifetime of the single-photo viewer.
+//! Only a reviewed full image can be promoted from a temporary comparison.
 use super::*;
 use std::{
     io::Read,
@@ -16,7 +16,7 @@ pub(super) fn supported(p: &Photo) -> bool {
             )
         })
 }
-type Render = Result<(ColorImage, String), String>;
+type Render = Result<(ColorImage, String, String), String>;
 #[derive(Default)]
 struct Link {
     closed: bool,
@@ -88,6 +88,7 @@ fn unpack(data: &[u8]) -> Render {
     Ok((
         ColorImage::from_rgb([w as usize, h as usize], &im.into_rgb8()),
         label,
+        st(&meta["ticket"]),
     ))
 }
 
@@ -102,6 +103,10 @@ pub(super) struct Preview {
     pending: Option<Pending>,
     result: Option<TextureHandle>,
     note: String,
+    ticket: String,
+    token: String,
+    confirm_remove: bool,
+    pub(super) command: Option<Value>,
 }
 impl Preview {
     pub(super) fn new(id: String, version: String, model: bool) -> Self {
@@ -116,6 +121,10 @@ impl Preview {
             pending: None,
             result: None,
             note: String::new(),
+            ticket: String::new(),
+            token: String::new(),
+            confirm_remove: false,
+            command: None,
         }
     }
     pub(super) fn matches(&self, p: &Photo) -> bool {
@@ -124,7 +133,26 @@ impl Preview {
     fn request(&self) -> Value {
         json!({"id":self.id,"version":self.version,"strength":if self.strong{"strong"}else{"balanced"},"center":self.local.then_some(self.center)})
     }
+    fn change(&self, action: &str, ticket: &str) -> Value {
+        json!({"action":action, "id":self.id, "version":self.version, "ticket":ticket})
+    }
+    pub(super) fn committed(&mut self, ticket: &str) {
+        if self.ticket == ticket {
+            self.ticket.clear();
+        }
+    }
+    fn discard(&mut self) {
+        if !self.ticket.is_empty() && !self.token.is_empty() {
+            let body = self.change("discard", &self.ticket);
+            let token = self.token.clone();
+            self.ticket.clear();
+            thread::spawn(move || {
+                let _ = super::io::api("scenery-change", Some(&body), &token);
+            });
+        }
+    }
     fn reset(&mut self) {
+        self.discard();
         self.pending = None;
         self.result = None;
         self.note.clear();
@@ -138,7 +166,11 @@ impl Preview {
             link: link.clone(),
             rx,
         });
-        let (body, token, ctx) = (self.request(), token.to_owned(), c.clone());
+        self.token = token.to_owned();
+        let (mut body, token, ctx) = (self.request(), token.to_owned(), c.clone());
+        if !self.local {
+            body["retain"] = Value::Bool(true);
+        }
         thread::spawn(move || {
             let _ = tx.send(fetch(link, body, token));
             ctx.request_repaint();
@@ -153,7 +185,8 @@ impl Preview {
             };
             self.pending = None;
             match response {
-                Ok((img, text)) => {
+                Ok((img, text, ticket)) => {
+                    self.ticket = ticket;
                     self.result = Some(c.load_texture("scenery-pair", img, TextureOptions::LINEAR));
                     self.note = text;
                 }
@@ -161,16 +194,53 @@ impl Preview {
             }
         }
     }
-    pub(super) fn show(&mut self, c: &Context, images: &mut Images, token: &str) -> bool {
+    pub(super) fn show(
+        &mut self,
+        c: &Context,
+        images: &mut Images,
+        token: &str,
+        locked: bool,
+    ) -> bool {
         self.poll(c);
         let mut close = c.input(|i| i.key_pressed(Key::Escape));
         CentralPanel::default().show(c, |u| {
+            if locked {
+                u.disable();
+                close = false;
+            }
+            let saved = images.enhanced.get(&self.id).cloned();
             u.horizontal_wrapped(|u| {
                 close |= u.button("‹ 返回照片").clicked();
                 u.heading("画质增强");
-                u.label("风景截图  ·  本机预览  ·  不保存");
+                u.label("风景截图  ·  本机处理  ·  原图保留");
             });
             u.add_space(6.);
+            if let Some(ticket) = saved {
+                let method = if ticket.ends_with("-strong") {
+                    "C 细节加强"
+                } else if ticket.ends_with("-balanced") {
+                    "B 自然增强"
+                } else {
+                    "基础轻锐化"
+                };
+                u.label(format!("已保存在电脑  ·  {method}  ·  未纳入备份"));
+                u.label("重新打开默认显示增强版。在照片上方可随时切回原图。");
+                u.add_space(12.);
+                if self.confirm_remove {
+                    u.label("移除本机增强版后将只保留原图。再次增强需要重新处理。");
+                    u.horizontal(|u| {
+                        if u.button("取消").clicked() {
+                            self.confirm_remove = false;
+                        }
+                        if u.button("确认移除增强版").clicked() {
+                            self.command = Some(self.change("remove", &ticket));
+                        }
+                    });
+                } else if u.button("移除增强版").clicked() {
+                    self.confirm_remove = true;
+                }
+                return;
+            }
             let busy = self.pending.is_some();
             let old = (self.local, self.strong);
             u.horizontal_wrapped(|u| {
@@ -196,6 +266,16 @@ impl Preview {
                         self.note = "已取消".into();
                     }
                 } else if self.result.is_some() {
+                    if !self.local
+                        && !self.ticket.is_empty()
+                        && u.button("确认保存增强版").clicked()
+                    {
+                        self.command = Some(self.change("save", &self.ticket));
+                    }
+                    if self.local && u.button("预览整图").clicked() {
+                        self.local = false;
+                        self.begin(c, token);
+                    }
                     if u.button(if self.local {
                         "重新选区"
                     } else {
@@ -210,6 +290,11 @@ impl Preview {
                 }
             });
             if self.result.is_some() {
+                if !self.local {
+                    u.label(
+                        "保存完整 2 倍 PNG 到电脑，默认显示增强版 · 暂不备份。预览保留 30 分钟。",
+                    );
+                }
                 u.label(format!(
                     "拖动分界线比较    左侧 普通放大    右侧 {}",
                     self.note
@@ -251,7 +336,7 @@ impl Preview {
                 painter.vline(x, r.y_range(), Stroke::new(2.0_f32, Color32::WHITE));
                 painter.circle_filled(pos2(x, r.center().y), 6., Color32::WHITE);
             } else {
-                let path = format!("/thumb/{}", images.versioned(&self.id));
+                let path = images.original("/thumb/", &self.id);
                 if let Some((tex, size)) = images.image(path) {
                     let r = fit(size);
                     painter.image(
@@ -279,6 +364,12 @@ impl Preview {
             }
         });
         close
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.discard();
     }
 }
 
@@ -318,7 +409,7 @@ mod tests {
                         .write_to(&mut bytes, image::ImageFormat::Png)
                         .unwrap();
                     packet.extend(bytes.into_inner());
-                    let (image, label) = unpack(&packet).unwrap();
+                    let (image, label, _) = unpack(&packet).unwrap();
                     assert!(label.contains("基础"));
                     p.result = Some(ctx.load_texture("test", image, TextureOptions::LINEAR));
                     p.note = label;
@@ -348,7 +439,7 @@ mod tests {
                             events,
                             ..Default::default()
                         };
-                        let _ = ctx.run(raw, |c| close = p.show(c, &mut images, ""));
+                        let _ = ctx.run(raw, |c| close = p.show(c, &mut images, "", false));
                     }
                     assert!(
                         p.split > 0.60 && p.pending.is_none() && close,
@@ -360,6 +451,82 @@ mod tests {
                     assert!(p.result.is_none() && p.note.is_empty());
                 }
             }
+        }
+    }
+    #[test]
+    fn save_and_removal_need_deliberate_clicks() {
+        for (width, height) in [(720., 480.), (1280., 800.)] {
+            let ctx = Context::default();
+            let mut images = Images::new(ctx.clone());
+            images.versions.insert("photo".into(), "v1".into());
+            let mut p = Preview::new("photo".into(), "v1".into(), false);
+            p.result = Some(ctx.load_texture(
+                "preview",
+                ColorImage::new([640, 320], Color32::BLUE),
+                TextureOptions::LINEAR,
+            ));
+            let draw = |p: &mut Preview, images: &mut Images, events: Vec<Event>| {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |c| {
+                    p.show(c, images, "", false);
+                })
+            };
+            let button = |out: FullOutput, label: &str| {
+                out.shapes.iter().find_map(|piece| {
+                    if let epaint::Shape::Text(text) = &piece.shape {
+                        if text.galley.text() == label {
+                            return Some(text.pos + text.galley.size() * 0.5);
+                        }
+                    }
+                    None
+                })
+            };
+            let click = |p: &mut Preview, images: &mut Images, label: &str| {
+                let pos = button(draw(p, images, vec![]), label).expect("visible button");
+                assert!(pos.x > 0. && pos.x < width && pos.y > 0. && pos.y < height);
+                for pressed in [true, false] {
+                    draw(
+                        p,
+                        images,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+            assert!(button(draw(&mut p, &mut images, vec![]), "确认保存增强版").is_none());
+            p.local = false;
+            p.ticket = "test-basic".into();
+            click(&mut p, &mut images, "确认保存增强版");
+            assert_eq!(
+                p.command.take().unwrap(),
+                json!({"action":"save","id":"photo","version":"v1","ticket":"test-basic"})
+            );
+            p.committed("test-basic");
+            images.enhanced.insert("photo".into(), "test-basic".into());
+            assert_eq!(images.versioned("photo"), "photo?v=v1&enhanced=test-basic");
+            assert_eq!(images.original("", "photo"), "photo?v=v1");
+            assert_eq!(
+                images.resource("/thumb/", "photo"),
+                "/thumb/photo?v=v1&enhanced=test-basic"
+            );
+            click(&mut p, &mut images, "移除增强版");
+            assert!(p.command.is_none());
+            click(&mut p, &mut images, "取消");
+            assert!(p.command.is_none());
+            click(&mut p, &mut images, "移除增强版");
+            click(&mut p, &mut images, "确认移除增强版");
+            assert_eq!(p.command.take().unwrap()["action"], "remove");
         }
     }
     #[test]

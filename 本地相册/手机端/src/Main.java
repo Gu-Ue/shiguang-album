@@ -2889,6 +2889,7 @@ public class Main extends Activity {
   action.setOnLongClickListener(v->{
    if(sequence==null||player!=null||!v.isEnabled()||!stage.idle())return false;
    Vault.Item x=sequence.get(at);
+   if(x.enhanced()){nextEnhanced=false;openOriginal();return true;}
    if(!x.phoneMovie()||vault.token().isEmpty())return false;
    compatible(x);return true;
   });action.setBackgroundColor(Color.TRANSPARENT);
@@ -2982,10 +2983,11 @@ public class Main extends Activity {
   updateViewerDate();
   details.setText((at+1)+" / "+sequence.size());
   retryClip=null;
-  action.setEnabled(true);action.setText(x.video?"播放视频":"查看原图");
+  nextEnhanced=x.enhanced();
+  action.setEnabled(true);action.setText(x.video?"播放视频":nextEnhanced?"查看增强版":"查看原图");
   previousButton.setEnabled(at>0);nextButton.setEnabled(at+1<sequence.size());
   previousButton.setAlpha(at>0?1f:.3f);nextButton.setAlpha(at+1<sequence.size()?1f:.3f);
-  message(x.phoneMovie()?"若没有画面或声音，长按播放视频可兼容播放":"");backdrop(0);refreshFilm();
+  message(x.phoneMovie()?"若没有画面或声音，长按播放视频可兼容播放":x.enhanced()?"增强版预览 · 长按下方按钮查看原图":"");backdrop(0);refreshFilm();
   if(!((FilmStrip)film).tracking)followPhoto();
  }
  void message(String s){
@@ -3243,15 +3245,29 @@ public class Main extends Activity {
    return true;
   }
  }
+ boolean nextEnhanced;
  void openOriginal(){
   if(!stage.idle())return;
   if(vault.token().isEmpty()){viewer.dismiss();connectDialog();return;}
   Vault.Item x=sequence.get(at);
   if(x.video){if(retryClip==x)compatible(x);else play(x);return;}
-  int serial=epoch;action.setEnabled(false);message("正在连接电脑并读取原图…");
+  boolean enhanced=nextEnhanced&&x.enhanced();
+  int serial=epoch;action.setEnabled(false);message(enhanced?"正在从电脑读取增强版…":"正在连接电脑并读取原图…");
   media.execute(()->{
-   try{Bitmap b=vault.original(x,()->epoch==serial);ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){online=true;deck.invalidatePage(4);photo.put(b);message("原图预览  ·  双指缩放或双击");action.setText("已打开原图");}});}
-   catch(Throwable e){ui(()->{if(epoch==serial){message(reason(e));action.setEnabled(true);}});}
+   try{
+    Bitmap b=vault.picture(x,enhanced,()->epoch==serial);
+    ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){
+     online=true;deck.invalidatePage(4);photo.put(b);
+     message((enhanced?"增强版":"原图")+"预览  ·  双指缩放或双击");
+     nextEnhanced=x.enhanced()&&!enhanced;
+     action.setText(nextEnhanced?"查看增强版":enhanced?"查看原图":"已打开原图");
+     action.setEnabled(x.enhanced());
+    }});
+   }catch(Throwable e){ui(()->{if(epoch==serial){
+    if(enhanced){nextEnhanced=false;action.setText("查看原图");message("增强版暂不可用，请更新预览或查看原图");}
+    else message(reason(e));
+    action.setEnabled(true);
+   }});}
   });
  }
  class Zoom extends ImageView {
