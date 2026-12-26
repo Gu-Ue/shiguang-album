@@ -1141,7 +1141,17 @@ impl Desk {
                                 });
                             });
                     });
-                    u.add_space(16.);
+                    u.with_layout(Layout::right_to_left(Align::TOP), |u| {
+                        u.spacing_mut().item_spacing.x = 3.;
+                        if !saved && !self.streaming && message_action(u, "pencil", "修改后重发").clicked() {
+                            self.draft=st(&turn["text"]);
+                            self.pictures.clear();
+                            self.focus_input=true;
+                            self.saving=Some(Instant::now());
+                        }
+                        markdown::copy(u,"复制原文",&st(&turn["text"]));
+                    });
+                    u.add_space(5.);
                     if !st(&turn["reply"]).is_empty() {
                         markdown::show(u, &st(&turn["reply"]));
                     } else if flag(&turn["pending"]) {
@@ -1165,16 +1175,10 @@ impl Desk {
                     }
                     if !flag(&turn["pending"]) {
                         u.horizontal_wrapped(|u|{
-                            u.spacing_mut().button_padding=vec2(5.,3.);
+                            u.spacing_mut().item_spacing.x = 3.;
                             markdown::copy(u,"复制回复",&st(&turn["reply"]));
-                            if !saved && !self.streaming && u.add(Button::new(RichText::new("修改后重发").size(13.).color(muted(u))).frame(false))
-                                .on_hover_text("仅填回文字，图片需重新选择").clicked(){
-                                self.draft=st(&turn["text"]);
-                                self.pictures.clear();
-                                self.focus_input=true;
-                                self.saving=Some(Instant::now());
-                            }
                             if !st(&turn["usage"]).is_empty() {
+                                u.add_space(7.);
                                 u.label(RichText::new(st(&turn["usage"])).size(12.).color(muted(u)));
                             }
                         });
@@ -2207,6 +2211,18 @@ fn region(u: &mut Ui, key: &str, rect: Rect) -> Ui {
     page.set_clip_rect(rect.intersect(u.clip_rect()));
     page
 }
+fn message_action(u: &mut Ui, key: &str, label: &str) -> Response {
+    let (r, res) = u.allocate_exact_size(Vec2::splat(30.), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, u.is_enabled(), label));
+    let hot = res.hovered() || res.has_focus();
+    if hot {
+        u.painter().rect_filled(r, 8, layer(u, Layer::Message));
+    }
+    let ink = if key == "check" {accent(u)} else if hot {u.visuals().text_color()} else {muted(u)};
+    glyph(u.painter(),r.center(),key,ink,18.);
+    res.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand)
+}
+
 fn icon_button(u: &mut Ui, key: &str, label: &str, size: f32) -> Response {
     let (r, res) = u.allocate_exact_size(Vec2::splat(size), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, u.is_enabled(), label));
@@ -2240,6 +2256,15 @@ fn glyph(p: &Painter, pt: Pos2, name: &str, color: Color32, size: f32) {
         p.circle_filled(a(x, y), r * sc, color);
     };
     match name {
+        "copy" => {
+            bx(8., 8., 13., 13., 2.8);
+            ln(&[(5.,16.), (4.,16.), (3.,15.), (3.,5.), (3.5,3.7), (5.,3.), (15.,3.), (16.,4.), (16.,5.)]);
+        }
+        "pencil" => {
+            ln(&[(3.,21.), (4.3,15.8), (16.6,3.5), (18.,3.), (19.4,3.5), (20.5,4.6),
+                  (21.,6.), (20.5,7.4), (8.2,19.7), (3.,21.)]);
+            ln(&[(14.7,5.4), (18.6,9.3)]);
+        }
         "search" => {
             ring(10.3, 10.3, 7.);
             ln(&[(15.3, 15.3), (21., 21.)]);
@@ -2640,6 +2665,53 @@ mod tests {
                 assert!(!d.chat_tab && d.pictures.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn copy_action_keeps_markdown_and_edit_only_fills_composer() {
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        fonts.families.insert(FontFamily::Name("heading".into()),fonts.families[&FontFamily::Proportional].clone());
+        ctx.set_fonts(fonts);
+        let mut desk=Desk::default();
+        let data=json!({"chat":{"sid":"test","turns":[{"text":"question","reply":"**answer**"}]}});
+        let mut buttons=Vec::new();
+        let run=|events:Vec<Event>, d:&mut Desk|{
+            ctx.run(RawInput{events,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(480.,440.))),..Default::default()}, |c|{
+                CentralPanel::default().show(c,|u|{
+                    d.thread(u,&data);
+                });
+            })
+        };
+        let _=run(vec![],&mut desk);
+        let out=run(vec![],&mut desk);
+        for shape in out.shapes {
+            if let epaint::Shape::Text(t)=shape.shape {
+                if t.galley.text()=="answer" {
+                    let y=t.pos.y+t.galley.size().y+27.;
+                    buttons.push(pos2(23.,y));
+                }
+                if t.galley.text()=="question" {
+                    let y=t.pos.y+t.galley.size().y+30.;
+                    buttons.push(pos2(424.,y));
+                    buttons.push(pos2(457.,y));
+                }
+            }
+        }
+        for (i,pos) in buttons.iter().copied().enumerate() {
+            let click=|pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            let _=run(vec![Event::PointerMoved(pos),click(true)],&mut desk);
+            let clicked=run(vec![click(false)],&mut desk);
+            if i!=1 {
+                let expected=if i==0 {"question"} else {"**answer**"};
+                assert!(clicked.platform_output.commands.iter().any(|op|matches!(op,OutputCommand::CopyText(t) if t==expected)), "copy {i} at {pos:?}");
+            } else {
+                assert_eq!(desk.draft,"question");
+            }
+        }
+        assert_eq!(buttons.len(),3);
+        assert_eq!(desk.draft,"question");
+        assert!(desk.focus_input && desk.pending.is_none());
     }
 
     #[test]

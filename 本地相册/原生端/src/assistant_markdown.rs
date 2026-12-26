@@ -107,17 +107,12 @@ pub(super) fn copy(u: &mut Ui, label: &str, text: &str) {
     if copied {
         u.ctx().request_repaint_after(Duration::from_millis(1450));
     }
-    if u.add(
-        Button::new(
-            RichText::new(if copied { "已复制" } else { label })
-                .size(13.)
-                .color(muted(u)),
-        )
-        .frame(false),
-    )
-    .on_hover_text("保留原始格式")
-    .clicked()
-    {
+    let action = if copied {
+        message_action(u, "check", "已复制")
+    } else {
+        message_action(u, "copy", label)
+    };
+    if action.clicked() {
         u.ctx().copy_text(text.to_owned());
         u.data_mut(|d| d.insert_temp(id, now));
     }
