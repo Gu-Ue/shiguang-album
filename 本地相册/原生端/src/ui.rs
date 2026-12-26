@@ -836,7 +836,7 @@ impl App {
                         }
                         ui.strong("视频打开方式");
                         if let Some(i) =
-                            segments(ui, &["本机播放器", "相册内播放"], self.inside as usize)
+                            segments(ui, &["独立窗口", "相册内播放"], self.inside as usize)
                         {
                             self.inside = i == 1;
                             self.save_settings()

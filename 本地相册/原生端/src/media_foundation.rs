@@ -1,5 +1,5 @@
 //! Minimal Windows SDK mfplay.h binding. COM objects live only on their playback thread.
-//! Load the system component on demand so Windows editions without it can still use Qt.
+//! Load the system component on demand so gallery startup never requires a decoder.
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path, ptr::null, sync::OnceLock};
 
 type Hr = i32;

@@ -38,6 +38,8 @@ def package(exe, out, wheels=None):
             line for line in deps if not line.lower().startswith(("pyside6", "shiboken6"))) + "\n")
         if wheels:
             for wheel in wheels.glob("*.whl"):
+                if wheel.name.lower().startswith(("pyside6", "shiboken6", "pyqt")):
+                    continue
                 inner.write(wheel, ".wheels/" + wheel.name, zipfile.ZIP_STORED)
         inner.write(exe, "原生端/shiguang.exe")
         inner.write(Path(exe).with_name("standby.exe"), "原生端/standby.exe")

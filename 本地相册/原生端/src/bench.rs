@@ -397,7 +397,7 @@ impl Run {
             if !a.ready || self.at.elapsed().as_millis() < 450 {
                 return;
             }
-            let log = base().join("原生端/play-test.log");
+
             match self.stage {
                 0 => {
                     a.go(Albums);
@@ -483,7 +483,7 @@ impl Run {
                     a.close_view();
                     a.go(Videos);
                     self.log["videos"] = json!(a.filtered.len());
-                    let _ = fs::write(&log, "");
+
                     a.open(0, true)
                 }
                 13 | 14 => {
@@ -491,10 +491,10 @@ impl Run {
                         return;
                     }
                     self.log[if self.stage == 13 { "video" } else { "compat" }] =
-                        json!(fs::read_to_string(&log).unwrap_or_default());
+                        a.movie.as_ref().map(|m|json!({"duration":m.state.length,"position":m.state.position,"compatible":m.compatible()})).unwrap_or(Value::Null);
                     if self.stage == 13 {
                         a.stop_player();
-                        let _ = fs::write(log, "");
+
                         a.play(true)
                     } else {
                         a.close_view();

@@ -30,7 +30,7 @@
 
 ## 客户端
 
-Android 应用和两个 Windows 客户端共享本地 Python 服务。桌面版用 Qt WebEngine 加载网页，原生版用 Rust 和 egui 绘制界面，常用视频优先通过 Windows 播放，兼容播放使用 Qt。两版使用同一份原件、人物分组和索引。
+Android 与 Windows 共享本地 Python 服务。Windows 原生版的相册内播放和独立窗口均由 Rust 控制，使用 Windows Media Foundation。直接解码失败时自动调用本机 FFmpeg 生成临时 MP4，也可以手动选择「兼容播放」。默认静音，可取消转换，关闭或切换会清理临时文件。需要 Windows 媒体组件，原生版无需 Qt。
 
 ## 首次部署
 
@@ -103,7 +103,7 @@ Windows Python 3.11 依赖按已解析的版本锁定。原生版使用 Cargo.lo
 
 图库.sqlite 保存照片身份、版本、摘要和人工整理记录。索引.json 继续供旧工具读取，由扫描器和整理操作更新。桌面列表按修订号分批获取，旧工具仍可不带分页参数请求。恢复迁移先核对身份、收藏、人物和证件标记，再接入手机。
 
-本地可使用 python -m unittest discover -v、python test_cross_review.py 和 python test_gallery.py 运行隔离测试。网络测试使用回环连接。Android CI 使用占位配对值编译，不签发安装包。
+本地可使用 python -m unittest discover -v 和 python test_cross_review.py 运行隔离测试。网络测试使用回环连接。Android CI 使用占位配对值编译，不签发安装包。
 
 ## 新版使用教程
 
@@ -149,14 +149,10 @@ Windows Python 3.11 依赖按已解析的版本锁定。原生版使用 Cargo.lo
 ```powershell
 python -m pip install -r requirements.txt
 $env:ALBUM_PYTHON = (Get-Command pythonw.exe).Source
-python .\本地相册\桌面端\desktop.py
-```
-
-原生版可在同一环境执行以下命令。
-
-```powershell
 cargo run --release --locked --manifest-path .\本地相册\原生端\Cargo.toml
 ```
+
+兼容播放优先用原生端目录内的 ffmpeg.exe，其次查找随相册安装的 .env 或 ALBUM_PYTHON 所在环境内的 imageio-ffmpeg。旧版 Qt 桌面界面单独保留，只有运行旧版才需要 requirements-legacy-qt.txt。
 
 把照片目录放在「本地相册」旁。首次试用请使用测试资料。移动和移入回收站会操作电脑上的文件。网页和原生版共用本地端口 18764，请避免同时运行两个不同目录的服务。
 

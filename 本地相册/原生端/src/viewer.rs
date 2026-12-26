@@ -1,11 +1,5 @@
 use super::*;
 use crate::ui::{accent, muted};
-use crate::video_host::VideoHost;
-use std::{
-    io::Write,
-    os::windows::process::CommandExt,
-    process::{Command, Stdio},
-};
 /// Preview coordinates only. Never change the bytes or the face box coordinate system.
 #[derive(Default, Clone, Copy)]
 pub struct Orientation { turns: usize, mirrored: bool }
@@ -46,34 +40,6 @@ fn video_bounds(area: Rect, pixels: f32) -> [i32; 4] {
 impl App {
     pub fn stop_player(&mut self) {
         self.movie = None;
-        let host = self.video_host.take();
-        if let Some(slot) = &host {
-            slot.hide();
-        }
-        if let Some(mut proc) = self.player.take() {
-            let id = proc.id();
-            let cleanup = move || {
-                // EOF is the same shutdown request as quit, even if the pipe is full.
-                drop(proc.stdin.take());
-                for _ in 0..40 {
-                    if proc.try_wait().ok().flatten().is_some() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                if proc.try_wait().ok().flatten().is_none() {
-                    let _ = proc.kill();
-                }
-                let _ = proc.wait();
-                drop(host);
-                let temp = std::env::temp_dir().join(format!("shiguang-clip-{id}.mp4"));
-                if temp.is_file() {
-                    let _ = fs::remove_file(temp);
-                }
-            };
-            std::thread::spawn(cleanup);
-        }
-        self.clip = None;
     }
     // Only a real exit should reposition the underlying grid. open() also
     // calls close_view() when replacing the previous image.
@@ -103,7 +69,7 @@ impl App {
         self.close_view();
         let p = &self.photos[self.filtered[j]];
         if p.video && !self.inside && !force {
-            self.post("native", json!({"id":p.id}));
+            if crate::player_window::open(&self.root,p,self.movie_volume).is_err(){self.say("独立播放器启动失败");}
             return;
         }
         self.view = Some(j);
@@ -116,50 +82,9 @@ impl App {
     }
     pub fn play(&mut self, compatible: bool) {
         self.stop_player();
-        if !compatible {
-            let item = &self.photos[self.filtered[self.view.unwrap()]];
-            self.movie =
-                native_video::Session::start(self.hwnd, self.root.clone(), item, self.movie_volume);
-            if self.movie.is_some() {
-                return;
-            }
-        }
-        self.play_qt(compatible);
-    }
-    fn play_qt(&mut self, compatible: bool) {
-        self.stop_player();
-        let host = match VideoHost::new(self.hwnd) {
-            Ok(h) => h,
-            Err(e) => {
-                self.say(format!("无法打开播放窗口（{e}）"));
-                return;
-            }
-        };
-        let id = &self.photos[self.filtered[self.view.unwrap()]].id;
-        let mut cmd =
-            Command::new(std::env::var_os("ALBUM_PYTHON").unwrap_or_else(|| "pythonw.exe".into()));
-        cmd.arg(base().join("原生端/play.py"))
-            .arg(id)
-            .arg(host.handle().to_string())
-            .arg(if compatible { "1" } else { "0" })
-            .arg("--hosted")
-            .stdin(Stdio::piped())
-            .creation_flags(0x08000000);
-        if std::env::args().any(|s| s == "--mute") {
-            cmd.args(["--mute", "--test"]);
-        }
-        match cmd.spawn() {
-            Ok(child) => {
-                self.player = Some(child);
-                self.video_host = Some(host);
-            }
-            Err(e) => self.say(e.to_string()),
-        }
-    }
-    fn command(&mut self, s: &str) {
-        if let Some(stdin) = self.player.as_mut().and_then(|p| p.stdin.as_mut()) {
-            let _ = writeln!(stdin, "{}", s);
-        }
+        let item=&self.photos[self.filtered[self.view.unwrap()]];
+        self.movie=native_video::Session::start(self.hwnd,self.root.clone(),item,self.movie_volume,compatible);
+        if self.movie.is_none(){self.say("无法创建原生播放窗口");}
     }
     pub fn viewer(&mut self, c: &Context) {
         let j = self.view.unwrap();
@@ -182,13 +107,8 @@ impl App {
             .to_string();
         if let Some(session) = self.movie.as_mut() {
             if let Err(error) = session.update() {
-                match error {
-                    native_video::Failure::Source => {
-                        self.stop_player();
-                        self.say("视频版本或路径无法确认，请重新扫描后再打开");
-                    }
-                    native_video::Failure::Decoder => self.play_qt(false),
-                }
+                self.stop_player();
+                self.say(error.message());
                 c.request_repaint();
             }
         }
@@ -229,8 +149,6 @@ impl App {
                 if c.input(|i| i.key_pressed(Key::Space)) && video {
                     if let Some(movie) = &self.movie {
                         movie.send(native_video::Command::Toggle);
-                    } else {
-                        self.command("toggle");
                     }
                 }
                 if self.movie.is_some() && c.input(|i| i.key_pressed(Key::F)) {
@@ -278,7 +196,7 @@ impl App {
                         if !self.sample {
                             actions.push(("打开并选中文件", 133.));
                             if video {
-                                actions.extend([("本机播放", 88.), ("兼容播放", 88.)]);
+                                actions.extend([("独立播放", 88.), ("兼容播放", 88.)]);
                             } else {
                                 actions.push(("框选人脸", 88.));
                                 if self.person.is_empty() {
@@ -328,9 +246,9 @@ impl App {
                                     "打开并选中文件" => {
                                         self.post("reveal", json!({"id":id}))
                                     }
-                                    "本机播放" => {
+                                    "独立播放" => {
                                         self.stop_player();
-                                        self.post("native", json!({"id":id}))
+                                        if crate::player_window::open(&self.root,&self.photos[idx],self.movie_volume).is_err(){self.say("独立播放器启动失败");}
                                     }
                                     "兼容播放" => self.play(true),
                                     "框选人脸" => {
@@ -443,19 +361,11 @@ impl App {
                             self.post("similar", json!({"id":id,"version":self.photos[idx].version}));
                         }
                     }
-                    if video
-                        && u.button(if self.movie.is_some() {
-                            "备用播放"
-                        } else {
-                            "原始播放"
-                        })
-                        .clicked()
-                    {
-                        self.details = false;
-                        if self.movie.is_some() {
-                            self.play_qt(false);
-                        } else {
-                            self.play(false);
+                    if video {
+                        let direct=self.movie.as_ref().is_some_and(|m|!m.compatible());
+                        if u.button(if direct {"兼容播放"}else{"原始播放"}).clicked(){
+                            self.details=false;
+                            self.play(direct);
                         }
                     }
                     u.spacing_mut().button_padding.x = 10.;
@@ -531,6 +441,12 @@ impl App {
                         let bounds = video_bounds(r, c.pixels_per_point());
                         movie.layout((ready && showing).then_some(bounds));
                         if !ready {
+                            if movie.compatible(){
+                                if cancel_button(u,r){self.stop_player(); self.say("已取消兼容播放");}
+                                controls(u,&mut next);
+                                c.request_repaint_after(Duration::from_millis(120));
+                                return;
+                            }
                             loading(u, &mut self.images, &id, r);
                         }
                         c.request_repaint_after(Duration::from_millis(if !ready {
@@ -546,44 +462,7 @@ impl App {
                         controls(u, &mut next);
                         return;
                     }
-                    if self
-                        .player
-                        .as_mut()
-                        .is_some_and(|p| p.try_wait().ok().flatten().is_some())
                     {
-                        self.stop_player();
-                        self.say("播放已结束，可切换兼容播放")
-                    }
-                    if self.player.is_some() {
-                        let clip = (self.dialog.kind.is_empty()
-                            && !c.memory(|m| m.any_popup_open()))
-                        .then(|| (video_bounds(r, c.pixels_per_point()), dark));
-                        let changed = self.clip != clip;
-                        if changed {
-                            if let Some((bounds, dark)) = clip {
-                                let theme = match (self.aurora,dark) {
-                                    (true,true) => "aurora-dark",
-                                    (true,false) => "aurora-light",
-                                    (false,true) => "dark",
-                                    (false,false) => "light",
-                                };
-                                self.command(&format!("0 0 {} {} {theme}", bounds[2], bounds[3]));
-                            } else if let Some(slot) = &self.video_host {
-                                slot.hide();
-                            }
-                            self.clip = clip;
-                        }
-                        if let (Some((bounds, _)), Some(slot)) = (clip, &self.video_host) {
-                            if slot.child_ready() {
-                                if changed || !slot.visible() {
-                                    slot.show(bounds);
-                                }
-                            } else {
-                                loading(u, &mut self.images, &id, r);
-                                c.request_repaint_after(Duration::from_millis(16));
-                            }
-                        }
-                    } else {
                         u.painter().text(
                             r.center(),
                             Align2::CENTER_CENTER,
@@ -801,99 +680,115 @@ impl App {
         c.request_repaint();
     }
     fn movie_controls(&mut self, c: &Context, bar: Color32) {
-        use crate::native_video::Command::*;
         let Some(session) = &self.movie else { return };
-        let st = session.state;
-        let mut expand = false;
-        let mut save = false;
-        TopBottomPanel::bottom("movie_controls")
-            .frame(
-                Frame::new()
-                    .fill(bar)
-                    .inner_margin(Margin::symmetric(18, 10)),
-            )
-            .show_separator_line(false)
-            .show(c, |u| {
-                let width = u.available_width();
-                let color = accent(u);
-                u.visuals_mut().selection.bg_fill = color;
-                if st.length == 0. {
-                    u.disable();
+        let (save,expand)=controls(c,bar,session,&mut self.movie_volume,self.movie_full);
+        if save {self.save_settings();}
+        if expand {self.toggle_movie_fullscreen(c);}
+    }
+}
+pub(super) fn cancel_button(u: &mut Ui, r: Rect) -> bool {
+    let at = r.center();
+    u.painter().text(
+        at - vec2(0., 26.),
+        Align2::CENTER_CENTER,
+        "正在准备兼容播放…",
+        FontId::proportional(16.),
+        u.visuals().text_color(),
+    );
+    u.put(
+        Rect::from_center_size(at + vec2(0., 24.), vec2(112., 36.)),
+        Button::new("取消转换"),
+    )
+    .clicked()
+}
+pub(super) fn controls(
+    c: &Context,
+    bar: Color32,
+    session: &native_video::Session,
+    volume: &mut f32,
+    full: bool,
+) -> (bool, bool) {
+    use crate::native_video::Command::*;
+    let st = session.state;
+    let mut expand = false;
+    let mut save = false;
+    TopBottomPanel::bottom("movie_controls")
+        .frame(
+            Frame::new()
+                .fill(bar)
+                .inner_margin(Margin::symmetric(18, 10)),
+        )
+        .show_separator_line(false)
+        .show(c, |u| {
+            let width = u.available_width();
+            let color = accent(u);
+            u.visuals_mut().selection.bg_fill = color;
+            if st.length == 0. {
+                u.disable();
+            }
+            u.spacing_mut().slider_width = width;
+            u.spacing_mut().button_padding = vec2(12., 8.);
+            let mut t = st.position;
+            let seek = u
+                .add(
+                    Slider::new(&mut t, 0.0..=st.length.max(0.001))
+                        .show_value(false)
+                        .trailing_fill(true),
+                )
+                .on_hover_text("调整播放进度");
+            if seek.changed() {
+                session.send(Seek(t));
+            }
+            u.horizontal(|u| {
+                if u.button(if st.length == 0. {
+                    "加载中"
+                } else if st.playing {
+                    "暂停"
+                } else if st.position >= st.length - 0.02 {
+                    "重播"
+                } else {
+                    "播放"
+                })
+                .clicked()
+                {
+                    session.send(Toggle);
                 }
-                u.spacing_mut().slider_width = width;
-                u.spacing_mut().button_padding = vec2(12., 8.);
-                let mut t = st.position;
-                let seek = u
-                    .add(
-                        Slider::new(&mut t, 0.0..=st.length.max(0.001))
-                            .show_value(false)
-                            .trailing_fill(true),
-                    )
-                    .on_hover_text("调整播放进度");
-                if seek.changed() {
-                    session.send(Seek(t));
-                }
-                u.horizontal(|u| {
-                    if u.button(if st.length == 0. {
-                        "加载中"
-                    } else if st.playing {
-                        "暂停"
-                    } else if st.position >= st.length - 0.02 {
-                        "重播"
-                    } else {
-                        "播放"
-                    })
-                    .clicked()
-                    {
-                        session.send(Toggle);
+                u.label(format!("{}  /  {}", clock(t), clock(st.length)));
+                u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                    expand = u.button(if full { "退出全屏" } else { "全屏" }).clicked();
+                    u.spacing_mut().slider_width = 92.;
+                    let volume_response = u
+                        .add(
+                            Slider::new(volume, 0.0..=1.0)
+                                .show_value(false)
+                                .trailing_fill(true),
+                        )
+                        .on_hover_text("音量");
+                    save = volume_response.drag_stopped()
+                        || volume_response.changed() && !volume_response.dragged();
+                    if volume_response.changed() {
+                        session.send(Volume(*volume));
                     }
-                    u.label(format!("{}  /  {}", clock(t), clock(st.length)));
-                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                        expand = u
-                            .button(if self.movie_full {
-                                "退出全屏"
-                            } else {
-                                "全屏"
-                            })
-                            .clicked();
-                        u.spacing_mut().slider_width = 92.;
-                        let volume = u
-                            .add(
-                                Slider::new(&mut self.movie_volume, 0.0..=1.0)
-                                    .show_value(false)
-                                    .trailing_fill(true),
-                            )
-                            .on_hover_text("音量");
-                        save = volume.drag_stopped() || volume.changed() && !volume.dragged();
-                        if volume.changed() {
-                            session.send(Volume(self.movie_volume));
-                        }
-                        if u.button(if st.muted { "开启声音" } else { "静音" })
-                            .clicked()
-                        {
-                            session.send(Mute(!st.muted));
-                        }
-                        if u.button(format!("{}×", if st.length == 0. { 1. } else { st.rate }))
-                            .on_hover_text("切换倍速")
-                            .clicked()
-                        {
-                            let rates = [1., 1.25, 1.5, 2., 0.5, 0.75];
-                            let i = rates
-                                .iter()
-                                .position(|v| (*v - st.rate).abs() < 0.01)
-                                .unwrap_or(0);
-                            session.send(Rate(rates[(i + 1) % rates.len()]));
-                        }
-                    });
+                    if u.button(if st.muted { "开启声音" } else { "静音" })
+                        .clicked()
+                    {
+                        session.send(Mute(!st.muted));
+                    }
+                    if u.button(format!("{}×", if st.length == 0. { 1. } else { st.rate }))
+                        .on_hover_text("切换倍速")
+                        .clicked()
+                    {
+                        let rates = [1., 1.25, 1.5, 2., 0.5, 0.75];
+                        let i = rates
+                            .iter()
+                            .position(|v| (*v - st.rate).abs() < 0.01)
+                            .unwrap_or(0);
+                        session.send(Rate(rates[(i + 1) % rates.len()]));
+                    }
                 });
             });
-        if save {
-            self.save_settings();
-        }
-        if expand {
-            self.toggle_movie_fullscreen(c);
-        }
-    }
+        });
+    (save, expand)
 }
 fn loading(u: &mut Ui, images: &mut Images, id: &str, r: Rect) {
     let key = images.versioned(id);

@@ -1,5 +1,4 @@
-// Qt owns a native child, which egui cannot paint over. Give each playback
-// its own Rust-owned clipping parent, hidden before any decoder teardown.
+// Isolate the Media Foundation video surface from the egui overlay.
 use std::ptr::null;
 
 #[link(name = "user32")]
@@ -20,8 +19,6 @@ extern "system" {
     ) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn ShowWindow(hwnd: isize, command: i32) -> i32;
-    fn GetWindow(hwnd: isize, which: u32) -> isize;
-    fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: isize, process: *mut u32) -> u32;
     fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
 }
@@ -65,16 +62,6 @@ impl VideoHost {
             self.hide();
         }
     }
-    pub fn visible(&self) -> bool {
-        unsafe { GetWindowLongW(self.0, -16) & 0x10000000 != 0 }
-    }
-    pub fn child_ready(&self) -> bool {
-        // IsWindowVisible also checks ancestors. This parent is still hidden.
-        unsafe {
-            let child = GetWindow(self.0, 5); // GW_CHILD
-            child != 0 && GetWindowLongW(child, -16) & 0x10000000 != 0
-        }
-    }
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.0, 0);
@@ -85,7 +72,7 @@ impl VideoHost {
 impl Drop for VideoHost {
     fn drop(&mut self) {
         // The reaper can run off the UI thread. Only the creator may destroy
-        // the host, so post WM_CLOSE to our own control once Qt has exited.
+        // the host, so post WM_CLOSE to our own control after Media Foundation shuts down.
         let mut pid = 0;
         unsafe {
             GetWindowThreadProcessId(self.0, &mut pid);
@@ -101,6 +88,7 @@ mod tests {
     use super::*;
     #[link(name = "user32")]
     extern "system" {
+        fn GetWindowLongW(hwnd:isize,index:i32)->i32;
         fn DestroyWindow(hwnd: isize) -> i32;
     }
 

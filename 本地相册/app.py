@@ -686,8 +686,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(hub.handle(body,REVISION))
             if self.path=='/api/native':
                 key=body.get('id','')
-                if ROOT!=APP.parent or not re.fullmatch('[a-f0-9]{24}',key) or not item(key)['video']:raise ValueError('请选择视频')
-                subprocess.Popen([sys.executable,str(APP/'桌面端/desktop.py'),'--play',key],creationflags=0x08000000)
+                if ROOT!=APP.parent or not re.fullmatch('[a-f0-9]{24}',key):raise ValueError('请选择视频')
+                row,_=checked_item(key,body.get('version'))
+                if not row['video']:raise ValueError('请选择视频')
+                exe=next((APP/'原生端'/name for name in ('shiguang.exe','时光相册原生版.exe')
+                          if (APP/'原生端'/name).is_file()),None)
+                if not exe:raise ValueError('请先安装原生播放器')
+                data={k:row[k] for k in ('id','path','name','size','video','version')}
+                data['root']=str(ROOT)
+                player=subprocess.Popen([str(exe),'--player'],stdin=subprocess.PIPE,creationflags=0x08000000)
+                with player.stdin as stream:
+                    stream.write(json.dumps(data,ensure_ascii=False).encode('utf8'))
+                threading.Thread(target=player.wait,daemon=True).start()
                 return self.send_json({'ok':True})
             if self.path == '/api/reveal':
                 p=safe_path(item(body.get('id'))['path'])

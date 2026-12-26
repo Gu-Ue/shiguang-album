@@ -26,8 +26,7 @@ jobs:
           cargo build --release --locked --manifest-path 本地相册/原生端/Cargo.toml
       - name: Collect locked wheels and assemble sanitized kit
         run: |
-          Get-Content requirements.txt | Where-Object { $_ -notmatch '^(PySide6|shiboken6)' } | Set-Content -Encoding ascii native.txt
-          python -m pip download --only-binary=:all: --dest wheels -r native.txt
+          python -m pip download --only-binary=:all: --dest wheels -r requirements.txt
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python 本地相册/部署/package_kit.py "$env:RUNNER_TEMP/native/release/shiguang.exe" Shiguang-Windows.zip wheels
       - name: Verify installation with synthetic media

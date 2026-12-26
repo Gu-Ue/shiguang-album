@@ -21,6 +21,9 @@ def verify(path):
             with zipfile.ZipFile(io.BytesIO(outer.read("payload.zip"))) as payload:
                 code = {name for name in payload.namelist() if not name.startswith(".wheels/")}
                 assert code == set(FILES) | {"requirements.txt", "原生端/shiguang.exe", "原生端/standby.exe"}
+                assert not any(n.lower().startswith((".wheels/pyside6", ".wheels/shiboken6", ".wheels/pyqt"))
+                               for n in payload.namelist())
+                assert b"pyside" not in payload.read("requirements.txt").lower()
                 assert len(set(payload.namelist())) == len(payload.namelist())
                 assert all(n.endswith(".whl") and n.count("/") == 1
                            for n in payload.namelist() if n not in code)
@@ -39,7 +42,9 @@ def verify(path):
         script = """
 from pathlib import Path
 from PIL import Image
-import app, hashlib
+import app, hashlib, importlib.util, imageio_ffmpeg
+assert importlib.util.find_spec("PySide6") is None
+assert Path(imageio_ffmpeg.get_ffmpeg_exe()).is_file()
 root = app.ROOT
 assert root == Path.cwd().parent
 files = [root/'一.jpg', root/'旅行/二.png', root.parent/'排除.png']

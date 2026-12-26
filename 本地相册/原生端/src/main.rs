@@ -26,6 +26,8 @@ mod viewer;
 mod video_host;
 mod media_foundation;
 mod native_video;
+mod transcode;
+mod player_window;
 fn st(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
@@ -413,12 +415,9 @@ struct App {
     start: Option<Pos2>,
     sample: bool,
     hwnd: isize,
-    player: Option<std::process::Child>,
-    video_host: Option<video_host::VideoHost>,
     movie: Option<native_video::Session>,
     movie_full: bool,
     movie_volume: f32,
-    clip: Option<([i32; 4], bool)>,
     details: bool,
     nav: navigation::Navigation,
     tour: usize,
@@ -428,8 +427,8 @@ struct App {
     bench: Option<bench::Run>,
 }
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, benchmark: bool) -> Self {
-        let c = &cc.egui_ctx;
+    fn configure_window(cc: &eframe::CreationContext<'_>) -> isize {
+        let c=&cc.egui_ctx;
         let mut fonts = FontDefinitions::default();
         for (key, path) in [
             ("yahei", r"C:\Windows\Fonts\msyh.ttc"),
@@ -458,10 +457,14 @@ impl App {
             .families
             .insert(FontFamily::Name("heading".into()), heading);
         c.set_fonts(fonts);
-        let hwnd = match cc.window_handle().unwrap().as_raw() {
+        match cc.window_handle().unwrap().as_raw() {
             RawWindowHandle::Win32(w) => w.hwnd.get(),
             _ => 0,
-        };
+        }
+    }
+    fn new(cc: &eframe::CreationContext<'_>, benchmark: bool) -> Self {
+        let c = &cc.egui_ctx;
+        let hwnd=Self::configure_window(cc);
         let pref: Value = if benchmark {
             Value::Null
         } else {
@@ -557,12 +560,9 @@ impl App {
             start: None,
             sample: false,
             hwnd,
-            player: None,
-            video_host: None,
             movie: None,
             movie_full: false,
             movie_volume: pref["movieVolume"].as_f64().unwrap_or(0.70).clamp(0.,1.) as f32,
-            clip: None,
             details: false,
             nav: Default::default(),
             tour: 0,
@@ -1113,6 +1113,14 @@ extern "system" {
     fn GetSystemMetrics(code: i32) -> i32;
 }
 fn main() {
+    if std::env::args().nth(1).as_deref()==Some("--player") {
+        player_window::run();
+    } else {
+        gallery();
+    }
+    native_video::drain();
+}
+fn gallery() {
     let bench = std::env::args().any(|s| s == "--bench" || s == "--design" || s == "--smoke");
     let mut viewport = ViewportBuilder::default()
         .with_inner_size([1150., 740.])

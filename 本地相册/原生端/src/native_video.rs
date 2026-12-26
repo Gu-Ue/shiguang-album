@@ -1,5 +1,27 @@
-//! Direct playback of local MP4-family video. Qt remains the decoder fallback.
+//! Direct and converted clips share one Rust-controlled Media Foundation session.
 use super::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+struct Worker;
+impl Drop for Worker {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::Release);
+    }
+}
+pub fn drain() {
+    let start = Instant::now();
+    if ACTIVE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let com = Apartment::init();
+    while ACTIVE.load(Ordering::Acquire) > 0 && start.elapsed() < Duration::from_secs(3) {
+        if let Some(c) = &com {
+            c.pump()
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 use crate::{
     media_foundation::{Apartment, Player},
     video_host::VideoHost,
@@ -37,6 +59,26 @@ pub struct Status {
 pub enum Failure {
     Source,
     Decoder,
+    Conversion,
+    Missing,
+    Space,
+    Timeout,
+    Cancelled,
+    Platform,
+}
+impl Failure {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Source => "视频版本或路径无法确认，请重新扫描后再打开",
+            Self::Missing => "未找到本机 FFmpeg 组件，请修复相册安装",
+            Self::Space => "无法创建播放缓存，请检查剩余空间和写入权限",
+            Self::Timeout => "视频转换超时，已停止并清理缓存",
+            Self::Cancelled => "已取消兼容播放",
+            Self::Platform => "Windows 媒体组件不可用，请检查媒体功能包",
+            Self::Conversion => "无法转换这段视频，请确认文件完整并包含画面",
+            Self::Decoder => "系统无法解码该视频，原文件未改动",
+        }
+    }
 }
 type Outcome = Result<Status, Failure>;
 pub struct Session {
@@ -45,7 +87,8 @@ pub struct Session {
     rx: Receiver<Outcome>,
     pub state: Status,
     bounds: Option<[i32; 4]>,
-    started: Instant,
+    cancel: Arc<AtomicBool>,
+    compatible: Arc<AtomicBool>,
 }
 const VIDEO_PORT: u16 = 18764;
 
@@ -111,7 +154,14 @@ struct Source {
     version: String,
     size: usize,
 }
+struct Control {
+    cancel: Arc<AtomicBool>,
+    compatible: Arc<AtomicBool>,
+    port: u16,
+}
+
 fn run(
+    control: Control,
     source: Source,
     host: Arc<VideoHost>,
     rx: Receiver<Command>,
@@ -119,7 +169,7 @@ fn run(
     volume: f32,
 ) -> Result<(), Failure> {
     use Failure::{Decoder, Source};
-    // Hold a read-only share across the service check and the initial decoder open.
+    // Pin the version during validation, direct decoding and any fallback conversion.
     let path = local(Path::new(&source.root), &source.path).ok_or(Source)?;
     let guard = fs::OpenOptions::new()
         .read(true)
@@ -127,12 +177,53 @@ fn run(
         .open(&path)
         .map_err(|_| Source)?;
     if guard.metadata().map_err(|_| Source)?.len() != source.size as u64
-        || !validated(&source.id, &source.version, VIDEO_PORT)
+        || !validated(&source.id, &source.version, control.port)
     {
         return Err(Source);
     }
-    let com = Apartment::init().ok_or(Decoder)?;
-    let p = Player::open(&com, &path, host.handle()).ok_or(Decoder)?;
+    let com = Apartment::init().ok_or(Failure::Platform)?;
+    if control.cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if !control.compatible.load(Ordering::Acquire) {
+        match play_file(&path, &com, &host, &rx, tx, volume) {
+            Err(Decoder) => {}
+            result => return result,
+        }
+        // No second fallback for a failed conversion, or for a changed source.
+        if control.cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        control.compatible.store(true, Ordering::Release);
+        let _ = tx.send(Ok(Status {
+            muted: true,
+            ..Default::default()
+        }));
+    }
+    let clip = crate::transcode::convert(&base(), &path, &control.cancel)?;
+    if control.cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if !validated(&source.id, &source.version, control.port) {
+        return Err(Source);
+    }
+    drop(guard);
+    if control.cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    play_file(clip.path(), &com, &host, &rx, tx, volume)
+}
+
+fn play_file(
+    path: &Path,
+    com: &Apartment,
+    host: &VideoHost,
+    rx: &Receiver<Command>,
+    tx: &mpsc::SyncSender<Outcome>,
+    volume: f32,
+) -> Result<(), Failure> {
+    use Failure::Decoder;
+    let p = Player::open(com, path, host.handle()).ok_or(Decoder)?;
     let start = Instant::now();
     while p.state() == Some(0) {
         com.pump();
@@ -143,7 +234,6 @@ fn run(
             return Err(Decoder);
         }
     }
-    drop(guard);
     let length = p.duration().filter(|v| *v > 0.).ok_or(Decoder)?;
     if !p.video() || !p.mute(true) {
         return Err(Decoder);
@@ -226,12 +316,14 @@ fn run(
     Ok(())
 }
 impl Session {
-    pub fn start(parent: isize, root: String, item: &Photo, volume: f32) -> Option<Self> {
-        let ext = Path::new(&item.path)
-            .extension()?
-            .to_str()?
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
+    pub fn start(
+        parent: isize,
+        root: String,
+        item: &Photo,
+        volume: f32,
+        compatible: bool,
+    ) -> Option<Self> {
+        if !item.video {
             return None;
         }
         let source = Source {
@@ -241,15 +333,25 @@ impl Session {
             version: item.version.clone(),
             size: item.size,
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let compatible = Arc::new(AtomicBool::new(compatible));
+        let control = Control {
+            cancel: cancel.clone(),
+            compatible: compatible.clone(),
+            port: VIDEO_PORT,
+        };
         let host = Arc::new(VideoHost::new(parent).ok()?);
         let worker = host.clone();
         let (tx, commands) = mpsc::channel();
         let (events, rx) = mpsc::sync_channel(2);
+        ACTIVE.fetch_add(1, Ordering::Release);
+        let ticket = Worker;
         thread::Builder::new()
             .name("album-video".into())
             .spawn(move || {
-                if let Err(e) = run(source, worker, commands, &events, volume) {
-                    let _ = events.try_send(Err(e));
+                let _ticket = ticket;
+                if let Err(e) = run(control, source, worker, commands, &events, volume) {
+                    let _ = events.send(Err(e));
                 }
             })
             .ok()?;
@@ -262,8 +364,12 @@ impl Session {
                 ..Default::default()
             },
             bounds: None,
-            started: Instant::now(),
+            cancel,
+            compatible,
         })
+    }
+    pub fn compatible(&self) -> bool {
+        self.compatible.load(Ordering::Acquire)
     }
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
@@ -275,9 +381,6 @@ impl Session {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => return Err(Failure::Decoder),
             }
-        }
-        if self.state.length == 0. && self.started.elapsed() > Duration::from_secs(4) {
-            return Err(Failure::Source);
         }
         Ok(())
     }
@@ -295,6 +398,7 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
         self.host.hide();
     }
 }
@@ -349,6 +453,123 @@ mod tests {
             });
             assert_eq!(validated(&"a".repeat(24), &"b".repeat(32), port), accept);
             server.join().unwrap();
+        }
+    }
+
+    // Optional Windows integration. Point to a synthetic movie outside the app,
+    // never to a real library. The test host is a hidden STATIC control.
+    #[test]
+    #[ignore = "requires an isolated media fixture and synthetic loopback server"]
+    fn generated_media_playback() {
+        let Some(sample) = std::env::var_os("ALBUM_TEST_MOVIE") else {
+            return;
+        };
+        let sample = PathBuf::from(sample);
+        let mode = std::env::var("ALBUM_TEST_MODE").unwrap_or_default();
+        let port = std::env::var("ALBUM_TEST_PORT").unwrap().parse().unwrap();
+        let source = Source {
+            root: sample.parent().unwrap().to_str().unwrap().into(),
+            path: sample.file_name().unwrap().to_str().unwrap().into(),
+            id: "a".repeat(24),
+            version: "b".repeat(32),
+            size: sample.metadata().unwrap().len() as usize,
+        };
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateWindowExW(
+                e: u32,
+                c: *const u16,
+                t: *const u16,
+                s: u32,
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                p: isize,
+                m: isize,
+                i: isize,
+                v: *const (),
+            ) -> isize;
+            fn DestroyWindow(w: isize) -> i32;
+        }
+        let cls: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                std::ptr::null(),
+                0x80000000,
+                0,
+                0,
+                640,
+                360,
+                0,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(parent, 0);
+        let com = Apartment::init().unwrap();
+        let host = Arc::new(VideoHost::new(parent).unwrap());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let compatible = Arc::new(AtomicBool::new(!matches!(mode.as_str(), "direct" | "auto")));
+        let control = Control {
+            cancel: cancel.clone(),
+            compatible: compatible.clone(),
+            port,
+        };
+        let (cmd, rx) = mpsc::channel();
+        let (tx, status) = mpsc::sync_channel(2);
+        let start = Instant::now();
+        let worker = thread::spawn(move || run(control, source, host, rx, &tx, 0.20));
+        let mut sent = false;
+        let mut located = false;
+        while !worker.is_finished() && start.elapsed() < Duration::from_secs(15) {
+            com.pump();
+            if mode == "cancel" && start.elapsed() > Duration::from_millis(300) {
+                cancel.store(true, Ordering::Release);
+            }
+            if let Ok(Ok(s)) = status.try_recv() {
+                assert!(s.muted);
+                if s.playing && s.length > 3. && s.position > 0. && !sent {
+                    assert_eq!(compatible.load(Ordering::Acquire), mode != "direct");
+                    println!(
+                        "duration {:.2}, first frame after {:?}",
+                        s.length,
+                        start.elapsed()
+                    );
+                    cmd.send(Command::Seek(2.4)).unwrap();
+                    sent = true;
+                }
+                if sent && s.position > 2.25 {
+                    println!("seek {:.3}", s.position);
+                    located = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+        cancel.store(true, Ordering::Release);
+        drop(cmd);
+        drop(status);
+        while !worker.is_finished() {
+            com.pump();
+            thread::sleep(Duration::from_millis(8));
+        }
+        let result = worker.join().unwrap();
+        unsafe {
+            DestroyWindow(parent);
+        }
+        match mode.as_str() {
+            "cancel" => assert_eq!(result, Err(Failure::Cancelled)),
+            "stale" | "changed" => assert_eq!(result, Err(Failure::Source)),
+            "bad" => assert_eq!(result, Err(Failure::Conversion)),
+            "missing" => assert_eq!(result, Err(Failure::Missing)),
+            _ => {
+                assert!(located, "{result:?}");
+                assert!(result.is_ok());
+            }
         }
     }
 }
