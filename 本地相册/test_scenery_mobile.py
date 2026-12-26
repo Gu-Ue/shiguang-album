@@ -17,7 +17,8 @@ class Resumable(TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        folder = Path(temp.name)
+        # Windows hosted runners may return an 8.3 TEMP alias. Match app.ROOT.
+        folder = Path(temp.name).resolve(strict=True)
         self.image = folder / "sample.jpg"
         Image.linear_gradient("L").resize((72, 58)).convert("RGB").save(self.image)
         self.digest = hashlib.sha256(self.image.read_bytes()).digest()
