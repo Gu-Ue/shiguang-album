@@ -13,6 +13,26 @@ import tempfile
 from concurrent.futures import CancelledError
 from time import monotonic
 
+UNAVAILABLE = 41
+
+if __name__ == "__main__":
+    _job = json.loads(sys.argv[1])
+    if os.name == "nt" and _job["model"]:
+        # In the installed Anaconda interpreter, importing Pillow first may
+        # bind an older VC runtime. Pin the system DLLs in this worker only.
+        import ctypes
+
+        _deps = Path(__file__).resolve().parent / "数据" / "搜索依赖"
+        if (_deps / "onnxruntime").is_dir():
+            _system = Path(os.environ["SystemRoot"]) / "System32"
+            try:
+                _dlls = [ctypes.WinDLL(str(_system / name)) for name in (
+                    "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"
+                )]
+            except OSError:
+                raise SystemExit(UNAVAILABLE)
+            sys.path.insert(0, str(_deps))
+
 from PIL import Image, ImageOps
 
 import file_versions as fv
@@ -24,7 +44,6 @@ _SLOT = OneAtATime()
 WEIGHT_NAME = "realesr-general-x4v3.pth"
 HALO = 44  # 34 convolutions plus resampling, contrast and luminance filters
 MAX_PIXELS = 12_000_000
-UNAVAILABLE = 41
 NO_SPACE = 43
 
 
@@ -101,17 +120,6 @@ def _child(job):
     engine = None
     if job["model"]:
         try:
-            # The PC launcher carries its optional search runtime alongside the app.
-            # A fresh worker does not inherit the parent's sys.path or DLL handles.
-            deps = Path(__file__).resolve().parent / "数据" / "搜索依赖"
-            if os.name == "nt" and (deps / "onnxruntime").is_dir():
-                import ctypes
-
-                system = Path(os.environ["SystemRoot"]) / "System32"
-                dlls = [ctypes.WinDLL(str(system / name)) for name in (
-                    "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"
-                )]
-                sys.path.insert(0, str(deps))
             from scenery_model import Engine
 
             engine = Engine(Path(job["model"]))
@@ -215,7 +223,7 @@ if __name__ == "__main__":
     import errno
 
     try:
-        raise SystemExit(_child(json.loads(sys.argv[1])))
+        raise SystemExit(_child(_job))
     except OSError as exc:
         if exc.errno == errno.ENOSPC:
             raise SystemExit(NO_SPACE)
