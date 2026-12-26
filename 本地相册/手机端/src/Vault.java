@@ -20,7 +20,7 @@ final class Vault {
   String id,tag,name,album,date,previewKey,dateSource,category,searchNotes; boolean noMemory;
   String key(){return previewKey;}
   JSONArray virtualAlbums;
-  long size,offset; boolean video; int bytes,seconds;
+  long size,offset; boolean video; int bytes,seconds,width,height;
   Item(JSONObject j)throws Exception {
    id=j.getString("id");tag=j.getString("tag");previewKey=VersionKey.preview(tag,j.has("version")?j.optString("version",""):null);name=j.getString("name");album=j.getString("album");date=j.getString("date");video=j.getBoolean("video");size=j.getLong("size");
    dateSource=j.optString("dateSource","");category=j.optString("category","");noMemory=j.optBoolean("noMemory");
@@ -29,6 +29,7 @@ final class Vault {
    searchNotes=category+(note==null?"":" "+note.optString("tags")+" "+note.optString("albums")+" "+note.optString("note"));
    if(date.length()<10||date.charAt(4)!='-'||date.charAt(7)!='-')throw new IOException("预览日期格式不正确");
    if(!VersionKey.hex(id,24)||size<=0)throw new IOException("预览目录格式错误");
+   width=j.optInt("width",0);height=j.optInt("height",0);
    offset=j.optLong("offset",-1);bytes=j.optInt("bytes",0);seconds=j.optInt("seconds",0);
   }
  }

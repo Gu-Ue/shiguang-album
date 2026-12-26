@@ -358,7 +358,7 @@ impl App {
         }
         u.spacing_mut().item_spacing = vec2(gap, 16.);
         let can_clear = !people && self.can_deselect(u);
-        let viewport = Rect::from_min_size(u.available_rect_before_wrap().min, vec2(width, u.available_height()));
+        let viewport = u.available_rect_before_wrap();
         let cards_area = sc.auto_shrink([false, false]).show_rows(u, h + 74., cards.len().div_ceil(cols), |u, range| {
             Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
             let clear = can_clear && crate::ui::blank_clicked(u, viewport);

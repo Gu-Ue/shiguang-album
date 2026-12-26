@@ -34,6 +34,41 @@ class Library(unittest.TestCase):
             app.scan()
         return app
 
+    def test_oriented_dimensions_and_incremental_backfill(self):
+        a=self.app
+        ex=Image.Exif()
+        ex[274]=6
+        Image.new('RGB',(80,35)).save(self.src,exif=ex)
+        a.scan()
+        k,row=next(iter(a.INDEX.items()))
+        self.assertEqual((row['width'],row['height']),(35,80))
+        with catalog.connect(self.data) as db:
+            raw=json.loads(db.execute('SELECT info FROM media WHERE id=?',(k,)).fetchone()[0])
+            for field in ('width','height'):raw.pop(field)
+            db.execute('UPDATE media SET info=? WHERE id=?',(json.dumps(raw),k))
+        with patch.object(a,'media_dimensions',wraps=a.media_dimensions) as probe:
+            a.scan()
+            a.scan()
+            probe.assert_called_once_with(self.src,False)
+        self.assertEqual(a.INDEX[k]['height'],80)
+        (self.src.parent/'bad.jpg').write_bytes(b'bad')
+        a.scan()
+        self.assertEqual(sorted(r['width'] for r in a.INDEX.values()),[0,35])
+
+    def test_movie_track_rotation_and_unknown_format(self):
+        def box(key,data):
+            return (8+len(data)).to_bytes(4,'big')+key+data
+        path=self.src.with_suffix('.mp4')
+        for version in (0,1):
+            header=bytearray(40+12*version)
+            header[0]=version
+            matrix=bytes(4)+(65536).to_bytes(4,'big')+bytes(28)
+            track=box(b'tkhd',header+matrix+(1920<<16).to_bytes(4,'big')+(1080<<16).to_bytes(4,'big'))
+            path.write_bytes(box(b'moov',box(b'trak',track)))
+            self.assertEqual(self.app.movie_dimensions(path),(1080,1920))
+        path.write_bytes(b'unknown')
+        self.assertEqual(self.app.media_dimensions(path,True),(0,0))
+
     def test_identity(self):
         import shutil
         a=self.app

@@ -67,6 +67,9 @@ pub fn title(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).font(heading(23.)).strong());
 }
 pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Value>) {
+    tile_thumb(ui,images,key,r,face,false);
+}
+fn tile_thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Value>, fit: bool) {
     let p = ui.painter();
     let round = if face.is_some() {
         32
@@ -80,6 +83,9 @@ pub fn thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Val
     let pending=images.previews.active();
     let preview_key=pending.then(||Id::new(&path));
     if let Some((id, size)) = images.image(path) {
+        let r = if fit {
+            Rect::from_center_size(r.center(),size * (r.size()/size).min_elem())
+        } else { r };
         let mut crop = r.size() * (size / r.size()).min_elem();
         let mut center = size * 0.5;
         if let Some(b) = face {
@@ -313,8 +319,8 @@ pub(super) fn reveal_offset(y: f32, size: f32, top: f32, height: f32, pinned: f3
 // Register the background first so tiles and day controls win the hit test.
 // Use a real click target: a release after dragging must not clear the selection.
 pub(super) fn blank_clicked(u: &Ui, viewport: Rect) -> bool {
-    u.interact(viewport, u.id().with("selection-background"), Sense::click())
-        .clicked_by(PointerButton::Primary)
+    let hit=u.interact(viewport, u.id().with("selection-background"), Sense::click());
+    hit.clicked() || hit.secondary_clicked()
 }
 
 impl App {
@@ -627,6 +633,11 @@ impl App {
                         ui.label("正在连接本机图库…");
                         return;
                     }
+                    // Register on the whole pane, outside virtual rows (including the empty tail).
+                    if (self.mode == Albums || self.photo_list()) && self.can_deselect(ui)
+                        && blank_clicked(ui, ui.available_rect_before_wrap()) {
+                        self.finish_selection();
+                    }
                     if self.mode == Albums || self.mode == People && self.person.is_empty() {
                         self.cards(ui)
                     } else if self.mode == Trash {
@@ -793,78 +804,96 @@ impl App {
                 }
                 let menu = u.menu_button("\u{e9e9}  视图", |ui| {
                     ui.multiply_opacity(motion::enter(ui.ctx(),Id::new("display motion")));
-                    ui.set_width(312.);
-                    ui.spacing_mut().item_spacing.y = 10.;
-                    if list {
-                        if !matches!(self.mode, Videos | Docs) {
-                            if ui.button("幻灯片播放     F5").clicked() {
-                                ui.close_menu();
-                                self.start_slides();
+                    ui.set_width(if list && self.layout_scope().is_some() {368.} else {312.});
+                    let height=ui.ctx().screen_rect().height();
+                    let mut options=|ui: &mut Ui| {
+                        ui.spacing_mut().item_spacing.y = if height<600. { 5. } else { 10. };
+                        if list {
+                            if !matches!(self.mode, Videos | Docs) {
+                                if ui.button("幻灯片播放     F5").clicked() {
+                                    ui.close_menu();
+                                    self.start_slides();
+                                }
+                                ui.separator();
+                            }
+                            if let Some(scope) = self.layout_scope() {
+                                if let Some(i)=segments(ui,&mosaic::LABELS,self.layouts[scope] as usize) {
+                                    self.layouts[scope]=mosaic::STYLES[i];
+                                    self.save_settings();
+                                }
+                            }
+                            if ui.checkbox(&mut self.fit_tiles,"显示完整照片").changed() {
+                                self.save_settings();
+                            }
+                            ui.strong("排列顺序");
+                            let options = &["从新到旧", "从旧到新", "按文件名"];
+                            if let Some(i) = segments(ui, options, self.order()) {
+                                self.sort = i;
+                                self.rebuild();
+                                self.save_settings()
                             }
                             ui.separator();
                         }
-                        ui.strong("排列顺序");
-                        let options = &["从新到旧", "从旧到新", "按文件名"];
-                        if let Some(i) = segments(ui, options, self.order()) {
-                            self.sort = i;
-                            self.rebuild();
+                        ui.strong("视频打开方式");
+                        if let Some(i) =
+                            segments(ui, &["本机播放器", "相册内播放"], self.inside as usize)
+                        {
+                            self.inside = i == 1;
                             self.save_settings()
                         }
                         ui.separator();
-                    }
-                    ui.strong("视频打开方式");
-                    if let Some(i) =
-                        segments(ui, &["本机播放器", "相册内播放"], self.inside as usize)
-                    {
-                        self.inside = i == 1;
-                        self.save_settings()
-                    }
-                    ui.separator();
-                    ui.strong("外观");
-                    if let Some(i)=segments(ui,&["极光","经典"],(!self.aurora) as usize){
-                        self.aurora=i==0;
-                        self.appearance(ui.ctx());
-                        self.save_settings();
-                        ui.ctx().request_repaint();
-                    }
-                    if let Some(i) = segments(ui, &["跟随系统", "亮色", "暗色"], self.theme)
-                    {
-                        self.theme = i;
-                        self.appearance(ui.ctx());
-                        self.save_settings()
-                    }
-                    if list || self.mode == Albums {
-                        let albums = self.mode == Albums;
-                        ui.separator();
-                        let resp = ui
-                            .vertical(|u| {
-                                u.strong(if albums {
-                                    "相册封面大小"
-                                } else {
-                                    "缩略图大小"
-                                });
-                                u.spacing_mut().slider_width = 240.;
-                                if u.add(
-                                    Slider::new(
-                                        if albums {
-                                            &mut self.album_width
-                                        } else {
-                                            &mut self.density
-                                        },
-                                        if albums { 125.0..=450.0 } else { 115.0..=320.0 },
-                                    )
-                                    .integer()
-                                    .suffix(" px"),
-                                )
-                                .changed()
-                                {
-                                    self.save_settings()
-                                }
-                            })
-                            .response;
-                        if resp.contains_pointer() {
-                            self.wheel(ui, false)
+                        ui.strong("外观");
+                        if let Some(i)=segments(ui,&["极光","经典"],(!self.aurora) as usize){
+                            self.aurora=i==0;
+                            self.appearance(ui.ctx());
+                            self.save_settings();
+                            ui.ctx().request_repaint();
                         }
+                        if let Some(i) = segments(ui, &["跟随系统", "亮色", "暗色"], self.theme)
+                        {
+                            self.theme = i;
+                            self.appearance(ui.ctx());
+                            self.save_settings()
+                        }
+                        if list || self.mode == Albums {
+                            let albums = self.mode == Albums;
+                            ui.separator();
+                            let resp = ui
+                                .vertical(|u| {
+                                    u.strong(if albums {
+                                        "相册封面大小"
+                                    } else {
+                                        "缩略图大小"
+                                    });
+                                    u.spacing_mut().slider_width = 240.;
+                                    if u.add(
+                                        Slider::new(
+                                            if albums {
+                                                &mut self.album_width
+                                            } else {
+                                                &mut self.density
+                                            },
+                                            if albums { 125.0..=450.0 } else { 115.0..=320.0 },
+                                        )
+                                        .integer()
+                                        .suffix(" px"),
+                                    )
+                                    .changed()
+                                    {
+                                        self.save_settings()
+                                    }
+                                })
+                                .response;
+                            if resp.contains_pointer() {
+                                self.wheel(ui, false)
+                            }
+                        }
+                    };
+                    if height<600. {
+                        ScrollArea::vertical().max_height((height-48.).max(120.))
+                            .auto_shrink([false,true]).show(ui, options);
+                    } else {
+                        options(ui);
                     }
                 });
                 self.mark("视图", menu.response.rect);
@@ -1116,23 +1145,33 @@ impl App {
             }
         }
     }
+    fn layout_scope(&self) -> Option<usize> {
+        if self.mode != All {return None;}
+        if !self.album.is_empty() || !self.folder.is_empty() || self.work.rule["album"].is_string()
+            || self.work.info["smart"].get(&self.work.scope).is_some() {Some(1)}
+        else if self.work.scope.is_empty() {Some(0)} else {None}
+    }
+    pub(super) fn browse_anchor(&self) -> Option<(String,f32)> {
+        let (j,y)=self.layout.anchor()?;
+        Some((self.photos.get(*self.filtered.get(j)?)?.id.clone(),y))
+    }
     pub fn arrange(&mut self, width: f32) {
+        let style=self.layout_scope().map(|s| self.layouts[s]).unwrap_or_default();
+        let variable=style!=mosaic::Style::Grid;
         let cols = (((width + 10.) / (self.density + 10.)).floor() as usize).max(1);
-        if self.layout.cols == cols && self.layout.width == width {
+        if self.layout.cols == cols && self.layout.width == width && self.layout.style==style {
             return;
         }
-        let old = self
-            .layout
-            .rows
-            .iter()
-            .rev()
-            .find(|r| r.2 <= self.layout.top && r.3.is_empty())
-            .map(|r| r.0);
+        let old = self.layout.restore.take().and_then(|(id,y)|
+            self.filtered.iter().position(|&i| self.photos[i].id==id).map(|j|(j,y))
+        ).or_else(|| self.layout.jump.is_none().then(||self.layout.anchor()).flatten());
         let pitch = (width + 10.) / cols as f32;
         let mut lay = LayoutData {
             cols,
             width,
             cell: pitch - 10.,
+            style,
+            tiles: Vec::with_capacity(if variable {self.filtered.len()} else {0}),
             jump: self.layout.jump,
             ..Default::default()
         };
@@ -1188,12 +1227,17 @@ impl App {
                 lay.height += 49.;
             }
             while i < end {
-                let stop = (i + cols).min(end);
-                if lay.jump.is_none() && old.is_some_and(|o| i <= o && o < stop) {
-                    lay.jump = Some(lay.height)
+                let y=lay.height;
+                let stop = if variable {
+                    lay.band(i,end-i,|k| self.photos[self.filtered[i+k]].aspect)
+                } else {
+                    lay.height+=pitch;
+                    (i+cols).min(end)
+                };
+                if let Some((j,offset))=old.filter(|&(j,_)| i<=j && j<stop) {
+                    lay.jump=Some((lay.tile(j,i,y).center().y-offset).max(0.));
                 }
-                lay.rows.push((i, stop, lay.height, String::new()));
-                lay.height += pitch;
+                lay.rows.push((i,stop,y,String::new()));
                 i = stop;
             }
             lay.height += 18.;
@@ -1278,13 +1322,15 @@ impl App {
             };
         self.arrange(width);
         let h = u.available_height();
+        self.layout.viewport=h;
         if let Some(id) = self.return_id.take() {
             self.return_mark = None;
             if let Some(j) = self.filtered.iter().position(|&i| self.photos[i].id == id) {
                 let lay = &mut self.layout;
                 if let Some(row) = lay.rows.iter().find(|r| r.3.is_empty() && r.0 <= j && j < r.1) {
                     let head = if lay.days.is_empty() { 0. } else { 49. };
-                    if let Some(y) = reveal_offset(row.2, lay.cell, lay.jump.unwrap_or(lay.top), h, head, lay.height) {
+                    let tile=lay.tile(j,row.0,row.2);
+                    if let Some(y) = reveal_offset(tile.top(), tile.height(), lay.jump.unwrap_or(lay.top), h, head, lay.height) {
                         lay.jump = Some(y);
                     }
                     self.return_mark = Some((j, Instant::now()));
@@ -1308,8 +1354,7 @@ impl App {
                 Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
                 u.set_min_size(vec2(width, self.layout.height));
                 let origin = u.min_rect().min;
-                let viewport = Rect::from_min_size(origin + v.min.to_vec2(), vec2(width, v.height()));
-                if self.can_deselect(u) && blank_clicked(u, viewport) {
+                if self.can_deselect(u) && blank_clicked(u, u.clip_rect()) {
                     self.finish_selection();
                 }
                 let lay = &self.layout;
@@ -1387,18 +1432,20 @@ impl App {
                     }
                     for j in *a..*b {
                         let p = &self.photos[self.filtered[j]];
-                        let r = Rect::from_min_size(
-                            pos + vec2((j - a) as f32 * (lay.cell + 10.), 0.),
-                            Vec2::splat(lay.cell),
-                        );
-                        if !r.intersects(clip) { continue; }
+                        let r = lay.tile(j,*a,*y).translate(origin.to_vec2());
+                        if !r.intersects(clip) {
+                            if lay.style!=mosaic::Style::Grid && r.intersects(clip.expand2(vec2(0.,80.))) {
+                                self.images.image(self.images.resource("/thumb/",&p.id));
+                            }
+                            continue;
+                        }
                         let response = u
                             .interact(r.intersect(clip), u.id().with(&p.id), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
                         if self.dialog.kind.is_empty() && self.tour == 0 {
                             response.clone().on_hover_text(&p.name);
                         }
-                        thumb(u, &mut self.images, &p.id, r, None);
+                        tile_thumb(u, &mut self.images, &p.id, r, None, self.fit_tiles);
                         if self.favorites.contains(&p.id) && !self.selecting {
                             let center = r.left_top() + vec2(19., 19.);
                             u.painter().circle_filled(center, 12., Color32::from_black_alpha(125));
@@ -1710,13 +1757,15 @@ fn viewer_return_preserves_visible_tiles_and_centers_distant_ones() {
 }
 
 #[test]
-fn only_a_primary_click_in_the_grid_background_deselects() {
+fn either_button_on_background_but_not_tiles_or_drags_deselects() {
     let ctx = Context::default();
     let tile = pos2(55., 55.);
     let gap = pos2(125., 55.);
     for (from, to, button, expected) in [
         (tile, tile, PointerButton::Primary, false),
-        (gap, gap, PointerButton::Secondary, false),
+        (tile, tile, PointerButton::Secondary, false),
+        (gap, gap, PointerButton::Secondary, true),
+        (gap, gap + vec2(0., 65.), PointerButton::Secondary, false),
         (gap, gap + vec2(0., 65.), PointerButton::Primary, false),
         (gap, gap, PointerButton::Primary, true),
     ] {

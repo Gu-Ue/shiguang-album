@@ -11,6 +11,7 @@ final class HomeDeck extends FrameLayout {
  final View[] pages=new View[5];
  final int[] rows=new int[5], tops=new int[5];
  final boolean[] stale=new boolean[5];
+ Main.GridAnchor timelineAnchor;
  int slot,detail=-1;
  private int next=-1;
  private float x,y,fraction;
@@ -32,6 +33,7 @@ final class HomeDeck extends FrameLayout {
   if(v==null)return;
   if(v==timeline){
    if(m.tab!=(slot==3?6:0)||!m.q.isEmpty()||v.getVisibility()!=VISIBLE)return;
+   if(slot==0)timelineAnchor=m.gridAnchor();
    v=m.grid;
   }
   if(v instanceof ScrollView)tops[slot]=v.getScrollY();
@@ -54,6 +56,7 @@ final class HomeDeck extends FrameLayout {
    int tab=i==3?6:0;
    if(m.tab!=tab||!m.q.isEmpty()||m.find.getVisibility()==VISIBLE)m.go(tab);
    m.grid.setSelectionFromTop(rows[i],tops[i]);
+   if(i==0)m.restoreAnchor(timelineAnchor,false);
    return;
   }
   View old=pages[i];

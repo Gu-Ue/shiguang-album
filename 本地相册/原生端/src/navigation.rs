@@ -17,6 +17,7 @@ pub struct Page {
     rank: Option<std::sync::Arc<Vec<String>>>,
     sort: usize,
     top: f32,
+    anchor: Option<(String,f32)>,
     singles: bool,
     rule: Value,
     origin: String,
@@ -125,6 +126,7 @@ impl App {
             rank: self.rank.clone(),
             sort: self.sort,
             top: self.layout.top,
+            anchor: self.browse_anchor(),
             singles: self.singles,
             rule:self.work.rule.clone(),
             origin:self.work.origin.clone(),
@@ -162,6 +164,7 @@ impl App {
         self.rebuild();
         self.layout.jump = Some(v.top);
         self.layout.top = v.top;
+        self.layout.restore = v.anchor;
         if self.mode == Trash {
             self.client.get("trash")
         }

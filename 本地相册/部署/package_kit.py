@@ -12,7 +12,7 @@ insights organizer_history people phone_control places recovery studio trash_cle
 visual_search wireless 一键同步 相册备份""".split()
 PHONE = "audit bridge build compact documents previews".split()
 JAVA = """AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
-HomeDeck HomeSwipe KeepSelection Main MonthRail Motion NavIcon PageMotion PhotoFilter
+HomeDeck HomeSwipe KeepSelection Main MonthRail Mosaic Motion NavIcon PageMotion PhotoFilter
 PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wireless""".split()
 FILES = (
     [name + ".py" for name in PC]

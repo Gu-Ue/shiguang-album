@@ -122,23 +122,57 @@ def safe_path(rel):
         raise ValueError('无效的文件路径')
     return p
 
+def movie_boxes(f,start,stop):
+    for _ in range(4096):
+        if start+8>stop:return
+        f.seek(start)
+        n=int.from_bytes(f.read(4),'big');kind=f.read(4)
+        if n==1:n=int.from_bytes(f.read(8),'big')
+        elif n==0:n=stop-start
+        if start+n<f.tell() or start+n>stop:return
+        yield kind,f.tell(),start+n
+        start+=n
+
+def movie_dimensions(path):
+    """MP4 track dimensions are 16.16 fixed point. Skip audio and media payloads."""
+    with path.open('rb') as f:
+        for atom,a,b in movie_boxes(f,0,path.stat().st_size):
+            if atom!=b'moov':continue
+            for kind,i,j in movie_boxes(f,a,b):
+                if kind!=b'trak':continue
+                for key,x,y in movie_boxes(f,i,j):
+                    if key!=b'tkhd':continue
+                    f.seek(x)
+                    matrix=x+(52 if f.read(1)==b'\x01' else 40)
+                    if matrix+44>y:continue
+                    f.seek(matrix)
+                    data=f.read(44)
+                    w,h=int.from_bytes(data[36:38],'big'),int.from_bytes(data[40:42],'big')
+                    if w and h:
+                        a11=int.from_bytes(data[:4],'big',signed=True)
+                        a12=int.from_bytes(data[4:8],'big',signed=True)
+                        return (h,w) if abs(a12)>abs(a11) else (w,h)
+    return 0,0
+
+def oriented_size(im,exif):
+    return im.size[::-1] if exif.get(274) in (5,6,7,8) else im.size
+
+def media_dimensions(path,video):
+    try:
+        if video:return movie_dimensions(path)
+        with Image.open(io.BytesIO(visual_search.preview(path)) if path.suffix.lower()=='.nef' else path) as im:
+            return oriented_size(im,im.getexif())
+    except Exception:
+        # The media item remains browsable even without a readable header.
+        return 0,0
+
 def movie_length(path):
     """Read MP4 / QuickTime movie header, skipping payloads without decoding."""
-    def boxes(f,start,stop):
-        for _ in range(4096):
-            if start+8>stop:return
-            f.seek(start)
-            n=int.from_bytes(f.read(4),'big');kind=f.read(4)
-            if n==1:n=int.from_bytes(f.read(8),'big')
-            elif n==0:n=stop-start
-            if start+n<f.tell() or start+n>stop:return
-            yield kind,f.tell(),start+n
-            start+=n
     try:
         with path.open('rb') as f:
-            for atom,a,b in boxes(f,0,path.stat().st_size):
+            for atom,a,b in movie_boxes(f,0,path.stat().st_size):
                 if atom!=b'moov':continue
-                for kind,i,j in boxes(f,a,b):
+                for kind,i,j in movie_boxes(f,a,b):
                     if kind!=b'mvhd':continue
                     f.seek(i)
                     v=f.read(1);width=8 if v==bytes([1]) else 4
@@ -171,15 +205,19 @@ def scan(resume_search=False):
             elif cached and cached.get('priorVersions'):extra['priorVersions']=cached['priorVersions']
             if cached and not cached.get('heifChecked') and p.suffix.lower() in ('.png','.heic','.heif'): cached=None
             if cached and cached.get('size') == st.st_size and cached.get('mtime') == st.st_mtime:
+                if 'width' not in cached or 'height' not in cached or cached.get('version')!=stamp:
+                    extra['width'],extra['height']=media_dimensions(p,cached['video'])
                 new[key] = dict(cached,version=stamp,path=rel,name=p.name,album=rel.rsplit('/',1)[0] if '/' in rel else '图库根目录',**extra)
                 continue
             date = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
             source = '文件修改时间'
             video = p.suffix.lower() in VIDEOS
+            width,height=media_dimensions(p,True) if video else (0,0)
             if not video:
                 try:
                     with Image.open(io.BytesIO(visual_search.preview(p)) if p.suffix.lower()=='.nef' else p) as im:
                         ex = im.getexif()
+                        width,height=oriented_size(im,ex)
                         raw = ex.get(306)
                         try: raw = ex.get_ifd(34665).get(36867) or raw
                         except Exception: pass
@@ -195,7 +233,7 @@ def scan(resume_search=False):
                         date = datetime(int(vals[0]), int(vals[1]), int(vals[2]), *[int(x or 0) for x in vals[3:]]).strftime('%Y-%m-%d %H:%M:%S')
                         source = '文件名日期'
                     except ValueError: pass
-            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix() if p.parent!=ROOT else '图库根目录', size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, heifChecked=True,**extra)
+            new[key] = dict(id=key, version=stamp, name=p.name, path=rel, album=p.parent.relative_to(ROOT).as_posix() if p.parent!=ROOT else '图库根目录', size=st.st_size, mtime=st.st_mtime, date=date, dateSource=source, video=video, width=width, height=height, heifChecked=True,**extra)
         for row in new.values():
             if row['video'] and 'seconds' not in row:row['seconds']=movie_length(ROOT/row['path'])
         if DATA==APP/'数据' and ROOT==APP.parent:

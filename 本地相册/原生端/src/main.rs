@@ -21,6 +21,7 @@ mod work;
 mod history;
 mod aurora;
 mod motion;
+mod mosaic;
 mod viewer;
 mod video_host;
 mod media_foundation;
@@ -126,6 +127,7 @@ struct Photo {
     size: usize,
     video: bool,
     secs: usize,
+    aspect: f32,
     key: Vec<u16>,
     letter: char,
     search: String,
@@ -165,6 +167,10 @@ impl Photo {
         )
         .to_lowercase();
         Self {
+            aspect: match (n(&v["width"]),n(&v["height"])) {
+                (0,_) | (_,0) => 1.,
+                (w,h) => w as f32 / h as f32,
+            },
             notes: v["notes"].clone(),
             category: st(&v["category"]),
             no_memory: flag(&v["noMemory"]),
@@ -309,6 +315,10 @@ const NAV: [(Mode, &str, &str); 8] = [
 ];
 #[derive(Default)]
 struct LayoutData {
+    tiles: Vec<Rect>,
+    viewport: f32,
+    style: mosaic::Style,
+    restore: Option<(String,f32)>,
     rows: Vec<(usize, usize, f32, String)>,
     days: Vec<usize>,
     pinned: Option<(usize, f32)>,
@@ -379,6 +389,8 @@ struct App {
     selection: HashSet<String>,
     sort: usize,
     density: f32,
+    layouts: [mosaic::Style; 2],
+    fit_tiles: bool,
     album_width: f32,
     collapsed: bool,
     theme: usize,
@@ -522,6 +534,8 @@ impl App {
                 .unwrap_or(236.)
                 .clamp(125., 450.) as f32,
             collapsed: flag(&pref["collapsed"]),
+            layouts: ["timelineLayout","albumLayout"].map(|key| mosaic::Style::read(&pref[key])),
+            fit_tiles: flag(&pref["fitTiles"]),
             density: pref["density"].as_f64().unwrap_or(180.).clamp(115., 320.) as f32,
             theme: n(&pref["theme"]).min(2),
             inside: flag(&pref["inside"]),
@@ -668,7 +682,7 @@ impl App {
     }
     fn save_settings(&self) {
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"hiddenPages":self.hidden,"classic":!self.aurora,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
+            let _=fs::write(prefs(),json!({"timelineLayout":self.layouts[0].key(),"albumLayout":self.layouts[1].key(),"fitTiles":self.fit_tiles,"hiddenPages":self.hidden,"classic":!self.aurora,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {
@@ -685,6 +699,7 @@ impl App {
         self.revision = v["revision"].clone();
         self.ready = true;
         self.guide_video = flag(&v["guideVideo"]);
+        let anchor = same_album.then(|| self.browse_anchor()).flatten();
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
         if !arr(&v["missing"]).is_empty() && !same_album {
             self.say("部分离线模型缺失，请在相册管理查看清单");
@@ -728,6 +743,7 @@ impl App {
         self.client.post("studio", json!({"action":"overview","client":"native"}));
         self.rebuild();
         if edited {self.layout.jump=Some(top);}
+        self.layout.restore=anchor;
     }
     fn order(&self) -> usize {
         self.sort

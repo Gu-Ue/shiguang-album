@@ -102,6 +102,7 @@ public class Main extends Activity {
  static class BrowseState{
   int tab,row,top,section,step=-1,slot,detail; int[] rows,tops;
   String folder,query,title,open,day;
+  GridAnchor anchor,timeline;
   boolean find,selecting;
   Map<String,Integer> result;
   Set<String> selected=new HashSet<>();
@@ -112,6 +113,7 @@ public class Main extends Activity {
   deck.remember();v.slot=deck.slot;v.detail=deck.detail;v.rows=deck.rows.clone();v.tops=deck.tops.clone();
   v.tab=tab;v.day=dayFilter;v.folder=album;v.query=search.getText().toString();v.title=resultTitle;
   v.result=new HashMap<>(results);v.find=find.getVisibility()==View.VISIBLE;
+  v.anchor=deck.mainGrid()?gridAnchor():null;v.timeline=deck.timelineAnchor;
   v.row=grid.getFirstVisiblePosition();v.top=grid.getChildCount()>0?grid.getChildAt(0).getTop()-grid.getPaddingTop():0;
   if(guide!=null)v.step=guide.step;
   if(sectionDialog!=null&&sectionDialog.isShowing())v.section=sectionKind;
@@ -123,6 +125,7 @@ public class Main extends Activity {
  void resumeBrowse(BrowseState v){
   if(v==null){filter();return;}
   System.arraycopy(v.rows,0,deck.rows,0,5);System.arraycopy(v.tops,0,deck.tops,0,5);
+  deck.timelineAnchor=v.timeline;
   album=v.folder;dayFilter=v.day;tab=v.tab;resultTitle=v.title;results.putAll(v.result);
   setQuery(v.query);deck.restore(v.slot,v.detail);
   if(v.find){find.setVisibility(View.VISIBLE);findButton.setText("收起");}
@@ -130,6 +133,7 @@ public class Main extends Activity {
    startSelection(-1);for(String key:v.selected)selection.toggle(key);refreshSelection();
   }
   grid.setSelectionFromTop(v.row,v.top);
+  restoreAnchor(v.anchor,false);
   if(v.open!=null)for(int i=0;i<shown.size();i++)if(v.open.equals(shown.get(i).tag)){show(i);break;}
   if(v.section==3)connectDialog();
   if(v.step>=0)root.post(()->{tour();guide.page(v.step);});
@@ -285,8 +289,7 @@ public class Main extends Activity {
   if(byDate){dayFilter=x.date.substring(0,10);go(ON_DAY);}
   else{album=x.album;go(1);}
   for(int i=0;i<shown.size();i++)if(shown.get(i).key().equals(x.key())){
-   int row=adapter.rowAt(i);
-   grid.setSelectionFromTop(row,dp(52));
+   positionTile(i,grid.getHeight()/2);
    break;
   }
  }
@@ -758,6 +761,7 @@ public class Main extends Activity {
  void switchSkin(Appearance next){
   handler.removeCallbacks(checkAppearance);
   deck.remember();
+  GridAnchor timeline=deck.timelineAnchor;
   int[] rows=deck.rows.clone(),tops=deck.tops.clone();
   CharSequence count=group.getText(),status=progress.getText();
   appearance=next;
@@ -771,6 +775,7 @@ public class Main extends Activity {
   renderedTab=renderedSlot=pinnedIndex=-1;
   timeChips.clear();light=null;
   buildHome(false);
+  deck.timelineAnchor=timeline;
   System.arraycopy(rows,0,deck.rows,0,rows.length);
   System.arraycopy(tops,0,deck.tops,0,tops.length);
   deck.restore(4,-1);
@@ -874,7 +879,7 @@ public class Main extends Activity {
   months=new MonthRail(this,stack);
   FrameLayout.LayoutParams track=(FrameLayout.LayoutParams)months.getLayoutParams();
   track.topMargin=dp(32);
-  grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){skeletons.scrolling(s!=SCROLL_STATE_IDLE);}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));pinDay();}});
+  grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){skeletons.scrolling(s!=SCROLL_STATE_IDLE);}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));pinDay();if(visible>0)adapter.prefetch(first+visible);}});
   FrameLayout.LayoutParams dock=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
   dock.setMargins(dp(12),0,dp(12),dp(8));host.addView(filters,dock);
   selectionBottom=row(false);selectionBottom.setBackgroundColor(surface);pad(selectionBottom,10,9);
@@ -913,7 +918,7 @@ public class Main extends Activity {
     wireless.send("127.0.0.1:18769","sync/"+id+"/marks",wireless.marks());
     new Books(this).refresh(id);
     vault.get("sync/"+id+"/done/"+vault.list.size()+"/"+added,1024);
-    ui(()->{clearPreviews();filter();note("");synced(head);toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
+    ui(()->{reloadPreviews();note("");synced(head);toast("已同步 "+vault.list.size()+" 项，补齐 "+added+" 项预览");});
    }catch(Exception e){
     try{vault.get("sync/"+id+"/failed",1024);}catch(Exception ignored){}
     ui(()->{filter();note("同步未完成，请重新运行电脑导入。"+reason(e));});
@@ -949,7 +954,8 @@ public class Main extends Activity {
    if(line==null||line.getChildAt(0) instanceof TextView)return -1;
    for(int i=0;i<line.getChildCount()&&r.start+i<r.end;i++){
     View cell=line.getChildAt(i);
-    if(x>=line.getLeft()+cell.getLeft()&&x<line.getLeft()+cell.getRight())return r.start+i;
+    if(x>=line.getLeft()+cell.getLeft()&&x<line.getLeft()+cell.getRight()
+       &&y>=line.getTop()+cell.getTop()&&y<line.getTop()+cell.getBottom())return r.start+i;
    }
    return -1;
   }
@@ -1030,7 +1036,18 @@ public class Main extends Activity {
    if(pos<0)pos=y>getHeight()/2?getLastVisiblePosition():getFirstVisiblePosition();
    if(pos>=0&&pos<adapter.rows.size()){
     GridAdapter.DayRow r=adapter.rows.get(pos);
-    if(!r.heading)return Math.min(r.end-1,r.start+Math.max(0,(int)((x-getPaddingLeft())/(cellSize(cols)+gap(cols)))));
+    View line=getChildAt(pos-getFirstVisiblePosition());
+    if(!r.heading&&line instanceof ViewGroup){
+     ViewGroup group=(ViewGroup)line;
+     float best=Float.MAX_VALUE;int result=r.start;
+     for(int i=0;i<group.getChildCount()&&r.start+i<r.end;i++){
+      View tile=group.getChildAt(i);
+      float dx=x-line.getLeft()-(tile.getLeft()+tile.getRight())*.5f;
+      float dy=y-line.getTop()-(tile.getTop()+tile.getBottom())*.5f;
+      if(dx*dx+dy*dy<best){best=dx*dx+dy*dy;result=r.start+i;}
+     }
+     return result;
+    }
    }
    return adapter.photoAt(pos);
   }
@@ -1128,6 +1145,79 @@ public class Main extends Activity {
   int w=grid.getWidth()>0?grid.getWidth():getResources().getDisplayMetrics().widthPixels;
   return GridScale.cell(w-grid.getPaddingLeft()-grid.getPaddingRight(),gap(n),n);
  }
+ String layoutKey(){
+  if(tab==1||tab==4&&resultTitle.startsWith("相册 · "))return "albumLayout";
+  return tab==0||tab==ON_DAY?"timelineLayout":null;
+ }
+ int chosenLayout(){
+  String key=layoutKey();
+  int value=key==null?Mosaic.GRID:vault.pref.getInt(key,Mosaic.GRID);
+  return value>=0&&value<Mosaic.LABELS.length?value:Mosaic.GRID;
+ }
+ void changeLayout(int style){
+  String key=layoutKey();
+  if(key==null||style<0||style>=Mosaic.LABELS.length||chosenLayout()==style&&!GridScale.compact(cols))return;
+  PinchGrid g=(PinchGrid)grid;
+  int y=g.getHeight()/2,index=g.nearest(g.getWidth()*.5f,y);
+  boolean first=g.getFirstVisiblePosition()==0&&(g.getChildCount()==0||g.getChildAt(0).getTop()>=0);
+  vault.pref.edit().putInt(key,style).apply();
+  if(GridScale.compact(cols)){
+   if(style!=Mosaic.GRID)resizeGrid(5,index,y);
+   return;
+  }
+  g.resetZoom();
+  adapter.rebuild();adapter.notifyDataSetChanged();
+  if(first)g.setSelectionFromTop(0,0);
+  else if(!shown.isEmpty())positionTile(index,y);
+ }
+ // A recycled row number alone is ambiguous after a density or metadata change.
+ static final class GridAnchor{
+  final String id;
+  final int y,width,cols,style,index;
+  GridAnchor(String id,int y,int width,int cols,int style,int index){
+   this.id=id;this.y=y;this.width=width;this.cols=cols;this.style=style;this.index=index;
+  }
+ }
+ GridAnchor gridAnchor(){
+  if(grid.getChildCount()==0||shown.isEmpty()||grid.getFirstVisiblePosition()==0&&grid.getChildAt(0).getTop()>=0)return null;
+  int y=grid.getHeight()/2;
+  int i=((PinchGrid)grid).nearest(grid.getWidth()*.5f,y);
+  if(i<0||i>=shown.size())return null;
+  int row=adapter.photoRow(i);
+  View line=grid.getChildAt(row-grid.getFirstVisiblePosition());
+  if(line instanceof ViewGroup){
+   View tile=((ViewGroup)line).getChildAt(i-adapter.rows.get(row).start);
+   if(tile!=null)y=line.getTop()+tile.getTop()+tile.getHeight()/2;
+  }
+  return new GridAnchor(shown.get(i).id,y,grid.getWidth(),cols,adapter.style,i);
+ }
+ void restoreAnchor(GridAnchor anchor,boolean reloaded){
+  // Keep the exact row offset supplied by HomeDeck when geometry hasn't changed.
+  if(anchor==null)return;
+  if(grid.getHeight()==0){
+   List<Vault.Item> source=shown;
+   grid.post(()->{if(source==shown&&grid.getHeight()>0)restoreAnchor(anchor,reloaded);});
+   return;
+  }
+  if(!reloaded&&anchor.width==grid.getWidth()&&anchor.cols==cols&&anchor.style==adapter.style
+    &&anchor.index<shown.size()&&anchor.id.equals(shown.get(anchor.index).id))return;
+  for(int i=0;i<shown.size();i++)if(anchor.id.equals(shown.get(i).id)){
+   positionTile(i,anchor.width==grid.getWidth()?anchor.y:grid.getHeight()/2);return;
+  }
+ }
+ void reloadPreviews(){
+  GridAnchor anchor=gridAnchor();
+  clearPreviews();filter();restoreAnchor(anchor,true);
+ }
+ void positionTile(int index,int y){
+  if(index<0||index>=shown.size())return;
+  int row=adapter.photoRow(index);
+  android.graphics.Rect bounds=adapter.tileBounds(row,index);
+  int lo=grid.getPaddingTop()+(tab==4?0:dp(44)),hi=grid.getHeight()-grid.getPaddingBottom();
+  int size=bounds.height();
+  int top=Math.max(lo,Math.min(y-size/2,hi-size));
+  grid.setSelectionFromTop(row,top-bounds.top-grid.getPaddingTop());
+ }
  void changeColumns(int count,int anchor){
   PinchGrid g=(PinchGrid)grid;
   int y=g.getHeight()/2;
@@ -1145,10 +1235,8 @@ public class Main extends Activity {
   grid.setPadding(dp(4),dp(34),dp(GridScale.compact(cols)?20:4),dp(2)+dockInset);
   adapter.rebuild();adapter.notifyDataSetChanged();
   if(!shown.isEmpty()){
-   int row=adapter.rowAt(pos);
-   if(y>=0&&adapter.rows.get(row).heading)row++;
-   int top=Math.max(dp(41),Math.min(y-cellSize(cols)/2,grid.getHeight()-cellSize(cols)));
-   grid.setSelectionFromTop(row,y>=0?top-grid.getPaddingTop():0);
+   if(y>=0)positionTile(pos,y);
+   else grid.setSelectionFromTop(adapter.rowAt(pos),0);
    if(!g.pinching&&motionEnabled()&&g.getHeight()>0&&y>=0){
     g.focusX=g.getWidth()*.5f;g.focusY=y;
     g.zoomFactor=previous>count?.96f:1.05f;
@@ -1162,7 +1250,7 @@ public class Main extends Activity {
   int top=grid.getChildCount()==0?0:grid.getChildAt(0).getTop()-grid.getPaddingTop();
   adapter.notifyDataSetChanged();
   if(!shown.isEmpty())grid.setSelectionFromTop(first,top);
-  toast(fitTiles?"按原比例显示完整照片":"缩略图填满方格");
+  toast(fitTiles?"按原比例显示完整照片":"缩略图填满画框");
  }
  // Use the same column list for touch, keyboard and accessibility navigation.
  // A single accessible list item paints all three labels. Measuring a list
@@ -1216,14 +1304,28 @@ public class Main extends Activity {
 
  void columnPicker(){
   if(activeCard!=null)return;
-  int key=cols*4+(tab==4?2:0)+(fitTiles?1:0);
+  int key=cols*32+(tab==4?2:0)+(fitTiles?1:0)+(layoutKey()!=null?4:0)+chosenLayout()*8;
   if(gridChoices!=null&&gridChoiceKey==key){gridChoices.show();return;}
   LinearLayout options=row(true);
   LinearLayout title=row(true);pad(title,16,12);
-  add(title,text("照片网格",20,fg,true),-1,lineHeight(38,20,4),0,0);
+  add(title,text("照片布局",20,fg,true),-1,lineHeight(38,20,4),0,0);
   LinearLayout scales=row(false);title.addView(scales);
-  PromptCard dlg=new PromptCard(this,"照片网格",title,options,fitTiles?"填满方格":"显示完整照片",
+  PromptCard dlg=new PromptCard(this,"照片布局",title,options,fitTiles?"填满画框":"显示完整照片",
    ()->{activeCard.dismiss();toggleFit();},"取消",null,null);
+  if(layoutKey()!=null){
+   int perRow=grid.getWidth()>=dp(480)||shortWide()?4:2;
+   for(int base=0;base<Mosaic.LABELS.length;base+=perRow){
+    LinearLayout modes=row(false);title.addView(modes);
+    for(int i=base;i<base+perRow;i++){
+     final int choice=i;
+     boolean active=choice==chosenLayout();
+     TextView chip=button(Mosaic.LABELS[i],active,()->{
+      dlg.dismiss();changeLayout(choice);
+     });
+     chip.setSelected(active);pad(chip,3,3);add(modes,chip,0,lineHeight(44,15,10),1,3);
+    }
+   }
+  }
   for(int n:GridScale.STEPS){
    if(options.getChildCount()>0)Prompt.divider(this,options);
    GridOption option=new GridOption();option.bind(n);
@@ -1997,7 +2099,7 @@ public class Main extends Activity {
   final ArrayList<DayRow> rows=new ArrayList<>();
   int[] positionByPhoto=new int[0];
   class DayRow{
-   int start,end,header;boolean heading;String day,area;
+   int start,end,header;boolean heading,more;String day,area;
    DayRow(int a,int b,boolean head,String date,String place){start=a;end=b;heading=head;day=date;area=place;}
   }
   final ArrayList<DayRow> sections=new ArrayList<>();
@@ -2005,11 +2107,49 @@ public class Main extends Activity {
   JSONObject lastPlaces;
   int lastPrecision=-1;
   int lastColumns=-1;
+  int style=Mosaic.GRID;
+  final Mosaic.Band target=new Mosaic.Band();
+  int photoRow(int index){
+   int row=rowAt(index);
+   return row<rows.size()&&rows.get(row).heading?row+1:row;
+  }
+  int availableWidth(){
+   int w=grid.getWidth()>0?grid.getWidth():getResources().getDisplayMetrics().widthPixels;
+   return w-grid.getPaddingLeft()-grid.getPaddingRight();
+  }
+  Rect tileBounds(int row,int index){
+   DayRow r=rows.get(row);
+   int k=index-r.start;
+   if(style==Mosaic.GRID){
+    int edge=cellSize(cols),left=k*(availableWidth()+gap(cols))/cols;
+    return new Rect(left,0,left+edge,edge);
+   }
+   target.arrange(style,shown,r.start,r.end-r.start,cols,availableWidth(),gap(cols),r.more);
+   int x=target.left[k],y=target.top[k];
+   return new Rect(x,y,x+target.width[k],y+target.height[k]);
+  }
+  int buffered=-1;
+  void prefetch(int next){
+   if(style==Mosaic.GRID||pausedPreviews||next==buffered||next>=rows.size())return;
+   if(rows.get(next).heading)next++;
+   if(next>=rows.size()||next==buffered)return;
+   buffered=next;
+   DayRow r=rows.get(next);
+   // The next band's first line only. Vault.thumb reads the local preview cache.
+   for(int j=r.start;j<Math.min(r.end,r.start+cols);j++){
+    Vault.Item item=shown.get(j);
+    if(cache.get(item.key())!=null||loading.containsKey(item.key()))continue;
+    int expected=next,index=j;
+    requestPreview(item,false,()->buffered==expected&&index<shown.size()&&shown.get(index)==item&&!pausedPreviews,b->{});
+   }
+  }
   final ArrayList<DayRow> recycled=new ArrayList<>();
   void rebuild(){
    pinnedIndex=-1;if(pinned!=null)pinned.setVisibility(View.GONE);
    int precision=tab==4?0:GridScale.precision(cols);
-   if(lastItems==shown&&lastPlaces==areas&&lastPrecision==precision&&lastColumns==cols&&!rows.isEmpty())return;
+   int nextStyle=GridScale.compact(cols)?Mosaic.GRID:chosenLayout();
+   if(lastItems==shown&&lastPlaces==areas&&lastPrecision==precision&&lastColumns==cols&&style==nextStyle&&!rows.isEmpty())return;
+   style=nextStyle;buffered=-1;
    lastColumns=cols;
    for(DayRow row:rows)if(!row.heading&&recycled.size()<4096)recycled.add(row);
    rows.clear();
@@ -2033,11 +2173,11 @@ public class Main extends Activity {
    for(DayRow header:sections){
     int section=rows.size();header.header=section;
     if(precision>0)rows.add(header);
-    for(int a=header.start;a<header.end;a+=cols){
-     int b=Math.min(header.end,a+cols);
+    for(int a=header.start;a<header.end;){
+     int b=a+Mosaic.count(style,cols,header.end-a);
      Arrays.fill(positionByPhoto,a,b,rows.size());
      DayRow row=recycled.isEmpty()?new DayRow(a,b,false,header.day,""):recycled.remove(recycled.size()-1);
-     row.start=a;row.end=b;row.day=header.day;row.header=section;rows.add(row);
+     row.start=a;row.end=b;row.day=header.day;row.header=section;row.more=b<header.end;rows.add(row);a=b;
     }
     positionByPhoto[header.start]=section;
    }
@@ -2047,8 +2187,41 @@ public class Main extends Activity {
   public int getCount(){return rows.size();}
   public Object getItem(int i){return rows.get(i);}
   public long getItemId(int i){return i;}
-  public int getViewTypeCount(){return 3;}
-  public int getItemViewType(int i){return rows.get(i).heading?0:GridScale.compact(cols)?2:1;}
+  public int getViewTypeCount(){return 4;}
+  public int getItemViewType(int i){return rows.get(i).heading?0:GridScale.compact(cols)?2:style!=Mosaic.GRID?3:1;}
+
+  // Keep PhotoCell children in reading order for accessibility, drag selection and viewer transitions.
+  final class MosaicLine extends LinearLayout{
+   final Mosaic.Band band=new Mosaic.Band();
+   int start,count,boundStyle,boundColumns,boundWidth;boolean more;
+   MosaicLine(){super(Main.this);setLayoutParams(new AbsListView.LayoutParams(-1,-2));}
+   void bind(DayRow r){
+    start=r.start;count=r.end-r.start;
+    if(getChildCount()>count)removeViews(count,getChildCount()-count);
+    boundStyle=style;boundColumns=cols;boundWidth=availableWidth();more=r.more;
+    band.arrange(boundStyle,shown,start,count,boundColumns,boundWidth,gap(cols),more);
+    for(int k=0;k<count;k++){
+     FrameLayout tile=bindCell(start+k,(FrameLayout)getChildAt(k),band.width[k]);
+     if(tile.getParent()==null)addView(tile);
+    }
+    requestLayout();
+   }
+   @Override protected void onMeasure(int w,int h){
+    int width=MeasureSpec.getSize(w);
+    if(width>0&&width!=boundWidth&&start+count<=shown.size()){
+     boundWidth=width;
+     band.arrange(boundStyle,shown,start,count,boundColumns,width,gap(boundColumns),more);
+    }
+    for(int i=0;i<count;i++)getChildAt(i).measure(
+     MeasureSpec.makeMeasureSpec(Math.max(1,band.width[i]),MeasureSpec.EXACTLY),
+     MeasureSpec.makeMeasureSpec(Math.max(1,band.height[i]),MeasureSpec.EXACTLY));
+    setMeasuredDimension(width,band.size);
+   }
+   @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+    for(int i=0;i<count;i++)getChildAt(i).layout(band.left[i],band.top[i],
+      band.left[i]+band.width[i],band.top[i]+band.height[i]);
+   }
+  }
   // ListView skips disabled positions on keyboard and accessibility jumps.
   // Keep rows positionable. Individual cells handle the actual taps.
   public View getView(int index,View reuse,ViewGroup parent){
@@ -2079,7 +2252,11 @@ public class Main extends Activity {
     if(line.getLayoutParams()==null)line.setLayoutParams(new AbsListView.LayoutParams(-1,-2));return line;
    }
    boolean compact=GridScale.compact(cols);
-   if(line==null||compact!=(line instanceof MiniStrip))line=compact?new MiniStrip():row(false);
+   if(style!=Mosaic.GRID){
+    MosaicLine band=line instanceof MosaicLine?(MosaicLine)line:new MosaicLine();
+    band.bind(r);return band;
+   }
+   if(line==null||line instanceof MosaicLine||compact!=(line instanceof MiniStrip))line=compact?new MiniStrip():row(false);
    int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
    int gap=gap(cols),available=width-grid.getPaddingLeft()-grid.getPaddingRight();
    int size=GridScale.cell(available,gap,cols),spare=available-size*cols-gap*(cols-1);
@@ -2253,7 +2430,7 @@ public class Main extends Activity {
   jobs.execute(()->{try{
    getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);
    vault.open(u);
-   ui(()->{clearPreviews();filter();note("");toast("离线预览已就绪。请保留下载目录中的预览包。");});
+   ui(()->{reloadPreviews();note("");toast("离线预览已就绪。请保留下载目录中的预览包。");});
   }catch(Exception e){ui(()->note("打开失败："+reason(e)));}finally{ui(()->{busy=false;if(!foreground)vault.tunnel.stop();});}});
  }
  Motion.Counter counter(String value,int size,int color,boolean bold){
@@ -2491,7 +2668,7 @@ public class Main extends Activity {
        try{updateDocs(true);}catch(Exception ignored){}
        try{loadPeople(vault.people());}catch(Exception ignored){}
        try{loadAreas(true);}catch(Exception ignored){}
-       ui(()->{clearPreviews();filter();note("");synced((View)hint.getParent());hint.setText("已核对 "+vault.list.size()+" 项，补齐 "+count+" 项预览。");});
+       ui(()->{reloadPreviews();note("");synced((View)hint.getParent());hint.setText("已核对 "+vault.list.size()+" 项，补齐 "+count+" 项预览。");});
       }
      }catch(Exception e){
       final boolean linked=connected;
@@ -2881,16 +3058,16 @@ public class Main extends Activity {
  }
  void revealPhoto(int index){
   if(index<0||index>=shown.size()||grid.getHeight()==0)return;
-  int row=adapter.rowAt(index);
-  if(row<adapter.rows.size()&&adapter.rows.get(row).heading)row++;
+  int row=adapter.photoRow(index);
   if(row>=adapter.rows.size())return;
   View line=grid.getChildAt(row-grid.getFirstVisiblePosition());
   int header=pinned.getVisibility()==View.VISIBLE?pinned.getHeight():0;
   int lo=grid.getPaddingTop()+header,hi=grid.getHeight()-grid.getPaddingBottom();
-  if(line!=null&&line.getTop()>=lo&&line.getBottom()<=hi&&!grid.isLayoutRequested())return;
-  int reserve=tab==4?0:Math.max(header,dp(44));
-  int free=hi-grid.getPaddingTop()-reserve-cellSize(cols);
-  grid.setSelectionFromTop(row,reserve+Math.max(0,free/2));
+  if(line instanceof ViewGroup&&!grid.isLayoutRequested()){
+   View tile=((ViewGroup)line).getChildAt(index-adapter.rows.get(row).start);
+   if(tile!=null&&line.getTop()+tile.getTop()>=lo&&line.getTop()+tile.getBottom()<=hi)return;
+  }
+  positionTile(index,(lo+hi)/2);
  }
  Zoom preview(int i){
   if(i<0||i>=sequence.size())return null;
@@ -3417,7 +3594,7 @@ public class Main extends Activity {
   final Tip[] tips;
   final Tip[] allTips={
    new Tip("把几年的照片放进一屏","跨照片双指捏合，或点「列」。8 至 12 列按月，16 和 20 列按年。12 列以上轻点小图，会展开到 5 列并框出刚才的位置。多选时轻点仍是勾选。",()->colButton),
-   new Tip("按年、月、日找照片","点「列」可以切换年、月、日，也可以直接点年份或月份标题逐级展开。长截图看不全，点「显示完整照片」。搜索里点「近7天」可保留已经输入的地点。",()->colButton),
+   new Tip("按年、月、日找照片","点「列」可选大小拼贴、等高变宽、瀑布流或规则网格。照片与相册分别记忆，月、年总览放大后恢复所选布局。长截图看不全，点「显示完整照片」。搜索里点「近7天」可保留已经输入的地点。",()->colButton),
    new Tip("捏小照片，回到网格","在 1 到 6 列的同一张缩略图上双指张开，进入大图。双指往里捏，先恢复全图。继续捏小或下拉可回网格。双指转动可旋转 90°。上滑详情可镜像或复位，不改原图。",this::photoTarget),
    new Tip("拖着底片挑一张","看大图时，在底部一排小照片上按住左右滑动，大图会跟着切换。滑到喜欢的那张再松手。看不到底片时，轻点照片显示按钮。",this::photoTarget),
    new Tip("回到拍摄的那一天","在未放大的照片上往上滑，或点右上角的信息按钮。点「查看当天」回看同一天的照片，点「所在相册」看同一目录。下拉卡片即可收起。",this::photoTarget),

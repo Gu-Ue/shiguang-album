@@ -1,0 +1,235 @@
+//! A band is indexed in reading order: top row first, then the remaining cells below.
+//! Only geometry varies with metadata. Band boundaries never depend on image loading.
+use super::*;
+
+const GAP: f32 = 10.;
+
+#[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum Style {
+    Mosaic,
+    Justified,
+    Waterfall,
+    #[default]
+    Grid,
+}
+pub(super) const STYLES: [Style; 4] = [
+    Style::Mosaic,
+    Style::Justified,
+    Style::Waterfall,
+    Style::Grid,
+];
+pub(super) const LABELS: [&str; 4] = ["大小拼贴", "等高变宽", "瀑布流", "规则网格"];
+impl Style {
+    pub(super) fn key(self) -> &'static str {
+        ["mosaic", "justified", "waterfall", "grid"][self as usize]
+    }
+    pub(super) fn read(value: &Value) -> Self {
+        STYLES
+            .into_iter()
+            .find(|s| value.as_str() == Some(s.key()))
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn layout_preferences_have_stable_keys_and_a_safe_default() {
+    for style in STYLES {
+        assert_eq!(Style::read(&json!(style.key())), style);
+    }
+    for v in [Value::Null, json!("other"), json!(true)] {
+        assert_eq!(Style::read(&v), Style::Grid);
+    }
+}
+
+impl LayoutData {
+    // The index is always into the same immutable filtered order as the row ranges.
+    pub(super) fn tile(&self, index: usize, start: usize, y: f32) -> Rect {
+        if let Some(r) = self.tiles.get(index) {
+            return *r;
+        }
+        Rect::from_min_size(
+            pos2((index - start) as f32 * (self.cell + GAP), y),
+            Vec2::splat(self.cell),
+        )
+    }
+
+    pub(super) fn anchor(&self) -> Option<(usize, f32)> {
+        if self.viewport <= 0. || self.top <= 1. {
+            return None;
+        }
+        let y = self.top + self.viewport * 0.5;
+        let start = self.rows.partition_point(|r| r.2 < y).saturating_sub(2);
+        self.rows[start..]
+            .iter()
+            .take(4)
+            .filter(|r| r.3.is_empty())
+            .flat_map(|r| (r.0..r.1).map(move |i| (i, self.tile(i, r.0, r.2).center())))
+            .min_by(|a, b| (a.1.y - y).abs().total_cmp(&(b.1.y - y).abs()))
+            .map(|(i, p)| (i, p.y - self.top))
+    }
+
+    pub(super) fn band(
+        &mut self,
+        start: usize,
+        remaining: usize,
+        ratio: impl Fn(usize) -> f32,
+    ) -> usize {
+        if self.style == Style::Justified {
+            let n = self.cols.min(remaining);
+            let weight = |i| ratio(i).clamp(0.48, 2.4);
+            let sum = (0..n).map(weight).sum::<f32>();
+            let width = self.width.min((self.cell + GAP) * n as f32 * 1.7);
+            let unit = (width - GAP * (n - 1) as f32) / sum;
+            let h = unit.min(self.cell * 1.6);
+            let mut x = 0.;
+            for i in 0..n {
+                let w = unit * weight(i);
+                self.tiles
+                    .push(Rect::from_min_size(pos2(x, self.height), vec2(w, h)));
+                x += w + GAP;
+            }
+            self.height += h + GAP;
+            return start + n;
+        }
+        if self.style == Style::Waterfall {
+            // Bounded bands let the viewport skip whole groups. Finish each
+            // group with one tile per column so the next group has no holes.
+            let n = remaining.min(3 * self.cols);
+            let mut bottoms = vec![self.height; self.cols.min(n)];
+            let tail = if remaining > n { n - bottoms.len() } else { n };
+            let mut edge = 0_f32;
+            for i in 0..n {
+                if i == tail {
+                    edge = bottoms.iter().copied().fold(0_f32, f32::max) + self.cell * 0.8 + GAP;
+                }
+                let (c, y) = bottoms
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                let h = if i >= tail {
+                    edge - y - GAP
+                } else {
+                    self.cell / ratio(i).clamp(0.55, 1.9)
+                };
+                self.tiles.push(Rect::from_min_size(
+                    pos2(c as f32 * (self.cell + GAP), y),
+                    vec2(self.cell, h),
+                ));
+                bottoms[c] = y + h + GAP;
+                self.height = self.height.max(bottoms[c]);
+            }
+            return start + n;
+        }
+        let ncols = self.cols.max(3);
+        let capacity = 2 * ncols - 3;
+        let mut count = remaining.min(capacity);
+        if remaining == count + 1 && count > 3 {
+            count -= 1;
+        }
+        let y = self.height;
+        if count <= 2 || count < ncols {
+            // Keep sparse days compact. Wide photos get more of the available line.
+            let weight = |j| ratio(j).clamp(0.72, 1.8);
+            let total = (0..count).map(weight).sum::<f32>();
+            let max_w = self.width.min((self.cell + GAP) * count as f32 * 1.65);
+            let unit = (max_w - GAP * (count - 1) as f32) / total;
+            let h = unit.clamp(self.cell * 0.65, self.cell * 1.25);
+            let mut x = 0.;
+            for j in 0..count {
+                let w = unit * weight(j);
+                self.tiles.push(Rect::from_min_size(pos2(x, y), vec2(w, h)));
+                x += w + GAP;
+            }
+            self.height += h + GAP;
+        } else {
+            // An even count uses one wide tile in the lower row. Put the hero at
+            // an edge in that case so the two adjacent slots are always available.
+            let cols = (count + 4) / 2;
+            let wide = count % 2 == 0;
+            let pitch = (self.width + GAP) / cols as f32;
+            let step = (pitch * 0.89).min(self.cell * 1.10 + GAP);
+            let aspect = (pitch * 2. - GAP) / (step * 2. - GAP);
+            let score = |j| (ratio(j) / aspect).ln().abs();
+            let hero = (0..cols - 1)
+                .filter(|&j| !wide || j == 0 || j == cols - 2)
+                .min_by(|&a, &b| {
+                    score(a).total_cmp(&score(b)).then_with(|| {
+                        if start % 2 == 0 {
+                            a.cmp(&b)
+                        } else {
+                            b.cmp(&a)
+                        }
+                    })
+                })
+                .unwrap();
+            for col in 0..cols - 1 {
+                let big = col == hero;
+                let x = if col > hero { col + 1 } else { col };
+                let span = if big { 2. } else { 1. };
+                self.tiles.push(Rect::from_min_size(
+                    pos2(x as f32 * pitch, y),
+                    vec2(span * pitch - GAP, span * step - GAP),
+                ));
+            }
+            let mut x = 0;
+            for j in cols - 1..count {
+                if x == hero {
+                    x += 2;
+                }
+                let span = if wide && j == cols - 1 { 2 } else { 1 };
+                self.tiles.push(Rect::from_min_size(
+                    pos2(x as f32 * pitch, y + step),
+                    vec2(span as f32 * pitch - GAP, step - GAP),
+                ));
+                x += span;
+            }
+            self.height += 2. * step;
+        }
+        start + count
+    }
+}
+
+#[test]
+fn all_bands_keep_order_and_disjoint_bounds() {
+    for style in [Style::Mosaic, Style::Justified, Style::Waterfall] {
+        for cols in 1..=14 {
+            for n in [1, 2, 3, 4, 5, 8, 17, 5328] {
+                let mut l = LayoutData {
+                    cols,
+                    style,
+                    width: cols as f32 * 152. - 10.,
+                    cell: 142.,
+                    ..Default::default()
+                };
+                let mut i = 0;
+                while i < n {
+                    let y = l.height;
+                    let end = l.band(i, n - i, |k| [1., 0.09, 7.2, 0.75, 1.33][(i + k) % 5]);
+                    assert_eq!(end, l.tiles.len());
+                    for j in i..end {
+                        let r = l.tiles[j];
+                        assert!(
+                            r.is_positive()
+                                && r.left() >= 0.
+                                && r.right() <= l.width + 0.01
+                                && r.top() >= y
+                                && r.bottom() < l.height
+                        );
+                        assert!(!l.tiles[i..j].iter().any(|t| t.intersects(r)));
+                        if j > i {
+                            let prev = l.tiles[j - 1];
+                            assert!(
+                                prev.top() < r.top()
+                                    || prev.top() == r.top() && prev.left() < r.left()
+                            );
+                        }
+                    }
+                    i = end;
+                }
+                assert_eq!(i, n);
+            }
+        }
+    }
+}
