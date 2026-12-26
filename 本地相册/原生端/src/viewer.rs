@@ -623,7 +623,7 @@ impl App {
                         let center = r.center_top() + vec2(0., 29.);
                         for (dx,label,original) in [(-47., "增强版", false),(47., "原图", true)] {
                             let at=Rect::from_center_size(center+vec2(dx,0.),vec2(90.,36.));
-                            let b=u.put(at, Button::new(label).selected(original==self.show_original))
+                            let b=u.put(at, crate::ui::toggle_button(u, label, original == self.show_original))
                                 .on_hover_text("仅本次查看 · 重新打开默认显示增强版");
                             self.mark(label,b.rect);
                             if b.clicked() && original!=self.show_original {
@@ -652,7 +652,7 @@ impl App {
                     (136., "镜像","左右翻转，再点一次还原",self.orientation.mirrored),
                 ] {
                     let at=Rect::from_center_size(z.center()+vec2(dx,0.),vec2(65.,34.));
-                    let key=u.put(at,Button::new(label).selected(active)).on_hover_text(help);
+                    let key=u.put(at,crate::ui::toggle_button(u, label, active)).on_hover_text(help);
                     self.mark(label,key.rect);
                     if key.clicked(){
                         if dx<0. {self.orientation.clockwise();}

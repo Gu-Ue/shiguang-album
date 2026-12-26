@@ -560,7 +560,7 @@ impl App {
                     u.horizontal_wrapped(|u|{
                         for tag in &self.work.tags {
                             let chosen=self.dialog.text.split([',','，']).any(|s|s.trim()==tag);
-                            let mut button=Button::new(tag).truncate().selected(chosen);
+                            let mut button=crate::ui::toggle_button(u, tag, chosen).truncate();
                             if self.dialog.ids.len()==1 && self.index.get(&self.dialog.ids[0]).is_some_and(|&i|
                                 arr(&self.photos[i].notes["tags"]).iter().any(|x|x.as_str()==Some(tag))) {
                                 button=button.stroke(Stroke::new(1_f32,accent(u)));

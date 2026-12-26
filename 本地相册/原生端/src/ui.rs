@@ -2,6 +2,18 @@ use super::*;
 pub fn accent(ui: &Ui) -> Color32 {
     ui.visuals().hyperlink_color
 }
+// egui 0.31 defaults selected buttons to square corners and a text-colored border.
+pub(super) fn toggle_button(u: &Ui, label: impl Into<WidgetText>, selected: bool) -> Button<'static> {
+    let button = Button::new(label)
+        .selected(selected)
+        .corner_radius(u.visuals().widgets.inactive.corner_radius);
+    if selected {
+        button.stroke(Stroke::new(1_f32, accent(u)))
+    } else {
+        button
+    }
+}
+
 pub fn album_label(path: &str) -> &str {
     match path.rsplit('/').next().unwrap_or(path) {
         "Camera" => "相机",
@@ -964,7 +976,7 @@ impl App {
                             || (self.mode == Favorites && filter_group(word) == 2) { continue; }
                         let on = self.search.split_whitespace().any(|s| s == word);
                         let label = if on { RichText::new(word).color(accent(ui)) } else { RichText::new(word) };
-                        let r = ui.add(Button::new(label).selected(on).corner_radius(15)).on_hover_text(match word {
+                        let r = ui.add(toggle_button(ui, label, on)).on_hover_text(match word {
                             "大文件" => "文件大小至少 10 MB",
                             "近7天" | "近30天" => "含今天。自定日期可以输入 2025-07-01..2025-07-15",
                             "仅截屏" => "按截屏文件名和相册名识别",
@@ -1826,6 +1838,59 @@ fn notice_body(u: &mut Ui, text: &str, width: f32, limit: f32) -> Rect {
         .show(u, |u| u.add(Label::new(galley)));
     crate::panels::scroll_edges(u, out.inner_rect, out.state.offset.y, out.content_size.y);
     out.inner_rect
+}
+
+#[test]
+fn toggle_buttons_stay_rounded_on_click_and_focus() {
+    for dark in [false, true] {
+        for radius in [14, 15] {
+            let ctx = Context::default();
+            let mut theme = if dark { Visuals::dark() } else { Visuals::light() };
+            theme.widgets.inactive.corner_radius = radius.into();
+            let accent = theme.hyperlink_color;
+            ctx.set_visuals(theme);
+            let mut selected = false;
+            let mut draw = |events, focus| {
+                let mut bounds = Rect::NOTHING;
+                let mut active = false;
+                let out = ctx.run(RawInput { events, ..Default::default() }, |c| {
+                    CentralPanel::default().show(c, |u| {
+                        active = selected;
+                        let b = u.add_sized([90., 36.], toggle_button(u, "原图", selected));
+                        bounds = b.rect;
+                        if focus {
+                            b.request_focus();
+                        }
+                        if b.clicked() {
+                            selected = !selected;
+                        }
+                    });
+                });
+                let frame = out.shapes.iter().find_map(|s| match &s.shape {
+                    epaint::Shape::Rect(r) if r.rect.center().distance(bounds.center()) < 1.
+                        && (r.rect.width() - bounds.width()).abs() < 4. => Some(r),
+                    _ => None,
+                }).expect("button frame");
+                assert_eq!(frame.corner_radius, CornerRadius::same(radius));
+                if active {
+                    assert_eq!(frame.stroke.color, accent);
+                }
+                (bounds.center(), active)
+            };
+            let (pos, on) = draw(vec![], false);
+            assert!(!on);
+            for expected in [true, false] {
+                draw(vec![Event::PointerMoved(pos)], false);
+                for pressed in [true, false] {
+                    draw(vec![Event::PointerButton {
+                        pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                    }], false);
+                }
+                assert_eq!(draw(vec![Event::PointerGone], true).1, expected);
+                assert_eq!(draw(vec![], false).1, expected);
+            }
+        }
+    }
 }
 
 #[test]
