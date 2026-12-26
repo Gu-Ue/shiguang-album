@@ -163,6 +163,57 @@ class Connections:
                 raise ValueError('请选择可用的连接')
             return item
 
+    def check_models(self, identity):
+        """Single explicit GET. Never retry, switch providers, or fall back to generation."""
+        from time import monotonic
+        with self._lock:
+            item = self._items.get(identity) if isinstance(identity, str) else None
+            if not item or not item.enabled:
+                raise ValueError("请选择可用的连接")
+        url = urlsplit(endpoint(item.base, "responses"))
+        path = url.path.removesuffix("/responses") + "/models"
+        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = cls(url.hostname, url.port, timeout=8)
+        headers = {"Accept":"application/json"}
+        if item.key:
+            headers["Authorization"] = "Bearer " + item.key
+        if item.actor:
+            headers["x-openai-actor-authorization"] = item.actor
+        start = monotonic()
+        status = None
+        state = "error"
+        try:
+            conn.request("GET", path, headers=headers)
+            res = conn.getresponse()
+            status = res.status
+            if status != 200:
+                msg = {401:"密钥无效或已过期",403:"没有查询模型的权限",404:"服务未提供模型列表，请检查基础地址",
+                       405:"服务不支持查询模型",429:"请求过于频繁或额度不足"}.get(status,
+                       "服务返回重定向，未跟随" if 300<=status<400 else "未能读取模型列表")
+            else:
+                raw = res.read(2097153)
+                if len(raw)>2097152:
+                    msg = "模型列表过大，未能核对"
+                else:
+                    obj = json.loads(raw)
+                    data = obj.get("data") if isinstance(obj,dict) else None
+                    if not isinstance(data,list) or any(not isinstance(r,dict) or not isinstance(r.get("id"),str) for r in data):
+                        msg = "模型列表格式不兼容"
+                    elif any(r["id"]==item.model for r in data):
+                        state, msg = "ok", "已连接，列表中有当前模型"
+                    else:
+                        state, msg = "missing", "已连接，列表中未找到当前模型"
+        except TimeoutError:
+            msg = "查询超时，请检查网络"
+        except (ValueError,RecursionError):
+            msg = "服务没有返回有效的模型列表"
+        except (OSError,http.client.HTTPException):
+            msg = "无法连接，请检查地址、证书和网络"
+        finally:
+            conn.close()
+        return dict(id=identity, state=state, status=status, message=msg, ms=round(1000*(monotonic()-start)))
+
+
     def summaries(self):
         with self._lock:
             return [dict(id=k, name=v.name, model=v.model, protocol=v.protocol, base=v.base,

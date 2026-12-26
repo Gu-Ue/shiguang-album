@@ -204,35 +204,35 @@ public class PromptTest {
   for(String name:new String[]{"照片","相册","管理"})assertNull(findOption(card(),name));
   ViewGroup preview=(ViewGroup)((ViewGroup)card().scroll.getChildAt(0)).getChildAt(0);
   option("人物").performClick();((View)option("保留").getParent()).performClick();
-  for(int i=0;i<5;i++)assertEquals(i==2||i==3?View.GONE:View.VISIBLE,preview.getChildAt(i).getVisibility());
-  assertEquals(31,m.homePages);card().positive.performClick();idle();
-  assertEquals(19,m.homePages);assertEquals(4,m.deck.slot);
-  assertEquals(3,m.filters.getChildCount());assertTrue(m.destination(4).isSelected());
+  for(int i=0;i<6;i++)assertEquals(i==2||i==3?View.GONE:View.VISIBLE,preview.getChildAt(i).getVisibility());
+  assertEquals(63,m.homePages);card().positive.performClick();idle();
+  assertEquals(51,m.homePages);assertEquals(4,m.deck.slot);
+  assertEquals(4,m.filters.getChildCount());assertTrue(m.destination(4).isSelected());
   m.destination(1).performClick();idle();assertEquals(1,m.deck.slot);
   m.destination(4).performClick();idle();assertEquals(4,m.deck.slot);
   m.pageSettings();card().neutral.performClick();card().negative.performClick();idle();
-  assertEquals(19,m.homePages);
+  assertEquals(51,m.homePages);
   m.pageSettings();card().neutral.performClick();card().positive.performClick();idle();
-  assertEquals(31,m.homePages);assertEquals(5,m.filters.getChildCount());
+  assertEquals(63,m.homePages);assertEquals(6,m.filters.getChildCount());
  }
  @Test public void legacySettingsRestoreFixedPagesAndDiscardHistory(){
   m.getSharedPreferences(Main.LOOK,0).edit().putInt("homePages",4).putInt("previousPages",8).commit();
   m=Robolectric.buildActivity(Main.class).create().get();idle();
-  assertEquals(23,m.homePages);assertEquals(0,m.home());
+  assertEquals(55,m.homePages);assertEquals(0,m.home());
   m.manage();idle();m.pageSettings();
   assertTrue(option("人物").isChecked());assertFalse(option("保留").isChecked());
   assertFalse(m.getSharedPreferences(Main.LOOK,0).contains("previousPages"));
-  assertEquals(23,m.getSharedPreferences(Main.LOOK,0).getInt("homePages",-1));
+  assertEquals(55,m.getSharedPreferences(Main.LOOK,0).getInt("homePages",-1));
   option("人物").performClick();option("保留").performClick();
   card().positive.performClick();idle();
-  assertEquals(27,m.homePages);assertFalse(m.getSharedPreferences(Main.LOOK,0).contains("previousPages"));
+  assertEquals(59,m.homePages);assertFalse(m.getSharedPreferences(Main.LOOK,0).contains("previousPages"));
   m=Robolectric.buildActivity(Main.class).create().get();idle();
-  assertEquals(27,m.homePages);assertEquals(4,m.filters.getChildCount());
+  assertEquals(59,m.homePages);assertEquals(5,m.filters.getChildCount());
  }
  @Test public void everyLayoutHasValidTutorialAndHome(){
-  for(int pages=1;pages<=31;pages++){
+  for(int pages=1;pages<=63;pages++){
    m.manage();m.savePages(pages);m.deck.open(m.home());idle();
-   int expected=pages|19;
+   int expected=pages|51;
    assertEquals(Integer.bitCount(expected),m.filters.getChildCount());
    assertTrue(m.visiblePage(m.deck.slot));
    assertEquals(expected,m.readPages());

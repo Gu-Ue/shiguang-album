@@ -4,13 +4,14 @@ import android.animation.ValueAnimator;
 import android.view.*;
 import android.widget.*;
 
-/** Five destinations. Photos and Keep share a single expensive timeline. */
+/** Six destinations. Photos and Keep share a single expensive timeline. */
 final class HomeDeck extends FrameLayout {
  final Main m;
  final LinearLayout timeline;
- final View[] pages=new View[5];
- final int[] rows=new int[5], tops=new int[5];
- final boolean[] stale=new boolean[5];
+ final View[] pages=new View[HomeSwipe.ORDER.length];
+ AlbumAssistant assistant;
+ final int[] rows=new int[pages.length], tops=new int[pages.length];
+ final boolean[] stale=new boolean[pages.length];
  Main.GridAnchor timelineAnchor;
  int slot,detail=-1;
  private int next=-1;
@@ -68,7 +69,8 @@ final class HomeDeck extends FrameLayout {
    removeView(old);
   }
   stale[i]=false;
-  View v=i==1?m.albumHome():i==2?m.peopleHome():m.managementHome();
+  if(i==HomeSwipe.AI&&assistant==null)assistant=new AlbumAssistant(m,"resume",new java.util.ArrayList<>());
+  View v=i==HomeSwipe.AI?assistant.body:i==1?m.albumHome():i==2?m.peopleHome():m.managementHome();
   pages[i]=v;addView(v);
   EditText input=v.findViewWithTag("query");
   if(input!=null&&!term.isEmpty())input.setText(term);
@@ -111,7 +113,16 @@ final class HomeDeck extends FrameLayout {
   detail=-1;m.backHome.setVisibility(GONE);m.filters.setVisibility(VISIBLE);
   prepare(i);slot=i;showOnly(pages[i]);refresh();
  }
+ void openAssistant(AlbumAssistant page){
+  if(assistant!=null&&(assistant.busy||assistant.waiting)){
+   m.toast("请先完成或停止当前对话");return;
+  }
+  m.stopSelection();
+  if(pages[HomeSwipe.AI]!=null)removeView(pages[HomeSwipe.AI]);
+  pages[HomeSwipe.AI]=null;assistant=page;open(HomeSwipe.AI);
+ }
  void refresh(){
+  if(slot==HomeSwipe.AI&&detail<0&&assistant!=null)assistant.activate();
   m.renderedSlot=-1;m.nav();
   if(stale[slot]&&slot!=0&&slot!=3)invalidatePage(slot);
  }
@@ -148,7 +159,7 @@ final class HomeDeck extends FrameLayout {
    if(dy>slop&&dy*1.5f>=Math.abs(dx))candidate=false;
    else if(Math.abs(dx)>slop&&Math.abs(dx)>dy*1.5f){
     int i=HomeSwipe.target(slot,dx,m.homePages);candidate=false;
-    if(i<0||i>=5)return false;
+    if(i<0||i>=pages.length)return false;
     remember();next=i;drag=true;
     // Photos and Keep share one timeline. Switch its filter only on commit.
     if(pages[slot]!=pages[i]){prepare(i);pages[i].setVisibility(VISIBLE);}
@@ -181,13 +192,14 @@ final class HomeDeck extends FrameLayout {
   }
   return true;
  }
+ int direction(){return Integer.signum(HomeSwipe.position(m.homePages,next)-HomeSwipe.position(m.homePages,slot));}
  void move(float dx){
-  fraction=Math.max(0,Math.min(1,dx*Integer.signum(slot-next)/Math.max(1,getWidth())));
+  fraction=Math.max(0,Math.min(1,-dx*direction()/Math.max(1,getWidth())));
   drawPages(Motion.enabled()?fraction:0);
  }
  void drawPages(float f){
   if(next<0)return;
-  int direction=Integer.signum(next-slot);
+  int direction=direction();
   if(pages[slot]==pages[next])timeline.setTranslationX(-direction*m.dp(18)*f);
   else{
    float span=direction*getWidth();

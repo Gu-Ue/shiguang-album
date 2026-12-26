@@ -8,7 +8,7 @@ import wireless
 
 GATE=Lock()
 ACTIONS={'open','resume','new','erase','draft','ask','exclude','omit','confirm',
-         'stop','chat','approve','keep_results','cancel_review','ideas','ignore'}
+         'stop','chat','approve','stream_state','keep_results','cancel_review','ideas','ignore'}
 
 
 def revoke(state):
@@ -50,6 +50,7 @@ class Access:
             for chat in self.desk.chats:
                 chat['provider']=self.provider
         self.desk.guard=lambda: self.valid(st)
+        self.desk.mobile_model_authorized=bool(self.config)
         self.remaining=3
 
     def valid(self,st):

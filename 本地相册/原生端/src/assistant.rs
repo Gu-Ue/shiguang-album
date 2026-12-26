@@ -32,6 +32,56 @@ struct Form {
     responses: bool,
 }
 
+fn settings_card(u:&mut Ui, show:impl FnOnce(&mut Ui)) {
+    let fill=layer(u,Layer::Panel);
+    Frame::new().fill(fill).stroke(outline(u,fill,false)).corner_radius(16)
+        .inner_margin(if u.available_width()<420. {12}else{18}).show(u,|u|{
+            u.set_width(u.available_width());
+            u.spacing_mut().item_spacing.y=9.;
+            show(u);
+        });
+}
+fn field(u:&mut Ui,label:&str,value:&mut String,hint:&str,hidden:bool,max:usize) {
+    u.vertical(|u|{
+        u.spacing_mut().item_spacing.y=5.;
+        u.label(RichText::new(label).size(14.).strong());
+        let fill=layer(u,Layer::Input);
+        let stroke=outline(u,fill,true);
+        let accent=accent(u);
+        let v=&mut u.style_mut().visuals.widgets;
+        v.inactive.bg_stroke=stroke;
+        v.hovered.bg_stroke=Stroke::new(1_f32,accent);
+        v.inactive.corner_radius=9.into();
+        v.hovered.corner_radius=9.into();
+        v.active.corner_radius=9.into();
+        u.add(TextEdit::singleline(value).id_salt(label).password(hidden).char_limit(max)
+            .font(FontId::proportional(15.)).margin(Margin::symmetric(11,9))
+            .desired_width(f32::INFINITY).hint_text(RichText::new(hint).size(14.).color(muted(u))));
+    });
+}
+fn small_note(u:&mut Ui,text:&str){
+    u.label(RichText::new(text).size(13.).color(muted(u)));
+}
+fn section_title(u:&mut Ui,key:&str,title:&str) {
+    u.horizontal(|u|{
+        let (r,_)=u.allocate_exact_size(Vec2::splat(22.),Sense::hover());
+        glyph(u.painter(),r.center(),key,accent(u),20.);
+        u.label(RichText::new(title).font(crate::ui::heading(17.)));
+    });
+}
+fn test_link(u:&mut Ui,icon:&str,title:&str,width:f32)->bool {
+    let (r,res)=u.allocate_exact_size(vec2(width,40.),Sense::click());
+    let hot=res.hovered()||res.has_focus();
+    let fill=layer(u,if hot{Layer::Message}else{Layer::Code});
+    u.painter().rect_filled(r,10,fill);
+    let show=width>=90.;
+    if show{glyph(u.painter(),r.center()-vec2(32.,0.),icon,accent(u),18.);}
+    u.painter().text(r.center()+vec2(if show{12.}else{0.},0.),Align2::CENTER_CENTER,title,
+        FontId::proportional(if width<75.{12.}else{14.}),u.visuals().text_color());
+    res.widget_info(||WidgetInfo::labeled(WidgetType::Button,u.is_enabled(),title));
+    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 impl Form {
     fn edit(row: &Value) -> Self {
         Self {
@@ -49,74 +99,59 @@ impl Form {
     }
 
     fn draw(&mut self, u: &mut Ui) -> Option<Value> {
-        u.heading(if self.id.is_empty() {
-            "新增自定义连接"
-        } else {
-            "编辑连接"
+        u.label(RichText::new(if self.preset{"个人预设"}else if self.id.is_empty(){"新建模型连接"}else{"编辑模型连接"}).font(crate::ui::heading(24.)));
+        small_note(u,if self.preset{"服务信息已填好，输入 API Key 即可保存。"}else{"保存仅更新本机配置。连接测试可在保存后单独进行。"});
+        u.add_space(6.);
+        let old_base=self.base.clone();
+        settings_card(u,|u|{
+            section_title(u,"stack","服务信息");
+            if u.available_width()>=470.{
+                u.columns(2,|cols|{
+                    field(&mut cols[0],"连接名称",&mut self.name,"例如  我的模型",false,2048);
+                    field(&mut cols[1],"模型 ID",&mut self.model,"服务商提供的模型名称",false,2048);
+                });
+            }else{
+                field(u,"连接名称",&mut self.name,"例如  我的模型",false,2048);
+                field(u,"模型 ID",&mut self.model,"服务商提供的模型名称",false,2048);
+            }
+            field(u,"服务地址  ·  Base URL",&mut self.base,"https://example.com/v1",false,2048);
+            if old_base!=self.base{
+                self.actor.clear();self.key.clear();self.preset=false;self.confirm_key=false;
+            }
+            u.horizontal_wrapped(|u|{
+                u.label(RichText::new("接口协议").size(14.));
+                for (v,title) in [(true,"Responses"),(false,"Chat Completions")]{
+                    if u.add(crate::ui::toggle_button(u,title,self.responses==v)).clicked(){self.responses=v;}
+                }
+            });
         });
-        u.label("支持文字、工具调用与选定小图。保存不会访问服务，地址变更需重新填写凭据。");
-        if self.preset {
-            u.strong("个人预设已填好。只需输入新密钥，再保存连接。");
-        }
-        let old_base = self.base.clone();
-        for (label, field, hint) in [
-            ("服务名称", &mut self.name, "例如  个人服务器"),
-            (
-                "基础地址  ·  Base URL",
-                &mut self.base,
-                "https://example.com/v1",
-            ),
-            ("模型 ID", &mut self.model, "填写服务提供的模型名称"),
-        ] {
-            u.strong(label);
-            u.add(
-                TextEdit::singleline(field)
-                    .hint_text(hint)
-                    .desired_width(540.)
-                    .char_limit(2048),
-            );
-        }
-        if old_base != self.base {
-            self.actor.clear();
-            self.key.clear();
-            self.preset = false;
-            self.confirm_key = false;
-        }
-        u.horizontal_wrapped(|u| {
-            u.selectable_value(&mut self.responses, false, "Chat Completions");
-            u.selectable_value(&mut self.responses, true, "Responses");
+        u.add_space(4.);
+        settings_card(u,|u|{
+            u.horizontal_wrapped(|u|{
+                section_title(u,"lock","访问凭据");
+                u.add_space(5.);
+                if u.checkbox(&mut self.anonymous,RichText::new("无需鉴权").size(13.)).on_hover_text("仅适用于明确支持匿名访问的服务").changed(){
+                    self.key.clear();
+                }
+            });
+            if !self.anonymous{
+                field(u,"API Key",&mut self.key,if self.id.is_empty(){"输入密钥，仅在本机加密保存"}else{"编辑连接需重新输入密钥"},true,4096);
+            }
+            let title=if self.actor.is_empty(){"高级设置"}else{"高级设置  ·  已配置附加请求头"};
+            egui::CollapsingHeader::new(RichText::new(title).color(muted(u)).size(14.)).id_salt("actor").show(u,|u|{
+                field(u,"x-openai-actor-authorization",&mut self.actor,"可选，编辑时需重新填写",true,128);
+                small_note(u,"远端需使用 HTTPS。本机支持 http://127.0.0.1 加端口。");
+            });
+            if !self.id.is_empty()&&!self.anonymous{
+                u.checkbox(&mut self.confirm_key,RichText::new("地址变更后，允许在新地址复用本次输入的密钥").size(13.));
+            }
         });
-        u.strong("API Key");
-        if u.checkbox(&mut self.anonymous, "无需鉴权（仅适用于明确允许的服务）")
-            .changed()
-        {
-            self.key.clear();
-        }
-        if !self.anonymous {
-            u.add(
-                TextEdit::singleline(&mut self.key)
-                    .password(true)
-                    .char_limit(4096)
-                    .desired_width(540.)
-                    .hint_text("密钥仅在电脑加密保存，编辑时请重新输入"),
-            );
-        }
-        u.strong("附加请求头 · x-openai-actor-authorization");
-        u.add(
-            TextEdit::singleline(&mut self.actor)
-                .password(true)
-                .desired_width(540.)
-                .char_limit(128)
-                .hint_text("可选，编辑时请重新输入"),
-        );
-        u.weak("远端需要 HTTPS。本机可用 http://127.0.0.1 加端口。");
-        if !self.id.is_empty() && !self.anonymous {
-            u.checkbox(
-                &mut self.confirm_key,
-                "地址有变时，允许在新地址使用这次重新输入的同一密钥",
-            );
-        }
-        if u.add(primary(u, "保存连接", false)).clicked() {
+        u.add_space(5.);
+        let mut save=false;
+        u.allocate_ui_with_layout(vec2(u.available_width(),40.),Layout::right_to_left(Align::Center),|u|{
+            save=u.add_sized([116.,38.],primary(u,"保存连接",false)).clicked();
+        });
+        if save {
             return Some(
                 json!({"action":"save","id":self.id,"confirmKey":self.confirm_key,"config":{
                 "name":self.name,"base":self.base,"model":self.model,"key":self.key,"actor":self.actor,
@@ -155,6 +190,8 @@ pub(super) struct Desk {
     previews: Vec<TextureHandle>,
     consent: bool,
     grant: String,
+    checks: std::collections::HashMap<String,Value>,
+    checking: String,
     ideas_revision: Option<Value>,
     idea: Value,
     budget: String,
@@ -165,6 +202,7 @@ pub(super) struct Desk {
     loaded: bool,
     jump: bool,
     was_here: bool,
+    direct: bool,
     streaming: bool,
     partial: String,
     partial_rx: Option<mpsc::Receiver<Value>>,
@@ -214,13 +252,17 @@ impl Desk {
             return;
         }
         let action = st(&body["action"]);
+        if action=="check_models"{self.checking=st(&body["id"]);}
+        if matches!(action.as_str(),"save"|"remove"|"disable"){self.checks.remove(&st(&body["id"]));}
         let sid = st(&self.state["chat"]["sid"]);
         body["sid"] = json!(sid);
         if action == "chat" && !flag(&body["offline"]) {
             body["stream"] = json!(true);
         }
+        self.direct = action=="chat" && !flag(&body["offline"]) && arr(&body["pictures"]).is_empty()
+            && self.state["chat"]["budget"].is_null() && self.active().is_some_and(|m|m["id"]==self.state["chat"]["provider"]);
         self.streaming = action == "approve" && flag(&self.state["review"]["stream"]);
-        if self.streaming {
+        if self.streaming || self.direct {
             self.scene = Scene::Chat;
             self.chat_tab = true;
             self.follow = true;
@@ -274,6 +316,25 @@ impl Desk {
             token,
         );
     }
+    fn direct_text(&self,r:&Value)->bool {
+        self.direct && flag(&r["stream"]) && flag(&r["chat"]) && !flag(&r["probe"])
+            && r["hasResults"]==false && r["count"]==0 && r["pictures"].as_array().is_some_and(Vec::is_empty)
+            && !st(&r["ticket"]).is_empty() && self.active().is_some_and(|m|
+                m["id"]==self.state["chat"]["provider"] && m["url"]==r["url"] && m["model"]==r["model"])
+    }
+    fn advance(&mut self,ctx:&Context,token:&str)->bool {
+        let changed=self.poll(ctx);
+        if changed && self.scene==Scene::Review && flag(&self.state["review"]["localOnly"]){
+            self.send(ctx,token,json!({"action":"keep_results","ticket":self.state["review"]["ticket"]}));
+        }
+        if self.pending.is_none() && self.direct {
+            if changed && self.scene==Scene::Review && self.direct_text(&self.state["review"]){
+                self.send(ctx,token,json!({"action":"approve","ticket":self.state["review"]["ticket"],"agree":true,"noBudget":true}));
+            }
+            self.direct=false;
+        }
+        changed
+    }
     fn poll(&mut self, ctx: &Context) -> bool {
         let Some(job) = &self.pending else {
             return false;
@@ -284,6 +345,7 @@ impl Desk {
             Err(_) => Err("操作中断，请重试".into()),
         };
         let job = self.pending.take().unwrap();
+        self.checking.clear();
         let streamed = self.streaming;
         self.streaming = false;
         self.partial.clear();
@@ -336,6 +398,11 @@ impl Desk {
                 }
                 if matches!(action, "ideas" | "ignore") {
                     self.idea = value["ideas"][0].clone();
+                    return false;
+                }
+                if action=="check_models" {
+                    let result=value["connectionCheck"].take();
+                    self.checks.insert(st(&result["id"]),result);
                     return false;
                 }
                 self.loaded = true;
@@ -505,12 +572,13 @@ impl Desk {
     }
     fn settings(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
         let mut cmd = None;
-        if u.button("‹ 返回对话").clicked() {
-            self.switch(Scene::Chat);
+        let editing=self.scene==Scene::Edit;
+        if u.add(Button::new(RichText::new(if editing{"‹ 返回模型连接"}else{"‹ 返回对话"}).size(14.).color(muted(u))).frame(false)).clicked() {
+            self.switch(if editing{Scene::Connections}else{Scene::Chat});
             return None;
         }
         u.add_space(5.);
-        ScrollArea::vertical().id_salt(("assistant settings",st(&data["review"]["ticket"]))).show(u,|u|{
+        ScrollArea::vertical().id_salt(("assistant settings",editing,st(&data["review"]["ticket"]))).show(u,|u|{
             match self.scene{
                 Scene::History=>{
                     u.heading("本机对话");
@@ -529,23 +597,104 @@ impl Desk {
                     }
                 }
                 Scene::Connections=>{
-                    u.heading("模型连接");
-                    u.label("本机筛选随时可用。每次外发都要核对并确认。切换连接会新开对话。");
                     u.horizontal_wrapped(|u|{
-                        if u.add(primary(u,"新增自定义连接",false)).clicked(){self.switch(Scene::Edit);}
-                        if let Some((base,model))=option_env!("ALBUM_PRESET_URL").zip(option_env!("ALBUM_PRESET_MODEL")){
-                            if u.button(format!("个人预设 · {model}")).clicked(){
-                                self.switch(Scene::Edit);
-                                self.form.preset=true;
-                                self.form.base=base.into();
-                                self.form.name="个人模型".into();
-                                self.form.model=model.into();
-                                self.form.responses=true;
-                                self.form.actor=option_env!("ALBUM_PRESET_ACTOR").unwrap_or_default().into();
+                        u.label(RichText::new("模型连接").font(crate::ui::heading(24.)));
+                        u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                            if u.add_sized([110.,36.],primary(u,"＋ 新增连接",false)).clicked(){self.switch(Scene::Edit);}
+                            if let Some((base,model))=option_env!("ALBUM_PRESET_URL").zip(option_env!("ALBUM_PRESET_MODEL")){
+                                if u.add(Button::new("个人预设").frame(false)).on_hover_text(model).clicked(){
+                                    self.switch(Scene::Edit);
+                                    self.form.preset=true;
+                                    self.form.base=base.into();
+                                    self.form.name="个人模型".into();
+                                    self.form.model=model.into();
+                                    self.form.responses=true;
+                                    self.form.actor=option_env!("ALBUM_PRESET_ACTOR").unwrap_or_default().into();
+                                }
                             }
-                        }
-                        if u.button("只用本机").clicked(){cmd=Some(json!({"action":"select"}));}
+                        });
                     });
+                    small_note(u,"切换模型会新建对话。文字直接发送，分享图片或工具结果前会再询问。");
+                    u.add_space(6.);
+                    let mut rows=arr(&data["connections"]).iter().collect::<Vec<_>>();
+                    rows.sort_by_key(|r|!flag(&r["active"]));
+                    for r in rows{
+                        let id=st(&r["id"]);
+                        let enabled=flag(&r["enabled"]);
+                        let active=flag(&r["active"])&&data["chat"]["provider"]==r["id"];
+                        u.push_id(&id,|u|settings_card(u,|u|{
+                            u.horizontal(|u|{
+                                let (rct,_)=u.allocate_exact_size(Vec2::splat(42.),Sense::hover());
+                                u.painter().rect_filled(rct,13,layer(u,Layer::Message));
+                                glyph(u.painter(),rct.center(),"stack",accent(u),24.);
+                                u.vertical(|u|{
+                                    u.set_width((u.available_width()-80.).max(90.));
+                                    u.spacing_mut().item_spacing.y=2.;
+                                    u.add(Label::new(RichText::new(st(&r["name"])).font(crate::ui::heading(18.))).truncate()).on_hover_text(st(&r["name"]));
+                                    u.add(Label::new(RichText::new(format!("{}   ·   {}",st(&r["model"]),if r["protocol"]=="responses"{"Responses"}else{"Chat Completions"})).color(muted(u)).size(14.)).truncate()).on_hover_text(st(&r["model"]));
+                                });
+                                if active{
+                                    let color=accent(u);
+                                    Frame::new().fill(layer(u,Layer::Message)).corner_radius(12).inner_margin(Margin::symmetric(9,4)).show(u,|u|{u.label(RichText::new("使用中").size(13.).color(color));});
+                                }else if enabled{
+                                    if u.add(primary(u,"使用",false)).clicked(){cmd=Some(json!({"action":"select","id":id}));}
+                                }else{small_note(u,"已停用");}
+                            });
+                            u.add(Label::new(RichText::new(st(&r["url"])).color(muted(u)).size(13.)).truncate()).on_hover_text(st(&r["url"]));
+                            if self.checking==id{
+                                u.horizontal(|u|{u.spinner();small_note(u,"正在读取模型列表…");});
+                            }else if let Some(status)=self.checks.get(&id){
+                                let ink=match status["state"].as_str(){
+                                    Some("ok")=>accent(u),Some("missing")=>u.visuals().warn_fg_color,_=>u.visuals().error_fg_color
+                                };
+                                let http=status["status"].as_u64().map(|v|format!("   ·   HTTP {v}")).unwrap_or_default();
+                                u.label(RichText::new(format!("{}{}   ·   {} ms",st(&status["message"]),http,n(&status["ms"]))).color(ink).size(14.));
+                            }
+                            u.add_space(3.);
+                            u.horizontal_wrapped(|u|{
+                                if enabled && u.add(Button::new(RichText::new("测试连接").size(14.)).fill(layer(u,Layer::Message)).corner_radius(9))
+                                    .on_hover_text("仅 GET /models 查询模型列表，不发送问题，不调用推理").clicked(){
+                                    cmd=Some(json!({"action":"check_models","id":id}));
+                                }
+                                if u.add(Button::new(RichText::new(if enabled{"编辑连接"}else{"编辑并启用"}).color(accent(u)).size(14.)).frame(false)).clicked(){
+                                    self.switch(Scene::Edit);self.form=Form::edit(r);
+                                }
+                                u.menu_button(RichText::new("更多操作").color(muted(u)).size(14.),|u|{
+                                    if enabled&&u.button("停用连接").clicked(){cmd=Some(json!({"action":"disable","id":id}));u.close_menu();}
+                                    if u.button(RichText::new("删除连接").color(u.visuals().error_fg_color)).clicked(){self.delete=id.clone();u.close_menu();}
+                                });
+                            });
+                            if active && enabled {
+                                u.collapsing(RichText::new("模型能力测试").size(14.).color(muted(u)),|u|{
+                                    small_note(u,"使用合成内容，确认后才会调用模型，可能产生费用。");
+                                    u.horizontal(|u|{
+                                        let w=(u.available_width()-2.*u.spacing().item_spacing.x)/3.;
+                                        if test_link(u,"book","测试文字",w){cmd=Some(json!({"action":"prepare","test":true}));}
+                                        if test_link(u,"settings","测试工具",w){cmd=Some(json!({"action":"probe","kind":"tools"}));}
+                                        if test_link(u,"image","测试看图",w){cmd=Some(json!({"action":"probe","kind":"image"}));}
+                                    });
+                                });
+                            }
+                            if self.delete==id{
+                                u.horizontal_wrapped(|u|{
+                                    u.label("删除此连接及本机保存的凭据？");
+                                    if self.delete_button(u,&id){cmd=Some(json!({"action":"remove","id":id}));}
+                                });
+                            }
+                        }));
+                        u.add_space(4.);
+                    }
+                    settings_card(u,|u|{
+                        u.horizontal(|u|{
+                            section_title(u,"lock","本机模式");
+                            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                                if data["chat"]["provider"].is_null(){small_note(u,"使用中");}
+                                else if u.button("只用本机").clicked(){cmd=Some(json!({"action":"select"}));}
+                            });
+                        });
+                        small_note(u,"使用电脑上的筛选与整理功能，不向外部服务发送内容。");
+                    });
+                    u.add_space(7.);
                     u.collapsing("外部 MCP 客户端 · 仅限可信的本机程序",|u|{
                         u.label("允许程序读取当前范围内的脱敏统计、主题和候选，并提出草稿。它可能将这些信息转交其他服务。令牌仅在本机有效，10 分钟后过期。请勿发给他人。");
                         if u.button("启用 MCP · 10 分钟").clicked(){cmd=Some(json!({"action":"grant"}));}
@@ -554,38 +703,11 @@ impl Desk {
                         if u.button("接收草稿并复核").clicked(){cmd=Some(json!({"action":"import_proposal"}));}
                         if u.button("撤销授权").clicked(){cmd=Some(json!({"action":"revoke"}));}
                     });
-                    for r in arr(&data["connections"]){
-                        u.separator();
-                        let id=st(&r["id"]);
-                        u.push_id(&id,|u|{
-                            let active=flag(&r["active"]);
-                            u.strong(format!("{}  ·  {}  ·  {}",st(&r["name"]),st(&r["model"]),
-                                if active {"使用中"}else if flag(&r["enabled"]){"可用"}else{"已禁用"}));
-                            u.label(st(&r["url"]));
-                            u.horizontal_wrapped(|u|{
-                                if flag(&r["enabled"]) {
-                                    if !active || data["chat"]["provider"]!=r["id"] {
-                                        if u.button("使用").clicked(){cmd=Some(json!({"action":"select","id":id}));}
-                                    }else{
-                                        if u.button("测试文字").clicked(){cmd=Some(json!({"action":"prepare","test":true}));}
-                                        if u.button("测试工具").clicked(){cmd=Some(json!({"action":"probe","kind":"tools"}));}
-                                        if u.button("测试看图").clicked(){cmd=Some(json!({"action":"probe","kind":"image"}));}
-                                    }
-                                    if u.button("禁用").clicked(){cmd=Some(json!({"action":"disable","id":id}));}
-                                }
-                                if u.button(if flag(&r["enabled"]){"编辑"}else{"编辑并启用"}).clicked(){
-                                    self.switch(Scene::Edit);
-                                    self.form=Form::edit(r);
-                                }
-                                if self.delete_button(u,&id){cmd=Some(json!({"action":"remove","id":id}));}
-                            });
-                        });
-                    }
                 }
                 Scene::Edit=>cmd=self.form.draw(u),
                 Scene::Review=>{
                     let r=&data["review"];
-                    u.heading(if flag(&r["probe"]){"测试连接 · 仅使用合成样本"}else if flag(&r["test"]){"测试连接 · 合成文字"}else if flag(&r["chat"]){"发送前核对 · 对话"}else{"发送前核对 · 选片与命名"});
+                    u.heading(if flag(&r["hasResults"]){"是否让模型继续分析？"}else if flag(&r["probe"]){"测试连接 · 仅使用合成样本"}else if flag(&r["test"]){"测试连接 · 合成文字"}else if flag(&r["chat"]){"发送前核对 · 对话"}else{"发送前核对 · 选片与命名"});
                     u.label(RichText::new(format!("{}    {}",st(&r["model"]),st(&r["url"]))).color(accent(u)).size(14.));
                     if !st(&r["question"]).is_empty(){
                         u.add_space(6.);
@@ -620,11 +742,13 @@ impl Desk {
                         }
                     }else{u.label(format!("{} 项  ·  仅发下方文字，不含图片或对话记录",n(&r["count"])));}
                     u.add_space(6.);
-                    u.label(RichText::new("本次请求全文    主题可能透露隐私，服务商可能保留请求").color(muted(u)).size(14.));
+                    small_note(u,"主题可能透露隐私，服务商可能保留请求。");
+                    u.collapsing("查看请求全文",|u|{
                     Frame::new().fill(layer(u,Layer::Code)).stroke(outline(u,layer(u,Layer::Code),false)).inner_margin(12).corner_radius(12).show(u,|u|{
                         ScrollArea::vertical().id_salt(("request",st(&r["ticket"]))).max_height(90.).show(u,|u|{
                             u.add(Label::new(RichText::new(st(&r["text"])).color(muted(u)).size(13.)).wrap().selectable(true));
                         });
+                    });
                     });
                     u.add_space(9.);
                     if flag(&r["probe"]){u.weak("测试只需一次请求，不会读取图库内容或携带对话。");}
@@ -707,21 +831,23 @@ impl Desk {
         let model = self.model_label(data);
         u.horizontal_centered(|u| {
             u.spacing_mut().item_spacing.x = 5.;
-            u.label(RichText::new("时光助手").font(crate::ui::heading(20.)));
+            if home||self.scene!=Scene::Chat||busy||u.available_width()<=340. {
+                u.label(RichText::new("时光助手").font(crate::ui::heading(18.)));
+            }
             if busy {
                 u.spinner();
-                if !self.streaming && self.pending.as_ref().is_some_and(|j| {
+                if !self.streaming && !self.direct && self.pending.as_ref().is_some_and(|j| {
                     matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
                         && !j.stopped
                 }) && u.button("停止").clicked()
                 {
                     self.stop(token);
                 }
-            } else if !home && u.available_width() > 271. {
-                let available = (u.available_width() - 146.).clamp(90., 141.);
+            } else if !home && self.scene==Scene::Chat && u.available_width() > 340. {
+                let available = (u.available_width() - 146.).clamp(105., 202.);
                 if u.add_sized(
                     [available, 32.],
-                    Label::new(RichText::new(&model).size(14.).color(muted(u)))
+                    Label::new(RichText::new(format!("{model}  ﹀")).font(crate::ui::heading(16.)))
                         .truncate()
                         .sense(Sense::click()),
                 )
@@ -1087,6 +1213,10 @@ impl Desk {
                                 "播放视频",
                                 "跳到20秒",
                             ],
+                        ),
+                        (
+                            "人物复核",
+                            vec!["人物列表","复核人物 人物1","合影 人物1 人物2","移出人物 人物1 1","改归人物 人物1 人物2 1","补入人物 人物2 1"],
                         ),
                         (
                             "管理",
@@ -1797,7 +1927,7 @@ impl Desk {
         u.visuals_mut().extreme_bg_color = field_color;
         let was_review = self.scene == Scene::Review;
         let mut data = self.state.clone();
-        if self.streaming {
+        if self.streaming || self.direct {
             let question = st(&data["review"]["question"]);
             let text = if self.draft.trim().is_empty() {question} else {self.draft.clone()};
             if let Some(turns) = data["chat"]["turns"].as_array_mut() {
@@ -1830,12 +1960,18 @@ impl Desk {
         };
         let pad = if x - area.left() < 415. { 10. } else { 20. };
         let head = Rect::from_min_max(area.min + vec2(pad, 0.), pos2(x - pad, area.top() + 55.));
-        // The Aurora light field can place a bright stripe directly under a control.
-        if u.visuals().widgets.inactive.weak_bg_fill.a() < 255 {
-            let bar = head.shrink2(vec2(-6., 5.));
-            let fill = layer(u, Layer::Panel);
-            u.painter().rect_filled(bar, 15, fill);
-            u.painter().rect_stroke(bar, 15, outline(u,fill,false), StrokeKind::Inside);
+        // Fade only the artwork behind the toolbar, preserving a single continuous canvas.
+        if u.visuals().widgets.inactive.weak_bg_fill.a()<255 {
+            let mut mesh=Mesh::default();
+            let panel=u.visuals().panel_fill;
+            let w=u.ctx().screen_rect();
+            for (dy,opacity) in [(-36.,0.80),(54.,0.80),(126.,0.)] {
+                for x in [w.left(),w.right()] {
+                    mesh.colored_vertex(pos2(x,area.top()+dy),panel.gamma_multiply(opacity));
+                }
+            }
+            for a in [0,2]{mesh.add_triangle(a,a+1,a+2);mesh.add_triangle(a+1,a+2,a+3);}
+            u.painter().add(Shape::mesh(mesh));
         }
         let mut cmd = self.header(&mut region(u, "header", head), &data, home, busy, token);
         if !self.loaded {
@@ -1871,16 +2007,9 @@ impl Desk {
             ((x - area.left() - 800.) / 2.).max(pad)
         } else {pad};
         let left = Rect::from_min_max(pos2(area.left() + inset, top), pos2(x - inset, area.bottom()));
-        if !home {
-            u.painter().hline(
-                head.x_range(),
-                head.bottom() - 1.,
-                Stroke::new(1_f32, u.visuals().window_stroke.color),
-            );
-        }
         if self.scene == Scene::Chat {
             let mut body = region(u, "main", left);
-            if busy && !self.streaming {
+            if busy && !self.streaming && !self.direct {
                 body.disable();
             }
             if home {
@@ -1950,7 +2079,7 @@ impl Desk {
                     }
                     open = id;
                 }
-                if self.streaming {
+                if self.streaming || self.direct {
                     let mut bar = region(&mut body, "generating", compose);
                     bar.horizontal_centered(|u| {
                         u.spinner();
@@ -1970,7 +2099,7 @@ impl Desk {
         } else {
             let w = left.width().min(752.);
             let rect = Rect::from_center_size(left.center(), vec2(w, left.height()));
-            let fill = layer(u,Layer::Panel);
+            let fill = u.visuals().panel_fill;
             u.painter().rect_filled(rect, 16, fill);
             u.painter().rect_stroke(rect, 16, outline(u,fill,false),StrokeKind::Inside);
             let mut page = region(u, "assistant details", rect.shrink(if w<500. {8.} else {15.}));
@@ -2003,6 +2132,10 @@ impl Desk {
 
 impl App {
     pub(super) fn assistant_scope(&mut self, selected: bool) {
+        if self.assistant.pending.is_some(){
+            self.say("助手正在处理上一条消息，完成后可更换范围");
+            return;
+        }
         let ids: Vec<_> = self
             .filtered
             .iter()
@@ -2053,19 +2186,19 @@ impl App {
         }
     }
     pub(super) fn enter_assistant(&mut self) {
-        if self.mode != Assistant && !flag(&self.assistant.batch["running"]) {
-            self.assistant_all();
-        } else {
-            self.go(Assistant);
-        }
+        self.go(Assistant);
     }
     pub(super) fn assistant_all(&mut self) {
+        if self.assistant.pending.is_some() {
+            self.go(Assistant);
+            return;
+        }
         self.assistant.scope = Some(json!({"action":"new"}));
         self.go(Assistant);
     }
     pub(super) fn assistant_tick(&mut self, c: &Context) {
         self.assistant.poll_stream(c, &self.preview_token);
-        if self.assistant.poll(c) {
+        if self.assistant.advance(c,&self.preview_token) {
             if self.mode == Assistant && self.view.is_none() {
                 self.filtered = self.assistant.indices(&self.index);
                 self.apply_tools();
@@ -2076,17 +2209,13 @@ impl App {
                 }
             }
             if flag(&self.assistant.state["created"]) {
+                if self.mode==People {self.client.get("people");}
                 self.client.get("library");
             }
         }
         let here = self.mode == Assistant && self.ready;
-        if !here && self.assistant.was_here {
-            self.assistant.switch(Scene::Chat);
-            if self.assistant.pending.as_ref().is_some_and(|j| {
-                matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
-            }) {
-                self.assistant.stop(&self.preview_token);
-            }
+        if !here && self.assistant.was_here && self.assistant.scene==Scene::Edit {
+            self.assistant.switch(Scene::Connections);
         }
         self.assistant.was_here = here;
         if here
@@ -2774,6 +2903,18 @@ mod tests {
         assert!(frame(Some(Modifiers::NONE),true).0.is_none());
     }
 
+    #[test]
+    fn direct_send_only_accepts_the_current_plain_text_turn() {
+        let mut d=Desk::default();
+        d.state=json!({"connections":[{"active":true,"id":"a","url":"url","model":"m"}],"chat":{"provider":"a"}});
+        let r=json!({"stream":true,"chat":true,"probe":false,"hasResults":false,"pictures":[],"count":0,"url":"url","model":"m","ticket":"t"});
+        assert!(!d.direct_text(&r));
+        d.direct=true;
+        assert!(d.direct_text(&r));
+        for (k,v) in [("probe",json!(true)),("hasResults",json!(true)),("pictures",json!(["a"])),("count",json!(1)),("url",json!("other")),("model",json!("other")),("ticket",json!(""))]{
+            let mut bad=r.clone();bad[k]=v;assert!(!d.direct_text(&bad));
+        }
+    }
     #[test]
     fn switching_views_forgets_key_and_approval() {
         let mut d = Desk::default();

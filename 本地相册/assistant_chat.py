@@ -197,7 +197,10 @@ class Turn:
         self.local=local
         self.stop=desk.stop
         self.server=Server(desk.app,self.chat,self.stop,private=local,mobile=getattr(desk,'mobile',False))
-        self.tools=actions.route(self.server.start(),text)
+        previous = chat["turns"][-1] if chat["turns"] else {}
+        related = any("人物" in tool or "合影" in tool for tool in previous.get("tools", []))
+        context = text + (" 人物" if related else "")
+        self.tools=actions.route(self.server.start(),context)
         self.server.tools={t['name']:t for t in self.tools}
         self.text=text.strip()
         self.ids=image_ids
@@ -215,6 +218,8 @@ class Turn:
         self.probe=None
         self.usage=[]
         self.messages=[dict(role='system',content=SYSTEM+f" 当前年份为 {__import__('datetime').date.today().year}。")]
+        if any(t["name"]=="review_person" for t in self.tools):
+            self.messages[0]["content"] += "整理人物先用 list_people 或 review_person，不能宣称某张一定认错。用户明确原组和候选编号后才提议移出或改归，漏分可提议补入，合影用 people_together。不能推断真实身份。"
         for t in chat['turns'][-4:]:
             if t.get('channel') == ('local' if local else item.url) and not t.get('images'):
                 self.messages.extend([dict(role='user',content=t.get('sent',t['text'])),
@@ -276,7 +281,9 @@ class Turn:
         for i,image in enumerate(self.images):
             preview=preview.replace('data:image/jpeg;base64,'+image,f'【小图 {i+1}】',1)
         return desk.view(review=dict(chat=True,local=self.local,url=self.item.url,model=self.item.model,
-            text=preview,stream=self.stream,question=self.sent,history=sum(1 for m in self.messages if m.get('role')=='user')-1,
+            localOnly=bool(self.steps and self.server.trace and all(
+                t in actions.PERSON_EDITS or t in ("list_people","people_together","review_person","search_people")
+                for t in self.server.trace)),text=preview,stream=self.stream,question=self.sent,history=sum(1 for m in self.messages if m.get('role')=='user')-1,
             toolCount=len(self.tools) if not self.images and self.steps<MAX_TOOL_ROUNDS else 0,ticket=self.ticket,probe=bool(self.probe),hasResults=bool(self.steps),summary=self.summary,pictures=[base64.b64decode(x).hex() for x in self.images],count=len(self.images),
             purpose='测试看图' if self.probe=='image' else '测试工具调用' if self.probe else '查看已选小图' if self.images else '回传工具结果' if self.steps else '对话与相册工具',
             cost='本机运行，无接口费用' if self.local else '费用由提供商收取，每次确认只请求一次'))
@@ -377,12 +384,14 @@ class Turn:
                         args.pop("query")
                 args.update(self.constraints)
             answer=self.server.tool(name,args)
-            if name in ('device_status','backup_status','pending_backup','album_storage',
+            if name in ('list_people','review_person','device_status','backup_status','pending_backup','album_storage',
                         'duplicate_storage','check_media','recent_actions','enhancement_status',
                         'assess_quality','recommend_enhancement'):
                 self.details.append(actions.describe(self.chat,name,answer))
             answers.append(json.dumps(answer,ensure_ascii=False))
         self.summary=' · '.join(NAMES[k] for k in self.server.trace)
+        if self.chat.get("plan") and self.chat["plan"]["tool"] in actions.PERSON_EDITS:
+            self.details.append(self.chat["plan"]["summary"]+"。请点「核对操作」确认")
         for raw in answers:
             obj=json.loads(raw)
             if '候选数量' in obj:self.summary+=f" · {obj['候选数量']} 张"
@@ -435,6 +444,26 @@ class Turn:
         summary=self.summary
         if self.details:
             summary+='。'+'\n\n'+'\n\n'.join(self.details).rstrip('。')
+        # Finish an explicitly numbered edit locally. Never guess identity or candidate.
+        if not desk.mobile and self.server.trace in (["review_person"], ["search_people"]):
+            text = self.text.strip(" 。")
+            extra = None
+            num = r"第([1-9]\d?)张"
+            person = r"([\w·]{1,40})"
+            head = r"(?:先|请先|请)?(?:用 (?:search_people|review_person) )?(?:找|复核人物|复核)"+person+r"[，,]再?把候选"+num
+            tail = r"(?:，(?:只用 |调用 )?propose_person_(?:remove|move|add)[， ]*(?:只)?拟草稿)?"
+            if m := re.fullmatch(head+r"从\1移出"+tail,text):
+                extra=("propose_person_remove",dict(source=m[1],numbers=m[2]))
+            elif m := re.fullmatch(head+r"从\1改归"+person+tail,text):
+                extra=("propose_person_move",dict(source=m[1],target=m[3],numbers=m[2]))
+            elif m := re.fullmatch(head+r"也?补入"+person+tail+r"(?:，保留原归属)?",text):
+                extra=("propose_person_add",dict(target=m[3],numbers=m[2]))
+            if extra:
+                try:
+                    answer = self.server.tool(*extra)
+                    summary += "。"+actions.describe(self.chat,extra[0],answer).rstrip("。")
+                except ValueError:
+                    summary += "。无法核实人物与编号，请检查候选"
         if self.server.trace == ['search_photos'] and not desk.mobile:
             # If the owner keeps results private, finish only explicitly named
             # display actions and a reviewable draft. No inferred write or send.
@@ -578,7 +607,7 @@ def begin(desk,body):
     if not local and chat['calls']>=__import__('assistant_desk').MAX_CALLS:
         raise ValueError('本次对话预算次数已用完，请新建对话')
     turn=Turn(desk,chat,item,text,body.get('pictures',[]),local)
-    turn.stream=body.get('stream') is True and not (local or desk.mobile)
+    turn.stream=body.get('stream') is True and not local
     if local and not turn.images:
         return turn.execute(desk)
     desk.turn=turn

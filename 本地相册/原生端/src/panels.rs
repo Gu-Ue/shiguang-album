@@ -1037,7 +1037,7 @@ impl App {
                     u.strong("手机 AI 助手 · 单台设备 30 分钟");
                     u.label("仅限局域网。成册还需上面的同步权限。");
                     let model=st(&h["assistantModel"]);
-                    if !model.is_empty(){u.label(format!("外部连接 · {model}。允许后手机可逐次确认最多 3 次请求，可能计费。"));}
+                    if !model.is_empty(){u.label(format!("外部连接 · {model}。授权后手机点发送即可发文字，最多 3 次请求，可能计费。分享工具结果仍需确认。"));}
                     let mut device=String::new();
                     for entry in arr(&h["wake"]["devices"]){
                         let id=st(&entry["id"]);

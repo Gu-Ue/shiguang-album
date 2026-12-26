@@ -124,7 +124,7 @@ public class Main extends Activity {
  }
  void resumeBrowse(BrowseState v){
   if(v==null){filter();return;}
-  System.arraycopy(v.rows,0,deck.rows,0,5);System.arraycopy(v.tops,0,deck.tops,0,5);
+  System.arraycopy(v.rows,0,deck.rows,0,Math.min(v.rows.length,deck.rows.length));System.arraycopy(v.tops,0,deck.tops,0,Math.min(v.tops.length,deck.tops.length));
   deck.timelineAnchor=v.timeline;
   album=v.folder;dayFilter=v.day;tab=v.tab;resultTitle=v.title;results.putAll(v.result);
   setQuery(v.query);deck.restore(v.slot,v.detail);
@@ -411,7 +411,7 @@ public class Main extends Activity {
  }
  int renderedTab=-1,renderedSlot=-1;
  int homePages=HomeSwipe.ALL;
- static final String[] DESTINATIONS={"照片","相册","人物","保留","管理"};
+ static final String[] DESTINATIONS={"照片","相册","人物","保留","管理","AI"};
  boolean visiblePage(int i){return HomeSwipe.shown(homePages,i);}
  int home(){return HomeSwipe.first(homePages);}
  View destination(int i){return filters.getChildAt(HomeSwipe.position(homePages,i));}
@@ -473,7 +473,7 @@ public class Main extends Activity {
   LinearLayout preview=row(false);preview.setGravity(Gravity.CENTER);
   preview.setBackground(fill(bg,16));pad(preview,4,9);
   preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-  for(int i=0;i<DESTINATIONS.length;i++){
+  for(int i:HomeSwipe.ORDER){
    LinearLayout tab=row(true);tab.setGravity(Gravity.CENTER);
    NavIcon icon=new NavIcon(this,i,false);
    if(i==4){icon.p.setColor(green);tab.setBackground(fill(pale,12));}
@@ -484,7 +484,7 @@ public class Main extends Activity {
    add(preview,tab,0,-2,1,1);
   }
   body.addView(preview,-1,-2);
-  Prompt.line(this,body,"照片、相册和管理始终显示",muted,false);
+  Prompt.line(this,body,"照片、相册、AI 和管理始终显示",muted,false);
   LinearLayout choices=Prompt.group(this,body);
   Switch people=pageSwitch(choices,2,preview.getChildAt(2));
   Prompt.divider(this,choices);
@@ -513,7 +513,7 @@ public class Main extends Activity {
    filters.removeAllViews();
    String[] labels=DESTINATIONS;
    boolean side=shortWide();
-   for(int i=0;i<5;i++){
+   for(int i:HomeSwipe.ORDER){
     if(!visiblePage(i))continue;
     final int slot=i;
     LinearLayout dest=row(!side);dest.setGravity(Gravity.CENTER);
@@ -1695,10 +1695,7 @@ public class Main extends Activity {
   List<String> visible=new ArrayList<>(all);
   LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);body.setBackgroundColor(bg);
   homeTitle(body,"我的相册");
-  LinearLayout assistantRow=row(false);
-  add(assistantRow,button("AI 助手",true,()->AlbumAssistant.open(this,"resume")),0,-2,1,3);
-  add(assistantRow,button("一句话成册",false,()->AlbumAssistant.open(this,"all")),0,-2,1,3);
-  body.addView(assistantRow);AlbumAssistant.card(this,body);
+  AlbumAssistant.card(this,body);
   Books manager=new Books(this);
   Map<String,List<String>> books=new LinkedHashMap<>();
   for(Map.Entry<String,Set<String>> e:manager.all().entrySet())books.put("相册 · "+e.getKey(),new ArrayList<>(e.getValue()));
@@ -2576,7 +2573,10 @@ public class Main extends Activity {
    ui(()->{
     checking=false;
     if(!foreground){vault.tunnel.stop();return;}
-    if(online!=ok){online=ok;deck.invalidatePage(4);}
+    if(online!=ok){
+     online=ok;deck.invalidatePage(4);
+     if(ok&&deck.slot==HomeSwipe.AI&&deck.assistant!=null)deck.assistant.activate();
+    }
     if(!ok){handler.removeCallbacks(reconnect);handler.postDelayed(reconnect,++routeFailures==1?2500:25000);}
     else routeFailures=0;
     if(!autoAttempted&&!vault.wake.disconnected&&vault.pref.getBoolean("wifi.auto",false)){
@@ -3695,7 +3695,7 @@ public class Main extends Activity {
  void endTour(){
   if(guide!=null){Guide old=guide;guide=null;if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
  }
- @Override public void onBackPressed(){if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=home()||deck.mainGrid()&&tab!=(home()==3?6:0))deck.open(home());else super.onBackPressed();}
+ @Override public void onBackPressed(){if(deck.slot==HomeSwipe.AI&&deck.assistant!=null&&deck.assistant.showingHistory&&deck.assistant.current!=null){deck.assistant.render(deck.assistant.current);return;}if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=home()||deck.mainGrid()&&tab!=(home()==3?6:0))deck.open(home());else super.onBackPressed();}
  class Guide extends FrameLayout{
   int step;
   final class Tip {
@@ -3717,7 +3717,7 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","照片、相册和管理始终显示。在「页面显示」里可以开关人物和保留。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
+   new Tip("相册管理","照片、相册、AI 和管理始终显示。在「页面显示」里可以开关人物和保留。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->destination(1)),

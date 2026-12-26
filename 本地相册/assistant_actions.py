@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
+import hashlib
 import json
 import re
 import sys
@@ -208,8 +209,26 @@ register(
 )
 
 
+PERSON_PATTERN = r"人物|人脸|合照|合影|同框|错分|误分|分错|归错|归类|归属|错认|认错|不属于|移出|改归|改到|纠正|复核|调到|和.+一起"
+PERSON_EDITS = {"propose_person_remove", "propose_person_move", "propose_person_add"}
+register("list_people", "列出人物分组", "返回当前范围内的人物编号及张数，姓名仅在本机显示。", PERSON_PATTERN,
+         dict(start=count(1, 100000), limit=count(1, 40)), mobile=True)
+register("review_person", "复核人物归类", "按姓名或人物编号找出与本组差异较大的候选，供人工核对，不断言错分。",
+         PERSON_PATTERN, dict(person=word(), **limit), "person", True)
+register("people_together", "查找两人合影", "仅选择同时属于两个不同人物组的照片。", PERSON_PATTERN,
+         dict(first=word(), second=word(), **limit), "first second", True)
+for tool, label, hint, fields in [
+    ("propose_person_remove", "提议移出人物", "从原人物组移出，不删照片。", ["source"]),
+    ("propose_person_move", "提议改归人物", "从原人物组改归另一人。", ["source", "target"]),
+    ("propose_person_add", "提议补充人物", "将漏分照片补入人物组，保留其他归属。", ["target"]),
+]:
+    register(tool, label, hint+"先查找候选。numbers 必填，如 2,4 表示当前第2和4张。仅生成待用户确认的草稿。",
+             PERSON_PATTERN, dict(numbers=word(255), **{k:word() for k in fields}), " ".join(["numbers"]+fields))
+
 def route(tools, text):
     names = {k for k, v in ROUTES.items() if re.search(v, text, re.I) or re.search(r"\b" + re.escape(k) + r"\b", text)}
+    if names.intersection(PERSON_EDITS) or "search_people" in names:
+        names.update(PERSON_EDITS | {"list_people", "review_person", "search_people", "people_together"})
     if names & {"seek_video", "play_video"}:
         names.add("search_video")
     return [t for t in tools if t["name"] not in ROUTES or t["name"] in names]
@@ -291,6 +310,115 @@ def backup(app, items, name, private):
     return dict(待备份或待核对=n, 核对范围=len(items))
 
 
+def people_in_scope(app, items):
+    data = app.people.visible_groups(app.INDEX.copy())
+    groups = [dict(g, ids=[k for k in g["ids"] if k in items]) for g in data["groups"]]
+    return data.get("revision"), [g for g in groups if g["ids"]]
+
+
+def person_review(app, group, revision, stop):
+    """Rank outliers against other scoped members, without returning embeddings."""
+    import numpy as np
+    import sqlite3
+    from contextlib import closing
+    import assistant_desk
+    people = app.people
+    with people.lock:
+        if not people.cache or people.cache["revision"] != revision:
+            raise ValueError("人物分组已变化")
+        members = next(g["members"] for g in people.cache["groups"] if g["id"] == group["id"])
+        allowed = set(group["ids"])
+        faces = {face for k, face, _, _ in members if k in allowed and not face.startswith("manual:")}
+    vectors = {}
+    with closing(sqlite3.connect(people.DB.as_uri()+"?mode=ro", uri=True)) as db:
+        for k in group["ids"]:
+            assistant_desk.check(stop)
+            row = db.execute("SELECT faces FROM files WHERE id=?", (k,)).fetchone()
+            for face in json.loads(row[0]) if row and row[0] else []:
+                v = np.array(face["vec"], dtype="f")
+                if k+":"+hashlib.sha256(v.tobytes()).hexdigest()[:24] in faces:
+                    vectors.setdefault(k, []).append(v/np.linalg.norm(v))
+    # A single image, even with several faces, has one vote. Unknowns stay reviewable.
+    if len(vectors) < 3:
+        return [(k, "样本不足，需人工核对") for k in group["ids"]]
+    centres = {k:np.mean(v, axis=0) for k,v in vectors.items()}
+    total = sum(centres.values())
+    scores = {}
+    for k, v in centres.items():
+        other = total-v
+        scores[k] = min(float(x @ other / max(float(np.linalg.norm(other)), 1e-8)) for x in vectors[k])
+    mid = float(np.median(list(scores.values())))
+    return [(k, "与组内其他照片差异较大" if scores[k] < mid-.12 else "按组内相似度排序")
+            for k in sorted(scores, key=scores.get)] + [
+                (k, "缺少可比较的特征") for k in group["ids"] if k not in scores]
+
+
+def person_tools(server, name, a, items, select):
+    chat = server.chat
+    revision, groups = people_in_scope(server.app, items)
+
+    def resolve(q):
+        q = q.strip().casefold()
+        matches = [(i,g) for i,g in enumerate(groups,1)
+                   if q and q in (f"人物{i}", g.get("name","").strip().casefold())]
+        if len(matches) != 1:
+            raise ValueError("请明确指定人物")
+        i, g = matches[0]
+        return g, g.get("name") or f"人物{i}"
+
+    if name == "list_people":
+        start = a.get("start",1)
+        entries = [dict(编号=f"人物{i}", 张数=len(g["ids"]),
+                         **({"名字":g["name"]} if server.private and g.get("name") else {}))
+                   for i,g in enumerate(groups,1) if start<=i<start+a.get("limit",20)]
+        return dict(人物=entries, 总组数=len(groups))
+    if name == "people_together":
+        one, _ = resolve(a["first"])
+        two, _ = resolve(a["second"])
+        if one is two:
+            raise ValueError("请选择两位不同的人物")
+        second = set(two["ids"])
+        return select(k for k in one["ids"] if k in second)
+    if name == "review_person":
+        g, label = resolve(a["person"])
+        order = person_review(server.app,g,revision,server.stop)
+        reasons = dict(order)
+        result = select(reasons, title=f"待核对 · {label}")
+        for row in chat["rows"]:
+            row["reason"] = reasons[row["id"]]
+        return dict(result, 提示="仅供人工核对，差异不代表归错")
+    if server.mobile or not revision or not re.fullmatch(r"\s*[1-9]\d?(?:\s*[,，、]\s*[1-9]\d?)*\s*", a["numbers"]):
+        raise ValueError("请明确提供候选编号")
+    nums = list(dict.fromkeys(map(int,re.findall(r"\d+",a["numbers"]))))
+    rows = chat["rows"]
+    if not rows or max(nums)>len(rows):
+        raise ValueError("候选编号越界")
+    chosen = [rows[i-1] for i in nums]
+    ids = [r["id"] for r in chosen]
+    if any(r["id"] not in items or r["version"]!=items[r["id"]]["version"] for r in chosen):
+        raise ValueError("候选已变化")
+    args = dict(revision=revision)
+    if "source" in a:
+        src, label = resolve(a["source"])
+        if not set(ids)<=set(src["ids"]):
+            raise ValueError("原人物归属不匹配")
+        args.update(source=src["id"],target=None)
+        summary=f"从「{label}」移出"
+    if "target" in a:
+        dst, label = resolve(a["target"])
+        if set(ids).intersection(dst["ids"]):
+            raise ValueError("目标人物已包含所选照片")
+        if "source" in a:
+            args.update(target=dst["id"])
+            summary+=f"，改归「{label}」"
+        else:
+            args.update(addTo=[dst["id"]])
+            summary=f"补入「{label}」，保留已有归属"
+    summary+=f" · 第 {', '.join(map(str,nums))} 张。只修改人物归属，保留原图"
+    chat.update(proposal="plan",plan=dict(tool=name, summary=summary, args=args, ids=ids))
+    return dict(操作=NAMES[name], 数量=len(ids), 状态="草稿，待电脑用户核对")
+
+
 def invoke(server, name, a, items, rows):
     import assistant_desk as core
     import assistant_selection
@@ -350,13 +478,14 @@ def invoke(server, name, a, items, rows):
         chat["proposal"] = "plan"
         return dict(操作=label, 数量=len(keys), 状态="等待用户核对，尚未执行")
 
+    if name in PERSON_EDITS or name in {"list_people", "review_person", "people_together"}:
+        return person_tools(server, name, a, items, select)
     if name in ("search_people", "search_location", "search_text"):
         q = a["query"].strip().casefold()
         if not q:
             raise ValueError("请输入检索词")
         if name == "search_people":
-            groups = app.people.list_groups(app.INDEX.copy())["groups"]
-            groups = [g for g in groups if set(g["ids"]).intersection(items)]
+            _, groups = people_in_scope(app, items)
             hit = {
                 k
                 for i, g in enumerate(groups, 1)
@@ -710,7 +839,19 @@ def confirm(desk, chats, b):
             if not ids or not set(ids) <= versions.keys():
                 raise ValueError("候选已变化，请重新核对")
             body = dict(ids=ids, versions={k: versions[k] for k in ids})
-            if name in ("propose_tags", "propose_date_fix"):
+            if name in PERSON_EDITS:
+                if not app.ENGINE:
+                    raise ValueError("人物功能尚未就绪")
+                with app.people.lock:
+                    groups = app.people.visible_groups(app.INDEX.copy())
+                    visible = {g["id"] for g in groups["groups"]}
+                    needed = {v for v in [a.get("source"), a.get("target"), *a.get("addTo", [])] if v}
+                    if (a["revision"] != groups.get("revision") or not needed <= visible
+                            or any(app.INDEX[k].get("noMemory") for k in ids)):
+                        raise ValueError("人物分组已变化，请重新核对")
+                    app.person_change("/api/person-correct", dict(body, **a))
+                    note = "已更新人物归属。可在人物修正中撤销最近一次修正。"
+            elif name in ("propose_tags", "propose_date_fix"):
                 field, value = ("tags", [a["tag"]]) if name == "propose_tags" else ("date", a["day"])
                 studio.edit(app, dict(body, field=field, value=value))
             elif name == "propose_export":
@@ -733,6 +874,11 @@ def confirm(desk, chats, b):
 
 
 def describe(chat, name, result):
+    if name == "list_people":
+        entries = [f"{g['编号']}  {g.get('名字','未命名')}  ·  {g['张数']} 张" for g in result["人物"]]
+        return f"当前范围有 {result['总组数']} 组人物。" + "\n\n" + "\n\n".join(entries)
+    if name == "review_person":
+        return f"已按组内差异排列 {result['候选数量']} 张照片，排在前面的可以先检查。差异较大不代表归错。"
     if name.startswith("propose_") and chat.get("proposal") == "plan" and chat.get("plan"):
         return chat["plan"]["summary"] + "。请点「核对操作」查看详情，确认后生效。"
     if "候选数量" in result:
@@ -768,6 +914,23 @@ def local_intent(text):
     t = text.strip("。？！!？ ")
     m = re.search(r"第\s*(\d+)\s*张", t)
     n = int(m[1]) if m else 1
+    if t in ("人物列表","列出人物","有哪些人物","查看人物"):
+        return "list_people", {}
+    m = re.fullmatch(r"复核人物\s*(.+)", t)
+    if m:
+        return "review_person", dict(person=m[1])
+    m = re.fullmatch(r"合影\s+(\S+)\s+(\S+)", t)
+    if m:
+        return "people_together", dict(first=m[1], second=m[2])
+    m = re.fullmatch(r"(移出人物|补入人物|改归人物)\s+(\S+)\s+(?:(\S+)\s+)?第?([\d、,，]+)张?", t)
+    if m:
+        if m[1]=="改归人物" and m[3]:
+            return "propose_person_move", dict(source=m[2],target=m[3],numbers=m[4])
+        if not m[3] and m[1]=="移出人物":
+            return "propose_person_remove", dict(source=m[2],numbers=m[4])
+        if not m[3] and m[1]=="补入人物":
+            return "propose_person_add", dict(target=m[2],numbers=m[4])
+        raise ValueError("请指定人物和候选编号")
     for layout in ("瀑布流", "规则网格", "大小拼贴", "等高变宽"):
         if layout in t:
             return "change_layout", dict(layout=layout)

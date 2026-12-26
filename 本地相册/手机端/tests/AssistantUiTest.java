@@ -35,11 +35,18 @@ public class AssistantUiTest {
   assertTrue(a.status.getText().toString().contains("未连接"));
   a.send.performClick();
   assertFalse(a.busy);
-  a.dialog.dismiss();
+  assertEquals(HomeSwipe.AI,m.deck.slot);
+  assertEquals("AI",m.destination(HomeSwipe.AI).getContentDescription());
+  assertSame(a.body,m.deck.pages[HomeSwipe.AI]);
+  m.destination(1).performClick();m.destination(HomeSwipe.AI).performClick();
+  assertSame(a,m.deck.assistant);
+  assertEquals("海边的日落",a.input.getText().toString());
+  assertEquals("推荐第 2 张",AlbumAssistant.formatted("推荐**第 2 张**").toString());
+  m.deck.open(0);
   AlbumAssistant b=new AlbumAssistant(m,"all",new ArrayList<>());
   assertEquals("海边的日落",b.input.getText().toString());
   assertEquals("",new AlbumAssistant(m,"album",new ArrayList<>()).input.getText().toString());
-  b.show();b.connect();assertEquals(0,b.sequence);b.dialog.dismiss();
+  b.show();b.connect();assertEquals(0,b.sequence);m.deck.open(0);
  }
  @Test public void small()throws Exception{offline(320,1.3f);}
  @Test @Config(qualifiers="w360dp-h640dp-night-mdpi") public void dark()throws Exception{offline(360,1);}

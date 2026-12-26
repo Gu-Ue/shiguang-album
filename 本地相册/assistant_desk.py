@@ -289,7 +289,7 @@ class Desk:
             raise ValueError('本对话已达调用上限')
         # The user supplies a provider-enforced upper bound in cents. Never infer prices.
         budget, cap = body.get('budget'), body.get('cap')
-        if (not self.mobile and body.get('noBudget') is True and chat['budget'] is None
+        if ((not self.mobile or getattr(self, 'mobile_model_authorized', False)) and body.get('noBudget') is True and chat['budget'] is None
                 and budget is None and cap is None):
             chat['calls'] += 1
             self.commit(chats)
@@ -325,7 +325,7 @@ class Desk:
 
     def run(self, b):
         action = b['action']
-        if action == 'stream_state' and not self.mobile:
+        if action == 'stream_state':
             sid,ticket,text=getattr(self,'partial',(None,None,''))
             visible=bool(ticket and b.get('ticket')==ticket and b.get('sid')==sid and not self.stop.is_set())
             return dict(partial=text if visible else '')
@@ -376,6 +376,8 @@ class Desk:
         if action=='dismiss_plan' and not self.mobile:
             chat.update(plan=None,proposal='')
             return self.commit(chats)
+        if action=='check_models' and not self.mobile:
+            return self.view(connectionCheck=self.store.check_models(b.get('id')))
         if action=='probe' and not self.mobile:
             import assistant_chat
             return assistant_chat.probe(self,b)

@@ -27,7 +27,7 @@ class Actions(TestCase):
 
     def server(self, ids=None, mobile=False):
         s = mcp.Server(self.app, desk.fresh(ids=ids), Event(), private=True, mobile=mobile)
-        self.assertEqual(len(s.start()), 19 if mobile else 46)
+        self.assertEqual(len(s.start()), 22 if mobile else 52)
         return s
 
     def local(self, text):
@@ -134,7 +134,150 @@ class Actions(TestCase):
                     self.assertEqual(result["待备份或待核对"], len(ids))
                 if name == "duplicate_storage":
                     self.assertEqual(result["重复组数"], 1)
-        self.assertEqual(seen, set(actions.NAMES))
+        self.assertEqual(seen | actions.PERSON_EDITS | {"list_people","review_person","people_together"}, set(actions.NAMES))
+
+    def test_models_get_does_not_generate_or_switch(self):
+        import test_assistant
+        from unittest.mock import patch
+        self.bind()
+        seen=[]
+        response=[200,dict(data=[dict(id="other")])]
+        def get(handler):
+            seen.append((handler.path, handler.headers.get("Authorization")=="Bearer fixture",
+                         handler.headers.get("x-openai-actor-authorization")=="test",
+                         handler.headers.get("Content-Length")))
+            handler.send_response(response[0])
+            handler.end_headers()
+            handler.wfile.write(json.dumps(response[1]).encode())
+        first=self.send("open")
+        other=self.send("save",config=dict(name="第二个",base=first["connections"][0]["base"]+"/prefix",
+                    protocol="chat",model="other",key="fixture",actor="test",anonymous=False))
+        inactive=next(x["id"] for x in other["connections"] if not x["active"])
+        with patch.object(test_assistant.Handler,"do_GET",get,create=True):
+            for status,expected in [(200,"ok"),(200,"missing"),(401,"error"),(404,"error"),(302,"error"),(200,"error")]:
+                response[0]=status
+                if expected=="missing":response[1]={"data":[]}
+                if expected=="error":response[1]={"error":"fixture"}
+                result=self.send("check_models",id=inactive)
+                check=result["connectionCheck"]
+                self.assertEqual(check["state"],expected)
+                self.assertEqual(check["status"],status)
+                self.assertNotIn("fixture",str(check))
+                self.assertEqual(result["chat"],other["chat"])
+                self.assertEqual(result["connections"],other["connections"])
+            self.send("disable",id=inactive)
+            self.rejected("check_models",id=inactive)
+        self.assertEqual(seen,[("/lab/prefix/v1/models",True,True,None)]*6)
+        self.assertFalse(self.seen)
+
+
+    def test_offline_numbered_followup_never_writes(self):
+        self.grouped()
+        self.bind()
+        for text,tool in [("先找小林，再把候选第1张从小林移出","remove"),
+                          ("先找小林，再把候选第1张从小林改归小徐","move"),
+                          ("先找小林，把候选第1张也补入小徐","add")]:
+            self.replies.append(dict(output=[dict(type="function_call",call_id="a",name="search_people",arguments=json.dumps(dict(query="小林")))]))
+            r=self.send("chat",text=text)["review"]
+            after=self.accept(r)["review"]
+            self.assertTrue(after["localOnly"])
+            c=self.send("keep_results",ticket=after["ticket"])["chat"]
+            self.assertEqual(c["plan"]["tool"],"propose_person_"+tool)
+            self.assertEqual(self.app.people.history(),[])
+        self.assertEqual(len(self.seen),3)
+
+    def grouped(self):
+        import hashlib
+        import numpy as np
+        import sqlite3
+        from contextlib import closing
+        people = self.app.people
+        d = self.app.DATA / "人物"
+        d.mkdir(exist_ok=True)
+        for k, v in dict(D=d, DB=d/"faces.sqlite", LABELS=d/"名字.json", EDITS=d/"人物修正.json",
+                         version=None, cache=None).items():
+            mock = patch.object(people,k,v)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.app.ENGINE = object()
+        names={}
+        ids = [k for k in self.ids if not self.app.INDEX[k]["name"].startswith("Screenshot")][:6]
+        def face(a,b,name):
+            v = np.zeros(128, dtype="f")
+            v[:2]=[a,b]
+            names[hashlib.sha256(v.tobytes()).hexdigest()[:24]]=name
+            return dict(vec=v.tolist(),score=.9,box=[.1,.1,.4,.4])
+        lin=face(1,0,"小林")
+        xu=face(0,1,"小徐")
+        rare=face(.6,.8,"小林")
+        with closing(sqlite3.connect(people.DB)) as db:
+            db.execute("create table files(id primary key,size,t,faces)")
+            for k,faces in zip(ids,[[lin],[lin],[rare],[lin,xu],[xu],[xu]]):
+                r=self.app.INDEX[k]
+                db.execute("insert into files values(?,?,?,?)",(k,r["size"],r["mtime"],json.dumps(faces)))
+            db.commit()
+        people.LABELS.write_text(json.dumps(names),encoding="utf8")
+        return ids
+
+    def test_person_review_scope_changes_and_undo(self):
+        ids=self.grouped()
+        app=self.app
+        def members():
+            return {g["name"]:set(g["ids"]) for g in app.people.visible_groups(app.INDEX)["groups"]}
+        original=members()
+        self.assertEqual(original["小林"],set(ids[:4]))
+        for mobile in (True,False):
+            s=self.server(ids,mobile)
+            self.assertEqual(s.tool("list_people",{})["总组数"],2)
+            self.assertEqual(s.tool("people_together",dict(first="小林",second="小徐"))["候选数量"],1)
+            self.assertEqual(s.chat["rows"][0]["id"],ids[3])
+            self.assertEqual(s.tool("review_person",dict(person="小林"))["候选数量"],4)
+            self.assertEqual(s.chat["rows"][0]["id"],ids[2])
+            if mobile:
+                self.assertFalse(actions.PERSON_EDITS.intersection(s.tools))
+        self.assertEqual(self.server(ids[:2]).tool("list_people",{})["总组数"],1)
+        self.assertIn("小林",self.local("人物列表")["turns"][-1]["reply"])
+        self.local("复核人物 小林")
+        for text in ["改归人物 小林 小徐 1","移出人物 小林 1","补入人物 小徐 1"]:
+            plan=self.local(text)["plan"]
+            self.assertEqual(members(),original)
+            self.assertEqual(plan["ids"],[ids[2]])
+            self.rejected("confirm_plan",plan=plan,agree=False)
+            self.rejected("confirm_plan",plan=dict(plan,ids=[ids[3]]),agree=True)
+            self.send("confirm_plan",plan=plan,agree=True)
+            self.rejected("confirm_plan",plan=plan,agree=True)
+            after=members()
+            self.assertEqual(ids[2] in after["小林"],text.startswith("补入"))
+            self.assertEqual(ids[2] in after["小徐"],not text.startswith("移出"))
+            app.people.correct(app.INDEX,dict(undo=True,revision=app.people.list_groups(app.INDEX)["revision"]))
+            self.assertEqual(members(),original)
+        plan=self.local("移出人物 小林 1")["plan"]
+        app.people.rename(app.people.list_groups(app.INDEX)["groups"][0]["id"],"新名称")
+        self.rejected("confirm_plan",plan=plan,agree=True)
+
+    def test_remote_people_no_biometrics_or_names(self):
+        ids=self.grouped()
+        s=mcp.Server(self.app,desk.fresh(ids=ids),Event())
+        s.start()
+        self.assertNotIn("小林",str(s.tool("list_people",{})))
+        self.assertNotIn("小林",str(s.tool("review_person",dict(person="小林"))))
+        for num in ("0","81","5","4","1,2,88"):
+            self.assertRaises(ValueError,s.tool,"propose_person_move",dict(source="小林",target="小徐",numbers=num))
+        self.bind()
+        self.replies.append(dict(output=[
+            dict(type="function_call",call_id="a",name="review_person",arguments=json.dumps(dict(person="小林"))),
+            dict(type="function_call",call_id="b",name="propose_person_remove",arguments=json.dumps(dict(source="小林",numbers="1")))]))
+        review=self.send("chat",text="复核人物小林，把第1张移出人物")["review"]
+        self.assertIn("propose_person_move",review["text"])
+        result=self.accept(review)["review"]
+        self.assertNotIn("小徐",result["text"])
+        self.assertNotIn("小林",result["text"].split('"function_call_output"')[-1])
+        for k in ids:
+            self.assertNotIn(k,result["text"])
+        plan=self.send("keep_results",ticket=result["ticket"])["chat"]["plan"]
+        self.assertEqual(plan["ids"],[ids[2]])
+        self.assertEqual(self.app.people.history(),[])
+
 
     def test_remote_plan_requires_exact_confirmation(self):
         self.bind()
