@@ -106,3 +106,6 @@ devices.json
 !/docs/preview/try.svg
 !/本地相册/手机端/src/GuidePlacement.java
 !/本地相册/手机端/GuidePlacementTest.java
+!/本地相册/手机端/src/Prompt.java
+!/本地相册/手机端/tests/
+!/本地相册/手机端/tests/PromptTest.java

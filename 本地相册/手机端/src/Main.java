@@ -565,7 +565,7 @@ public class Main extends Activity {
   if(tags.isEmpty())return;
   String note=add?"今后释放空间时，会跳过这些手机原件。":"仅移除保留标记，不会删除文件。下次清理时这些项目可能出现在可选列表。";
   if(!add&&docsCount>0)note="包含 "+docsCount+" 项疑似证件，取消后将不再自动保护这些项目。\n\n"+note;
-  new AlertDialog.Builder(this).setTitle((add?"添加到手机保留":"取消手机保留")+" · "+tags.size()+" 项")
+  new Prompt(this,!add).setTitle((add?"添加到手机保留":"取消手机保留")+" · "+tags.size()+" 项")
    .setMessage(note).setNegativeButton("返回",null).setPositiveButton(add?"确认添加":"确认取消保留",(d,i)->{
     if(!selection.active)return;
     SharedPreferences.Editor edit=vault.pref.edit();
@@ -1122,7 +1122,7 @@ public class Main extends Activity {
   LinearLayout title=row(true);pad(title,16,12);
   add(title,text("照片网格",20,fg,true),-1,lineHeight(38,20,4),0,0);
   LinearLayout scales=row(false);title.addView(scales);
-  AlertDialog dlg=new AlertDialog.Builder(this).setCustomTitle(title).setSingleChoiceItems(options,picked,(d,i)->{
+  AlertDialog dlg=new Prompt(this).setCustomTitle(title).setSingleChoiceItems(options,picked,(d,i)->{
    changeColumns(GridScale.STEPS[i],grid.getFirstVisiblePosition());d.dismiss();
   }).setNeutralButton(fitTiles?"填满方格":"显示完整照片",(d,i)->toggleFit()).setNegativeButton("取消",null).create();
   if(tab==4)scales.setVisibility(View.GONE);
@@ -1240,7 +1240,7 @@ public class Main extends Activity {
    if(limit<2)return;
    String[] labels=new String[limit];labels[0]="自动";
    for(int i=1;i<limit;i++)labels[i]=(i+1)+" 列";
-   new AlertDialog.Builder(Main.this).setTitle(faces?"人物排列":"相册排列")
+   new Prompt(Main.this).setTitle(faces?"人物排列":"相册排列")
      .setSingleChoiceItems(labels,choice==0?0:columns-1,(d,i)->{
       capture(getWidth()/2f,getPaddingTop()+dp(10));resize(i==0?0:i+1);persist();d.dismiss();
      }).show();
@@ -1392,24 +1392,31 @@ public class Main extends Activity {
  void sceneDialog(){
   LinearLayout body=row(true);pad(body,18,8);
   EditText input=new EditText(this);styleInput(input,"例如 海边日落、多人合照");body.addView(input);
-  TextView label=text("由电脑匹配画面，显示最相似的 60 张。离线可查看已缓存的同词结果。",13,muted,false);pad(label,3,10);body.addView(label);
   LinearLayout examples=row(false);
-  for(String word:new String[]{"猫","海边","合照"})add(examples,button(word,false,()->input.setText(word)),0,-2,1,3);
+  examples.setPadding(0,dp(6),0,dp(4));
+  for(String word:new String[]{"猫","海边","合照"}){
+   TextView sample=button(word,false,()->input.setText(word));
+   pad(sample,4,8);sample.setMinHeight(dp(42));add(examples,sample,0,-2,1,3);
+  }
   body.addView(examples);
-  CheckBox words=new CheckBox(this);words.setText("查截图和文档中的文字（需电脑已建文字索引）");words.setTextColor(fg);body.addView(words);
-  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("画面搜索").setView(body).setNegativeButton("取消",null).setPositiveButton("搜索",null).create();
+  TextView label=Prompt.line(this,body,"由电脑匹配画面，显示最相似的 60 张。离线可查看已缓存的同词结果。",muted,false);
+  LinearLayout documents=Prompt.group(this,body);
+  CheckBox words=new CheckBox(this);words.setText("查截图和文档中的文字");documents.addView(words);
+  TextView hint=Prompt.line(this,documents,"需电脑已建文字索引",muted,false);
+  hint.setPaddingRelative(dp(38),0,0,dp(6));
+  AlertDialog dlg=new Prompt(this).setTitle("画面搜索").setView(body).setNegativeButton("取消",null).setPositiveButton("搜索",null).create();
   dlg.show();
   Button submit=dlg.getButton(-1);
   submit.setOnClickListener(v->{
    String word=input.getText().toString().trim();
-   if(word.isEmpty()||word.length()>100){label.setText("请填写 1 至 100 个字符");return;}
+   if(word.isEmpty()||word.length()>100){label.setTextColor(warningColor);label.setText("请填写 1 至 100 个字符");return;}
    boolean useText=words.isChecked();
-   submit.setEnabled(false);label.setText("正在查找，首次加载模型需要几秒…");
+   submit.setEnabled(false);label.setTextColor(muted);label.setText("正在查找，首次加载模型需要几秒…");
    jobs.execute(()->{
     try{
      List<String> ids=useText?vault.textMatches(word):vault.find(word);String src=ids.remove(0);
      ui(()->{if(!dlg.isShowing())return;dlg.dismiss();setResults(4,word+" · "+src,ids);});
-    }catch(Exception e){ui(()->{label.setText(reason(e));submit.setEnabled(true);});}
+    }catch(Exception e){ui(()->{label.setTextColor(warningColor);label.setText(reason(e));submit.setEnabled(true);});}
    });
   });
   input.setOnEditorActionListener((v,id,event)->{submit.performClick();return true;});
@@ -2286,7 +2293,7 @@ public class Main extends Activity {
     String value=hosts.get(i);
     labels[i]=(Tunnel.overlay(value)?"Tailscale":"局域网")+"   "+value;
    }
-   new AlertDialog.Builder(this).setTitle("最近连接").setSingleChoiceItems(labels,hosts.indexOf(vault.address()),(dialog,index)->{
+   new Prompt(this).setTitle("最近连接").setSingleChoiceItems(labels,hosts.indexOf(vault.address()),(dialog,index)->{
     dialog.dismiss();
     if(busy||!d.isShowing())return;
     ip.setText(hosts.get(index));pin.setText("");
@@ -3419,20 +3426,20 @@ public class Main extends Activity {
  boolean allowed(){for(String p:permissions())if(checkSelfPermission(p)!=0)return false;return true;}
  void spaceDialog(){
   if(busy){toast("请等当前操作完成");return;}
-  LinearLayout content=row(true);pad(content,22,10);
-  TextView rules=text("核对电脑备份",19,green,true);content.addView(rules);
-  TextView help=text("先比对原件并检查预览，再按日期和类型选择。证件初筛可能遗漏，请核对后再删除。",15,muted,false);
-  pad(help,0,10);content.addView(help);
-  spaceStatus=text(vault.pref.getString("report14","检查不会删除文件。"),16,fg,false);spaceStatus.setLineSpacing(dp(5),1);content.addView(spaceStatus);
+  LinearLayout content=row(true);pad(content,18,4);
+  Prompt.line(this,content,"核对电脑备份",green,true);
+  Prompt.line(this,content,"先比对原件并检查预览，再按日期和类型选择。证件初筛可能遗漏，请核对后再删除。",muted,false);
+  LinearLayout result=Prompt.group(this,content);
+  spaceStatus=Prompt.line(this,result,vault.pref.getString("report14","检查不会删除文件。"),fg,false);
   reviewButton=button("选择清理范围",true,()->{
    if(verified==null||busy)return;
    cleanup=new Cleanup(this,verified);cleanup.show();
   });
   reviewButton.setVisibility(View.GONE);add(content,reviewButton,-1,-2,0,6);
-  reportDetails=button("查看检查详情",false,()->{if(verified!=null)new AlertDialog.Builder(this).setTitle("本次核对").setMessage(verified.details).setPositiveButton("返回",null).show();});
+  reportDetails=button("查看检查详情",false,()->{if(verified!=null)new Prompt(this).setTitle("本次核对").setMessage(verified.details).setPositiveButton("返回",null).show();});
   reportDetails.setVisibility(View.GONE);add(content,reportDetails,-1,-2,0,6);
   ScrollView sc=new ScrollView(this);sc.addView(content);
-  AlertDialog d=new AlertDialog.Builder(this).setTitle("释放空间").setView(sc).setNegativeButton("关闭",null).setPositiveButton("开始检查",null).create();
+  AlertDialog d=new Prompt(this).setTitle("释放空间").setView(sc).setNegativeButton("关闭",null).setPositiveButton("开始检查",null).create();
   spacePopup=d;d.setOnDismissListener(z->{if(spaceTask!=null)spaceTask.stopped=true;clearReview();spacePopup=null;});
   d.show();d.getButton(-1).setOnClickListener(e->{
    if(vault.token().isEmpty()){spaceStatus.setText("请先连接并配对电脑");return;}
@@ -3491,10 +3498,16 @@ public class Main extends Activity {
   try{if(!t.current()){clearReview();toast("核对已过期或媒体库有变化，请重新检查");return;}}
   catch(Exception e){clearReview();toast("无法确认手机媒体库，请重新检查");return;}
   int n=t.eligible.size();
-  String details="照片 "+(n-t.clipCount)+" 张，视频 "+t.clipCount+" 个\n本批共 "+n+" 项，约 "+Space.gb(t.batchSize)+"。每批最多 2,000 项。\n\n只处理本轮核对通过的手机原件。离线预览和电脑原件会保留。永久删除无法从手机回收站恢复，云同步也可能传播删除操作。建议先将原件另存一份并校验。\n\n继续后会再次核对状态，再由安卓系统确认。";
-  warning=new AlertDialog.Builder(this).setTitle("永久删除手机原件？").setMessage(details)
+  LinearLayout body=row(true);pad(body,18,6);
+  Prompt.line(this,body,"本批共 "+n+" 项，约 "+Space.gb(t.batchSize)+"。",fg,true);
+  Prompt.line(this,body,"照片 "+(n-t.clipCount)+" 张，视频 "+t.clipCount+" 个。每批最多 2,000 项。",muted,false);
+  LinearLayout risk=Prompt.group(this,body);
+  Prompt.line(this,risk,"永久删除无法从手机回收站恢复，云同步也可能传播删除操作。",warningColor,true);
+  Prompt.line(this,risk,"建议先将原件另存一份并校验。",fg,false);
+  Prompt.line(this,body,"只处理本轮核对通过的手机原件。离线预览和电脑原件会保留。",fg,false);
+  Prompt.line(this,body,"继续后会再次核对状态，再由安卓系统确认。",muted,false);
+  warning=new Prompt(this,true).setTitle("永久删除手机原件？").setView(body)
     .setNegativeButton("取消",null).setPositiveButton("继续到系统确认",(dialog,which)->submit(t)).show();
-  warning.getButton(-1).setTextColor(warningColor);
  }
  void submit(Space t){
   if(verified!=t||busy||spacePopup==null||!foreground)return;

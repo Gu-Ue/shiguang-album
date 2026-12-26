@@ -29,7 +29,9 @@ final class Cleanup extends Dialog {
   m.add(bar,back,side,-2,0,1);m.add(bar,title,0,-2,1,1);m.add(bar,rulesButton,side,-2,0,1);
   // Scroll filters with the files so they cannot consume the whole list in landscape.
   LinearLayout filters=m.row(true);
-  LinearLayout dates=m.row(false);filters.addView(dates);
+  LinearLayout filterCard=Prompt.group(m,filters);
+  LinearLayout dates=m.row(false);filterCard.addView(dates);
+  m.pad(filterCard,6,6);filterCard.setBackground(m.fill(m.surface,16));
   left=btn("",()->date(true));right=btn("",()->date(false));
   for(TextView v:new TextView[]{left,right}){
    m.pad(v,4,9);
@@ -42,11 +44,12 @@ final class Cleanup extends Dialog {
    v.setMinimumHeight(m.lineHeight(46,15,18));
   }
   m.add(dates,left,0,-2,1,3);dates.addView(m.text("至",14,m.muted,false));m.add(dates,right,0,-2,1,3);
-  LinearLayout tabs=m.row(false);filters.addView(tabs);
-  type=btn("",()->new AlertDialog.Builder(m).setTitle("文件类别").setItems(kinds,(d,i)->{kind=i;refresh();}).show());
-  m.add(tabs,type,0,-2,1,3);
-  m.add(tabs,btn("重置",()->{start=end="";kind=0;refresh();}),-2,-2,0,3);
-  m.add(tabs,btn("批量选择",this::batch),-2,-2,0,3);
+  LinearLayout tabs=m.row(false);filterCard.addView(tabs);
+  type=btn("",()->new Prompt(m).setTitle("文件类别").setItems(kinds,(d,i)->{kind=i;refresh();}).show());
+  boolean compact=m.getResources().getConfiguration().screenWidthDp<350*m.getResources().getConfiguration().fontScale;
+  if(compact)filterCard.addView(type,1,new LinearLayout.LayoutParams(-1,-2));else m.add(tabs,type,0,-2,1,3);
+  m.add(tabs,btn("重置",()->{start=end="";kind=0;refresh();}),compact?0:-2,-2,compact?1:0,3);
+  m.add(tabs,btn("批量选择",this::batch),compact?0:-2,-2,compact?1:0,3);
   summary=m.text("",14,m.green,true);m.pad(summary,5,9);filters.addView(summary);
   list=new ListView(m);list.addHeaderView(filters,null,false);list.setAdapter(adapter);
   list.setDivider(new android.graphics.drawable.ColorDrawable(m.line));list.setDividerHeight(m.dp(1));
@@ -57,7 +60,7 @@ final class Cleanup extends Dialog {
   });
   list.setOnItemLongClickListener((p,v,i,id)->{
    Space.Entry a1=(Space.Entry)p.getItemAtPosition(i);if(a1==null)return true;
-   new AlertDialog.Builder(m).setTitle("保留在手机上？").setMessage("此原件将从本次和后续清理中排除。可在底部「保留」里取消。")
+   new Prompt(m).setTitle("保留在手机上？").setMessage("此原件将从本次和后续清理中排除。可在底部「保留」里取消。")
    .setPositiveButton("保留",(d,w)->{android.content.SharedPreferences.Editor edit=m.vault.pref.edit();
     for(Vault.Item x:a1.copies)edit.putBoolean("keep."+x.tag,true);
     edit.apply();m.adapter.notifyDataSetChanged();picked.remove(a1);rows.removeIf(t::blocked);update();
@@ -72,7 +75,7 @@ final class Cleanup extends Dialog {
   bottom.addView(next);setContentView(root);refresh();
  }
  final String[] kinds={"全部类型","仅照片","仅视频","仅截图"};
- TextView btn(String text,Runnable r){TextView v=m.button(text,false,r);m.pad(v,9,11);return v;}
+ TextView btn(String text,Runnable r){TextView v=m.button(text,false,r);m.pad(v,9,11);v.setMinimumHeight(m.dp(44));return v;}
  void date(boolean from){
   String old=from?start:end;
   Calendar c=Calendar.getInstance();
@@ -85,7 +88,7 @@ final class Cleanup extends Dialog {
   d.setButton(-3,"不限",(dlg,i)->{if(from)start="";else end="";refresh();});d.show();
  }
  void rules(){
-  new AlertDialog.Builder(m).setTitle("长期排除规则").setMessage("疑似证件、手动保留、未完成证件筛查的照片与系统收藏默认排除。可再指定始终保留的手机目录或格式。")
+  new Prompt(m).setTitle("长期排除规则").setMessage("疑似证件、手动保留、未完成证件筛查的照片与系统收藏默认排除。可再指定始终保留的手机目录或格式。")
   .setPositiveButton("按目录",(d,i)->exclude(true)).setNeutralButton("按格式",(d,i)->exclude(false)).setNegativeButton("返回",null).show();
  }
  void exclude(boolean folder){
@@ -95,7 +98,7 @@ final class Cleanup extends Dialog {
   for(String k:m.vault.pref.getAll().keySet())if(k.startsWith(prefix))keys.add(k.substring(prefix.length()));
   String[] vals=keys.toArray(new String[0]),labels=vals.clone();boolean[] checked=new boolean[vals.length];
   for(int i=0;i<vals.length;i++){checked[i]=m.vault.pref.getBoolean(prefix+vals[i],false);if(vals[i].isEmpty())labels[i]="未知目录";}
-  new AlertDialog.Builder(m).setTitle("勾选要始终保留的"+(folder?"目录":"格式")).setMultiChoiceItems(labels,checked,(d,i,on)->checked[i]=on)
+  new Prompt(m).setTitle("勾选要始终保留的"+(folder?"目录":"格式")).setMultiChoiceItems(labels,checked,(d,i,on)->checked[i]=on)
    .setPositiveButton("保存",(d,w)->{
     android.content.SharedPreferences.Editor e=m.vault.pref.edit();
     for(int i=0;i<vals.length;i++)if(checked[i])e.putBoolean(prefix+vals[i],true);else e.remove(prefix+vals[i]);
@@ -114,7 +117,7 @@ final class Cleanup extends Dialog {
  }
  void batch(){
   if(rows.isEmpty())return;
-  new AlertDialog.Builder(m).setTitle("选择当前范围").setMessage("将勾选当前筛选的前 "+Math.min(2000,rows.size())+" 项。自动识别可能遗漏证件，请逐项核对。")
+  new Prompt(m).setTitle("选择当前范围").setMessage("将勾选当前筛选的前 "+Math.min(2000,rows.size())+" 项。自动识别可能遗漏证件，请逐项核对。")
    .setPositiveButton("勾选",(d,i)->{picked.clear();picked.addAll(rows.subList(0,Math.min(rows.size(),2000)));update();})
    .setNeutralButton("清空选择",(d,i)->{picked.clear();update();}).setNegativeButton("取消",null).show();
  }

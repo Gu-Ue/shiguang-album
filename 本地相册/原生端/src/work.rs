@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::{accent, thumb};
+use crate::panels::{primary, prose, section};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -142,9 +143,7 @@ pub fn panel(name: &str) -> bool {
 }
 fn input(u: &mut Ui, s: &mut String, hint: &str) {
     u.add(
-        TextEdit::singleline(s)
-            .hint_text(hint)
-            .desired_width(u.available_width() - 24.),
+        crate::ui::line_field(u, s, hint, u.available_width()),
     );
 }
 pub fn ratings() -> [&'static str; 6] {
@@ -541,6 +540,95 @@ impl App {
     fn work_edit(&mut self, field: &str, value: Value, remove: bool) {
         self.work_call(json!({"action":"edit","ids":self.dialog.ids,"field":field,"value":value,"remove":remove}));
     }
+    fn backup_row(&mut self,u:&mut Ui,items:&[(&str,&str)]) {
+        u.horizontal_wrapped(|u|{
+            let size=vec2(((u.available_width()+9.)/items.len() as f32-10.).floor().max(164.),40.);
+            for &(title,cmd) in items {
+                if u.add_sized(size,Button::new(title)).clicked(){
+                    self.work_call(json!({"action":cmd}));
+                }
+            }
+        });
+    }
+    fn text_tools(&mut self, u:&mut Ui) {
+        u.spacing_mut().item_spacing.x=8.;
+        section(u,"标签",|u|{
+            if !self.work.tags.is_empty() {
+                ScrollArea::vertical().id_salt("available-tags").max_height(84.).min_scrolled_height(34.).show(u,|u|{
+                    u.horizontal_wrapped(|u|{
+                        for tag in &self.work.tags {
+                            if u.add(Button::new(tag).truncate()).on_hover_text(tag).clicked(){
+                                self.dialog.text=tag.clone();
+                            }
+                        }
+                    });
+                });
+            }
+            input(u, &mut self.dialog.text, "输入标签，多个用逗号分隔");
+            let words: Vec<_> = self.dialog.text.split([',','，']).map(str::trim)
+                .filter(|s| !s.is_empty()).map(str::to_owned).collect();
+            u.add_enabled_ui(!words.is_empty(),|u|{
+                u.horizontal(|u|{
+                    let size=vec2((u.available_width()-8.)/2.,36.);
+                    for t in ["添加标签","移除标签"]{
+                        if u.add_sized(size,Button::new(t)).clicked(){
+                            self.work_edit("tags",json!(words),t=="移除标签");
+                        }
+                    }
+                });
+            });
+        });
+        section(u,"备注",|u|{
+            u.add(TextEdit::multiline(&mut self.dialog.extra).margin(Margin::symmetric(12,9))
+                .desired_rows(4).desired_width(u.available_width()-24.)
+                .hint_text("输入备注，留空保存会清除原备注"));
+            if u.add_sized([u.available_width(),38.],primary(u,"保存备注",false)).clicked(){
+                self.work_edit("note",json!(self.dialog.extra),false);
+            }
+        });
+    }
+    fn rating_tools(&mut self, u:&mut Ui) {
+        u.spacing_mut().item_spacing.x=8.;
+        section(u,"评分",|u|{
+            u.horizontal(|u|{
+                u.spacing_mut().item_spacing.x=5.;
+                u.spacing_mut().button_padding.x=4.;
+                let size=vec2(((u.available_width()-98.)/5.).floor(),34.);
+                for i in 1..=5 {
+                    if u.add_sized(size,Button::new(format!("{i} 星"))).clicked(){
+                        self.work_edit("rating",json!(i),false);
+                    }
+                }
+                if u.add_sized([72.,34.],Button::new("清除评分")).clicked(){
+                    self.work_edit("rating",json!(0),false);
+                }
+            });
+        });
+        section(u,"整理标记",|u|{
+            for (field,on,off) in [("reject","待删","取消待删"),("hide","不进回忆","恢复回忆")] {
+                u.horizontal(|u|{
+                    let size=vec2((u.available_width()-8.)/2.,34.);
+                    for (text,flag) in [(on,true),(off,false)] {
+                        if u.add_sized(size,Button::new(text)).clicked(){self.work_edit(field,json!(flag),false);}
+                    }
+                });
+            }
+        });
+        section(u,"资料分类",|u|{
+            for row in [&["自动","截屏","表情","文档"][..], &["票据","证件","生活照片"][..]] {
+                u.horizontal(|u|{
+                    let size=vec2((u.available_width()+8.)/row.len() as f32-8.,34.);
+                    u.spacing_mut().button_padding.x=6.;
+                    for &t in row {
+                        if u.add_sized(size,Button::new(t)).clicked(){
+                            self.work_edit("category",json!(if t=="生活照片"{""}else{t}),false);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     pub fn work_panel(&mut self, u: &mut Ui, k: &str) {
         u.spacing_mut().item_spacing.y = 9.;
         let count = self.dialog.ids.len();
@@ -567,7 +655,7 @@ impl App {
                 u.horizontal(|u| {
                     if u.add_enabled(
                         !name.is_empty(),
-                        Button::new(if new { "新建相册" } else { "加入相册" }),
+                        primary(u,if new { "新建相册" } else { "加入相册" },false),
                     )
                     .clicked()
                     {
@@ -590,94 +678,24 @@ impl App {
                 u.weak("不移动原件。手机连上后可查看，电脑「连接手机 → Wi-Fi 备份」可允许手机同步相册。");
             }
             "标签与备注" => {
-                u.label(format!("已选 {count} 项"));
-                let mut tags = None;
                 u.horizontal_wrapped(|u| {
-                    for t in &self.work.tags {
-                        if u.button(t).clicked() {
-                            tags = Some(t.clone());
-                        }
+                    u.strong(format!("已选 {count} 项"));
+                    if count==1 {
+                        let r=&self.photos[self.index[&self.dialog.ids[0]]].notes;
+                        let tags=arr(&r["tags"]).iter().map(st).collect::<Vec<_>>().join(" · ");
+                        let tags=if tags.is_empty(){"无"} else {&tags};
+                        u.label(format!("当前标签  {tags}     评分  {} 星",n(&r["rating"])));
                     }
                 });
-                if let Some(v) = tags {
-                    self.dialog.text = v;
-                }
-                input(u, &mut self.dialog.text, "输入标签，多个用逗号分隔");
-                let words: Vec<String> = self
-                    .dialog
-                    .text
-                    .split([',', '，'])
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                u.horizontal(|u| {
-                    for t in ["添加标签", "移除标签"] {
-                        if u.add_enabled(!words.is_empty(), Button::new(t)).clicked() {
-                            self.work_edit("tags", json!(words), t == "移除标签");
-                        }
-                    }
-                });
-                u.separator();
-                if count == 1 {
-                    let r = &self.photos[self.index[&self.dialog.ids[0]]].notes;
-                    u.weak(format!(
-                        "当前标签  {}     评分  {} 星",
-                        arr(&r["tags"])
-                            .iter()
-                            .map(st)
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                        n(&r["rating"])
-                    ));
-                }
-                u.horizontal_wrapped(|u| {
-                    for i in 0..=5 {
-                        if u.button(if i == 0 {
-                            "清除评分".into()
-                        } else {
-                            format!("{i} 星")
-                        })
-                        .clicked()
-                        {
-                            self.work_edit("rating", json!(i), false);
-                        }
-                    }
-                });
-                u.horizontal_wrapped(|u| {
-                    for (label, field, b) in [
-                        ("待删", "reject", true),
-                        ("取消待删", "reject", false),
-                        ("不进回忆", "hide", true),
-                        ("恢复回忆", "hide", false),
-                    ] {
-                        if u.button(label).clicked() {
-                            self.work_edit(field, json!(b), false);
-                        }
-                    }
-                });
-                u.label("资料分类");
-                u.horizontal_wrapped(|u| {
-                    for t in ["自动", "截屏", "表情", "文档", "票据", "证件", "生活照片"]
-                    {
-                        if u.button(t).clicked() {
-                            self.work_edit(
-                                "category",
-                                json!(if t == "生活照片" { "" } else { t }),
-                                false,
-                            );
-                        }
-                    }
-                });
-                u.label("备注");
-                u.add(
-                    TextEdit::multiline(&mut self.dialog.extra)
-                        .desired_rows(2)
-                        .desired_width(425.)
-                        .hint_text("输入备注，留空保存会清除原备注"),
-                );
-                if u.button("保存备注").clicked() {
-                    self.work_edit("note", json!(self.dialog.extra), false);
+                if u.available_width()>=652. {
+                    u.spacing_mut().item_spacing.x=16.;
+                    u.columns(2,|cols|{
+                        self.text_tools(&mut cols[0]);
+                        self.rating_tools(&mut cols[1]);
+                    });
+                } else {
+                    self.text_tools(u);
+                    self.rating_tools(u);
                 }
             }
             "改日期" => {
@@ -688,7 +706,7 @@ impl App {
                 u.label(format!("修改 {count} 项的日期，保留各自时分秒。原件不变。"));
                 input(u, &mut self.dialog.text, "年-月-日，例如 2026-05-15");
                 u.horizontal_wrapped(|u| {
-                    if u.add_enabled(valid_iso_day(&self.dialog.text), Button::new("保存日期"))
+                    if u.add_enabled(valid_iso_day(&self.dialog.text), primary(u,"保存日期",false))
                         .clicked()
                     {
                         self.work_edit("date", json!(self.dialog.text), false);
@@ -699,9 +717,9 @@ impl App {
                 });
             }
             "保存智能相册" => {
-                u.label("相册名");
+                u.strong("相册名");
                 input(u, &mut self.dialog.text, "例如 最近收藏");
-                u.label("搜索词和组合条件");
+                u.add_space(4.);u.strong("搜索词和组合条件");
                 input(
                     u,
                     &mut self.dialog.extra,
@@ -709,7 +727,7 @@ impl App {
                 );
                 u.horizontal(|u| {
                     ComboBox::from_id_salt("book_tag")
-                        .width(170.)
+                        .width((u.available_width()-10.)/2.).truncate()
                         .selected_text(if self.dialog.choice.is_empty() {
                             "全部标签"
                         } else {
@@ -722,7 +740,7 @@ impl App {
                             }
                         });
                     ComboBox::from_id_salt("book_rating")
-                        .width(150.)
+                        .width(u.available_width()).truncate()
                         .selected_text(ratings()[self.dialog.option])
                         .show_ui(u, |u| {
                             for (i, s) in ratings().iter().enumerate() {
@@ -748,21 +766,17 @@ impl App {
                 if !self.album.is_empty() {
                     f["folder"] = json!(self.album);
                 }
-                u.weak("照片符合条件时自动加入。名称相同会更新原有规则。");
+                prose(u,"照片符合条件时自动加入。名称相同会更新原有规则。");
                 u.horizontal(|u| {
                     if u.add_enabled(
                         !title.is_empty(),
-                        Button::new(if exists {
-                            "更新规则"
-                        } else {
-                            "保存规则"
-                        }),
+                        primary(u,if exists {"更新规则"} else {"保存规则"},false),
                     )
                     .clicked()
                     {
                         self.work_call(json!({"action":"smart","title":title,"filter":f}));
                     }
-                    if exists && u.button("移除智能相册").clicked() {
+                    if exists && u.add(primary(u,"移除智能相册",true)).clicked() {
                         self.work_call(json!({"action":"smart","title":title,"remove":true}));
                     }
                 });
@@ -790,31 +804,29 @@ impl App {
                 if self.dialog.confirm {
                     u.weak("仅供可访问该网络且信任本机证书的设备。勿忽略证书警告。");
                 }
-                if u.button("导出 ZIP").clicked() {
-                    self.work_call(json!({"action":"export","mode":mode,"watermark":self.dialog.text,"share":self.dialog.confirm,"ids":self.dialog.ids}));
-                }
-                if u.button("打开导出目录").clicked() {
-                    self.work_call(json!({"action":"folder"}));
-                }
-                if u.button("撤销临时分享").clicked() {
-                    self.work_call(json!({"action":"revoke"}));
-                }
+                u.separator();
+                u.horizontal_wrapped(|u|{
+                    let size=vec2(((u.available_width()-21.)/3.).floor().max(126.),40.);
+                    if u.add_sized(size,primary(u,"导出 ZIP",false)).clicked(){
+                        self.work_call(json!({"action":"export","mode":mode,"watermark":self.dialog.text,"share":self.dialog.confirm,"ids":self.dialog.ids}));
+                    }
+                    if u.add_sized(size,Button::new("打开导出目录")).clicked(){
+                        self.work_call(json!({"action":"folder"}));
+                    }
+                    if u.add_sized(size,Button::new("撤销临时分享")).clicked(){
+                        self.work_call(json!({"action":"revoke"}));
+                    }
+                });
             }
             "备份与恢复" => {
-                u.strong("U 盘原件和整理记录");
-                u.label("整理记录用恢复密钥加密，原件保持原格式。请先另存密钥，和备份盘分开保管。");
-                for (title, cmd) in [
-                    ("另存恢复密钥", "key"),
-                    ("备份到登记的 U 盘", "backup"),
-                    ("生成加密异地副本", "offsite"),
-                    ("恢复至新目录", "restore"),
-                    ("另存签名和配对身份", "identity"),
-                ] {
-                    if u.add_sized([420., 36.], Button::new(title)).clicked() {
-                        self.work_call(json!({"action":cmd}));
-                    }
-                }
-                u.weak("异地副本需另选存储介质。手机标记在完成无线导入或数据线同步后进入备份。");
+                section(u,"密钥与身份",|u|{
+                    prose(u,"整理记录用恢复密钥加密，原件保持原格式。请先另存密钥，和备份盘分开保管。");
+                    self.backup_row(u,&[("另存恢复密钥","key"),("另存签名和配对身份","identity")]);
+                });
+                section(u,"U 盘原件和整理记录",|u|{
+                    self.backup_row(u,&[("备份到登记的 U 盘","backup"),("生成加密异地副本","offsite"),("恢复至新目录","restore")]);
+                    prose(u,"异地副本需另选存储介质。手机标记在完成无线导入或数据线同步后进入备份。");
+                });
             }
             "索引与组件" => {
                 let info = &self.work.info;
@@ -824,7 +836,8 @@ impl App {
                     n(&info["indexed"]),
                     n(&info["hashed"])
                 ));
-                u.label("新照片扫描时自动登记永久 ID。查看单张的编号和校验值，请打开照片信息。");
+                prose(u,"新照片扫描时自动登记永久 ID。查看单张的编号和校验值，请打开照片信息。");
+                u.separator();
                 let missing = arr(&info["missing"]);
                 if missing.is_empty() {
                     u.label(format!(
@@ -859,7 +872,11 @@ impl App {
             }
             "任务结果" => {
                 let s = self.work.message.clone();
-                u.label(&s);
+                Frame::new().fill(u.visuals().extreme_bg_color).corner_radius(15)
+                    .inner_margin(14).show(u,|u|{
+                        u.set_min_width(u.available_width());
+                        u.add(Label::new(RichText::new(&s).line_height(Some(22.))).wrap());
+                    });
                 if u.button("复制结果").clicked() {
                     u.ctx().copy_text(s.clone());
                 }
@@ -869,7 +886,7 @@ impl App {
                 if self.work.photo_step == "export" && u.button("打开导出目录").clicked() {
                     self.work_call(json!({"action":"folder"}));
                 }
-                if u.button("完成").clicked() {
+                if u.add(primary(u,"完成",false)).clicked() {
                     self.work.message.clear();
                     self.dialog = Default::default();
                 }
@@ -1094,7 +1111,7 @@ impl App {
         if clean{self.work.picks.insert(i,keep.clone());}
         u.horizontal(|u|{
             if self.work.pending==format!("clean{i}") && clean{
-                if u.button(format!("确认移入电脑回收站 · {} 张",ids.len()-1)).clicked(){
+                if u.add(primary(u,&format!("确认移入电脑回收站 · {} 张",ids.len()-1),true)).clicked(){
                     self.work.pending.clear();
                     self.work_call(json!({"action":"dedup","keep":keep,"ids":ids,"confirm":"TRASH_COPIES"}));
                 }
@@ -1153,7 +1170,7 @@ impl App {
                     }
                 }
                 if self.work.pending==format!("merge{i}"){
-                    if u.button("确认合并").clicked(){request=Some(json!({"action":"merge","revision":self.work.data["revision"],"a":pair["a"],"b":pair["b"]}));}
+                    if u.add(primary(u,"确认合并",true)).clicked(){request=Some(json!({"action":"merge","revision":self.work.data["revision"],"a":pair["a"],"b":pair["b"]}));}
                 }else if u.button("合并…").clicked(){self.work.pending=format!("merge{i}");}
             });
         }

@@ -1,6 +1,5 @@
 package org.shiguang.album;
 
-import android.app.AlertDialog;
 import android.widget.*;
 import java.util.*;
 import java.io.*;
@@ -59,7 +58,7 @@ final class Books {
  }
  void create(List<String> ids){
   EditText name=new EditText(m);m.styleInput(name,"相册名称");name.setSingleLine();
-  new AlertDialog.Builder(m).setTitle("新建相册").setMessage(ids.isEmpty()?"可以先建空相册，选照片后点「加入相册」。":"加入所选 "+ids.size()+" 项，原件位置不变。")
+  new Prompt(m).setTitle("新建相册").setMessage(ids.isEmpty()?"可以先建空相册，选照片后点「加入相册」。":"加入所选 "+ids.size()+" 项，原件位置不变。")
    .setView(name).setNegativeButton("取消",null).setPositiveButton("新建",(d,i)->save(name.getText().toString(),ids)).show();
  }
  void add(){
@@ -68,7 +67,7 @@ final class Books {
   if(ids.isEmpty()){m.toast("请先选择照片");return;}
   List<String> names=new ArrayList<>(all().keySet());
   names.add(0,"＋ 新建相册");
-  new AlertDialog.Builder(m).setTitle("加入相册 · "+ids.size()+" 项").setItems(names.toArray(new String[0]),(d,i)->{
+  new Prompt(m).setTitle("加入相册 · "+ids.size()+" 项").setItems(names.toArray(new String[0]),(d,i)->{
    if(i==0)create(ids);else save(names.get(i),ids);
   }).setNegativeButton("取消",null).show();
  }

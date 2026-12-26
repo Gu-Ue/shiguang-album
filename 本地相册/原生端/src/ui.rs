@@ -656,14 +656,21 @@ impl App {
                 .order(Order::Tooltip)
                 .anchor(Align2::CENTER_BOTTOM, vec2(0., -42.))
                 .show(c, |u| {
-                    Frame::popup(u.style()).inner_margin(12).show(u, |u| {
-                        u.set_max_width(580.);
-                        if !self.busy.is_empty() {
-                            u.spinner();
-                            u.label("正在处理…");
-                        } else {
-                            u.label(&self.msg);
-                        }
+                    let width=(c.screen_rect().width()-94.).clamp(180.,552.);
+                    let limit=(c.screen_rect().height()*0.28).clamp(84.,220.);
+                    Frame::popup(u.style()).corner_radius(19).inner_margin(Margin::symmetric(16,13)).show(u, |u| {
+                        u.set_max_width(width+24.);
+                        u.horizontal(|u| {
+                            if !self.busy.is_empty() {
+                                u.spinner();
+                                u.label("正在处理…");
+                            } else {
+                                crate::panels::mark(u,self.aurora,false);
+                                u.vertical(|u|{
+                                    notice_body(u, &self.msg, width, limit);
+                                });
+                            }
+                        });
                     });
                 });
         }
@@ -1694,4 +1701,46 @@ fn gallery_arrows_drive_the_scroll_area_without_hover() {
         if frame == 20 || frame == 41 { assert!(offset > 90., "frame {frame} offset {offset}"); }
     }
     assert!(offset < 1.);
+}
+
+// A horizontal row starts at button height. Reserve enough room for wrapped
+// notices, but shrink to the text when it fits on a single line.
+fn notice_body(u: &mut Ui, text: &str, width: f32, limit: f32) -> Rect {
+    u.set_max_width(width);
+    let galley = WidgetText::from(RichText::new(text).line_height(Some(22.)))
+        .into_galley(u, Some(TextWrapMode::Wrap), width - 14., TextStyle::Body);
+    let height = galley.size().y.min((limit / 22.).floor() * 22.);
+    let out = ScrollArea::vertical()
+        .id_salt(("notice", text))
+        .min_scrolled_height(height)
+        .max_height(height)
+        .show(u, |u| u.add(Label::new(galley)));
+    crate::panels::scroll_edges(u, out.inner_rect, out.state.offset.y, out.content_size.y);
+    out.inner_rect
+}
+
+#[test]
+fn notices_wrap_inside_a_bounded_viewport() {
+    let ctx = Context::default();
+    for (msg, long) in [("Saved".to_owned(), false), ("Retry the connection. ".repeat(80), true)] {
+        let mut height = 0.;
+        for _ in 0..3 {
+            let _ = ctx.run(RawInput::default(), |c| {
+                Area::new("notice-test".into())
+                    .anchor(Align2::CENTER_BOTTOM, vec2(0., -42.))
+                    .show(c, |u| {
+                        u.horizontal(|u| {
+                            u.vertical(|u| {
+                                height = notice_body(u, &msg, 352., 154.).height();
+                            });
+                        });
+                    });
+            });
+        }
+        if long {
+            assert!((150.0..=154.5).contains(&height), "long message height {height}");
+        } else {
+            assert!((19.0..=26.0).contains(&height), "short message height {height}");
+        }
+    }
 }

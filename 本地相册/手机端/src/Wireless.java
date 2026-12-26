@@ -1,6 +1,5 @@
 package org.shiguang.album;
 
-import android.app.AlertDialog;
 import android.content.*;
 import android.net.*;
 import android.provider.MediaStore;
@@ -174,16 +173,20 @@ final class Wireless {
   box.setOnCheckedChangeListener((b,on)->v.pref.edit().putBoolean(key,on).apply());body.addView(box);
  }
  void dialog(){
-  LinearLayout body=m.row(true);m.pad(body,20,12);
-  body.addView(m.text("电脑点「连接手机 → Wi-Fi 备份」开启接收。只在前台上传，手机原件保留。",14,m.muted,false));
-  option(body,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传",false);
-  option(body,"wifi.noShots","排除截屏",true);
-  option(body,"wifi.noChat","排除微信图片",true);
-  body.addView(m.text(v.pref.getString("wifi.report","尚未上传"),14,m.green,false));
+  LinearLayout body=m.row(true);m.pad(body,18,4);
+  Prompt.line(m,body,"电脑点「连接手机 → Wi-Fi 备份」开启接收。只在前台上传，手机原件保留。",m.muted,false);
+  LinearLayout settings=Prompt.group(m,body);
+  option(settings,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传",false);
+  Prompt.divider(m,settings);
+  option(settings,"wifi.noShots","排除截屏",true);
+  option(settings,"wifi.noChat","排除微信图片",true);
+  LinearLayout report=Prompt.group(m,body);
+  Prompt.line(m,report,"上传记录",m.fg,true);
+  Prompt.line(m,report,v.pref.getString("wifi.report","尚未上传"),m.green,false);
   ScrollView scroll=new ScrollView(m);scroll.addView(body);
-  new AlertDialog.Builder(m).setTitle("无线增量备份").setView(scroll).setNegativeButton("关闭",null)
-   .setNeutralButton("恢复标记",(d,i)->new AlertDialog.Builder(m).setTitle("合并电脑保存的手机标记？")
-    .setMessage("会恢复收藏、保留和普通照片例外。普通照片例外会影响证件保护，请核实来源。")
+  new Prompt(m).setTitle("无线增量备份").setView(scroll).setNegativeButton("关闭",null)
+   .setNeutralButton("恢复标记",(d,i)->new Prompt(m).setTitle("合并电脑保存的手机标记？")
+    .setMessage("会恢复收藏、保留和普通照片例外。\n\n普通照片例外会影响证件保护，请核实来源。")
     .setNegativeButton("取消",null).setPositiveButton("合并",(q,j)->m.jobs.execute(()->{try{restore();m.ui(m::filter);}catch(Exception e){report("请连接电脑并同步预览");}})).show())
    .setPositiveButton("立即上传",(d,i)->schedule(false)).show();
  }

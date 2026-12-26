@@ -65,23 +65,6 @@ final class CrossReview {
    }catch(Exception e){m.ui(()->{finish("cancel");m.toast("无法核对，未删除。"+m.reason(e));});}
   });
  }
- // Some system themes give multi-choice rows a fixed height. Keep
- // Android's check state and event listeners, but let the path wrap.
- static void fitReviewRows(android.widget.ListView list){
-  list.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener(){
-   public void onChildViewRemoved(android.view.View parent,android.view.View row){}
-   public void onChildViewAdded(android.view.View parent,android.view.View row){
-    if(!(row instanceof android.widget.TextView))return;
-    android.widget.TextView text=(android.widget.TextView)row;
-    text.setSingleLine(false);
-    text.setEllipsize(null);
-    text.setMinHeight(Math.round(52*text.getResources().getDisplayMetrics().density));
-    text.getLayoutParams().height=android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
-    int gap=Math.round(9*text.getResources().getDisplayMetrics().density);
-    text.setPaddingRelative(gap*2,gap,gap*2,gap);
-   }
-  });
- }
  void show(){
   m.note("");
   if(!m.foreground){finish("cancel");return;}
@@ -91,7 +74,7 @@ final class CrossReview {
   for(int i=0;i<labels.length;i++){
    Space.Entry a=choices.get(i);labels[i]=a.name+"\n"+a.folder;
   }
-  AlertDialog.Builder b=new AlertDialog.Builder(m).setTitle(title).setNegativeButton("取消",(d,i)->finish("cancel")).setOnCancelListener(d->finish("cancel"));
+  AlertDialog.Builder b=new Prompt(m,labels.length>0).setTitle(title).setNegativeButton("取消",(d,i)->finish("cancel")).setOnCancelListener(d->finish("cancel"));
   if(labels.length==0)b.setMessage("没有可移入手机回收站的文件。");
   else b.setMultiChoiceItems(labels,null,(d,i,on)->{
    Uri uri=choices.get(i).uri;if(on)picked.add(uri);else picked.remove(uri);
@@ -99,12 +82,11 @@ final class CrossReview {
   }).setPositiveButton("核对并移入回收站",(d,i)->verify());
   AlertDialog dialog=b.show();
   if(labels.length>0){
-   fitReviewRows(dialog.getListView());
    dialog.getButton(-1).setEnabled(false);
    dialog.getListView().setOnItemLongClickListener((l,v,i,id)->{
     android.widget.ImageView image=new android.widget.ImageView(m);
     image.setAdjustViewBounds(true);
-    new AlertDialog.Builder(m).setTitle(choices.get(i).name).setView(image).setNegativeButton("返回",null).show();
+    new Prompt(m).setTitle(choices.get(i).name).setView(image).setNegativeButton("返回",null).show();
     m.jobs.execute(()->{try{
      android.graphics.Bitmap bmp=m.getContentResolver().loadThumbnail(choices.get(i).uri,new android.util.Size(800,800),null);
      m.ui(()->image.setImageBitmap(bmp));
