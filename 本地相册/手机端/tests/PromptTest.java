@@ -43,33 +43,36 @@ public class PromptTest {
    for(int i=0;i<g.getChildCount();i++)collect(g.getChildAt(i),boxes);
   }
  }
+ PromptCard card(){
+  idle();assertNotNull(m.activeCard);assertSame(m.root.getParent(),m.activeCard.getParent());assertEquals(View.VISIBLE,m.activeCard.getVisibility());return m.activeCard;
+ }
  @Test public void wirelessKeepsSwitchesAndCancelDoesNotMerge(){
   new Wireless(m).dialog();
-  AlertDialog d=shown();
+  PromptCard d=card();
   ArrayList<CheckBox> boxes=new ArrayList<>();
-  collect(d.getWindow().getDecorView(),boxes);
+  collect(d,boxes);
   assertEquals(3,boxes.size());
   for(CheckBox b:boxes)b.performClick();
-  d.getButton(-2).performClick();idle();
-  assertFalse(d.isShowing());
+  d.negative.performClick();idle();
+  assertNull(m.activeCard);
   assertTrue(m.vault.pref.getBoolean("wifi.auto",false));
   assertFalse(m.vault.pref.getBoolean("wifi.noShots",true));
   assertFalse(m.vault.pref.getBoolean("wifi.noChat",true));
   new Wireless(m).dialog();
-  d=shown();
-  assertEquals("立即上传",d.getButton(-1).getText().toString());
-  d.getButton(-3).performClick();
-  AlertDialog confirm=shown();
-  assertFalse(d.isShowing());
-  assertEquals("合并",confirm.getButton(-1).getText().toString());
+  assertSame(d,card());
+  assertEquals("立即上传",d.positive.getText().toString());
+  d.neutral.performClick();
+  PromptCard confirm=card();
+  assertNull(d.getParent());
+  assertEquals("合并",confirm.positive.getText().toString());
   java.util.Map<String,?> before=m.vault.pref.getAll();
-  confirm.getButton(-2).performClick();idle();
-  assertFalse(confirm.isShowing());assertEquals(before,m.vault.pref.getAll());
+  confirm.negative.performClick();idle();
+  assertNull(m.activeCard);assertEquals(before,m.vault.pref.getAll());
  }
  @Test public void validationDoesNotDismissEditors(){
-  m.sceneDialog();AlertDialog d=shown();
-  d.getButton(-1).performClick();idle();assertTrue(d.isShowing());
-  d.dismiss();m.spaceDialog();d=shown();
+  m.sceneDialog();PromptCard editor=card();
+  editor.positive.performClick();assertSame(editor,card());
+  editor.dismiss();m.spaceDialog();AlertDialog d=shown();
   d.getButton(-1).performClick();idle();assertTrue(d.isShowing());
   d.cancel();idle();assertNull(m.spacePopup);
  }
@@ -79,14 +82,48 @@ public class PromptTest {
    for(Appearance mode:new Appearance[]{Appearance.LIGHT,Appearance.DARK}){
     m.getSharedPreferences(Main.LOOK,0).edit().putBoolean("aurora",aurora).apply();
     m.switchSkin(mode);idle();
-    new Wireless(m).dialog();AlertDialog d=shown();
+    new Wireless(m).dialog();PromptCard d=card();
     assertEquals(4,m.deck.slot);assertEquals(aurora,m.aurora);
     assertEquals(mode==Appearance.DARK,m.night);
-    assertEquals(m.accentInk,d.getButton(-1).getCurrentTextColor());
-    assertEquals(m.green,d.getButton(-2).getCurrentTextColor());
-    d.cancel();idle();assertEquals(4,m.deck.slot);
+    assertEquals(m.accentInk,d.positive.getCurrentTextColor());
+    assertEquals(m.green,d.negative.getCurrentTextColor());
+    m.onBackPressed();idle();assertNull(m.activeCard);assertEquals(4,m.deck.slot);
    }
   }
+ }
+ @Test public void reopenedBackupUsesCurrentValuesAndRestoresFocusScope(){
+  m.manage();idle();
+  int previous=m.root.getImportantForAccessibility(),focus=m.root.getDescendantFocusability();
+  int children=((ViewGroup)m.root.getParent()).getChildCount();
+  for(int i=0;i<10;i++){
+   String text="report "+i;
+   m.vault.pref.edit().putString("wifi.report",text).putBoolean("wifi.auto",i%2==0).apply();
+   new Wireless(m).dialog();PromptCard c=card();
+   assertEquals(text,m.backupPanel.status.getText().toString());
+   assertEquals(i%2==0,m.backupPanel.auto.isChecked());
+   assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,m.root.getImportantForAccessibility());
+   new Wireless(m).dialog();assertSame(c,m.activeCard);
+   assertEquals(children+1,((ViewGroup)m.root.getParent()).getChildCount());
+   c.performClick();assertNull(m.activeCard);
+   assertEquals(previous,m.root.getImportantForAccessibility());
+   assertEquals(focus,m.root.getDescendantFocusability());
+  }
+  m.releaseCards();assertNull(m.backupPanel);assertNull(m.closingCard);
+  assertEquals(children,((ViewGroup)m.root.getParent()).getChildCount());
+ }
+ @Test public void gridOptionsAndSearchAreNotStale(){
+  m.cols=3;m.tab=0;m.columnPicker();PromptCard grid=card();
+  assertEquals(3,((Main.GridOption)grid.reveal).columns);
+  grid.negative.performClick();m.columnPicker();assertSame(grid,card());
+  grid.dismiss();m.cols=10;m.tab=4;m.columnPicker();assertNotSame(grid,card());
+  assertEquals("10 列，已选",card().reveal.getContentDescription());
+  card().dismiss();m.sceneDialog();PromptCard search=card();
+  android.widget.EditText field=(android.widget.EditText)((ViewGroup)search.scroll.getChildAt(0)).getChildAt(0);
+  field.setText("test");m.onBackPressed();m.sceneDialog();
+  assertNotSame(search,card());
+  field=(android.widget.EditText)((ViewGroup)card().scroll.getChildAt(0)).getChildAt(0);
+  assertEquals("",field.getText().toString());
+  m.releaseCards();assertNull(m.activeCard);
  }
  @Test public void overlaysAreLazyAndResetOnRecycle()throws Exception{
   java.util.ArrayList<Vault.Item> rows=new java.util.ArrayList<>();

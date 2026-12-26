@@ -41,7 +41,17 @@ public class Main extends Activity {
  boolean darkNow(){
   return appearance.dark((super.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
  }
+ Wireless.Panel backupPanel;
+ PromptCard activeCard,closingCard;
+ private PromptCard gridChoices;
+ private int gridChoiceKey;
+ void releaseCards(){
+  if(activeCard!=null)activeCard.dismiss();
+  if(closingCard!=null)closingCard.remove();
+  gridChoices=null;backupPanel=null;
+ }
  void applySkin(){
+  releaseCards();
   palette();galleryNight=night;
   skinResources=null;
   if(appearance!=Appearance.SYSTEM){
@@ -1133,22 +1143,24 @@ public class Main extends Activity {
  }
 
  void columnPicker(){
-  int picked=Arrays.binarySearch(GridScale.STEPS,cols);
-  BaseAdapter options=new BaseAdapter(){
-   public int getCount(){return GridScale.STEPS.length;}
-   public Integer getItem(int index){return GridScale.STEPS[index];}
-   public long getItemId(int index){return getItem(index);}
-   public View getView(int index,View old,ViewGroup parent){
-    GridOption option=old instanceof GridOption?(GridOption)old:new GridOption();
-    option.bind(getItem(index));return option;
-   }
-  };
+  if(activeCard!=null)return;
+  int key=cols*4+(tab==4?2:0)+(fitTiles?1:0);
+  if(gridChoices!=null&&gridChoiceKey==key){gridChoices.show();return;}
+  LinearLayout options=row(true);
   LinearLayout title=row(true);pad(title,16,12);
   add(title,text("照片网格",20,fg,true),-1,lineHeight(38,20,4),0,0);
   LinearLayout scales=row(false);title.addView(scales);
-  AlertDialog dlg=new Prompt(this).setCustomTitle(title).setSingleChoiceItems(options,picked,(d,i)->{
-   changeColumns(GridScale.STEPS[i],grid.getFirstVisiblePosition());d.dismiss();
-  }).setNeutralButton(fitTiles?"填满方格":"显示完整照片",(d,i)->toggleFit()).setNegativeButton("取消",null).create();
+  PromptCard dlg=new PromptCard(this,"照片网格",title,options,fitTiles?"填满方格":"显示完整照片",
+   ()->{activeCard.dismiss();toggleFit();},"取消",null,null);
+  for(int n:GridScale.STEPS){
+   if(options.getChildCount()>0)Prompt.divider(this,options);
+   GridOption option=new GridOption();option.bind(n);
+   option.setFocusable(true);
+   option.setForeground(new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x24000000),null,fill(white,12)));
+   option.setOnClickListener(v->{changeColumns(n,grid.getFirstVisiblePosition());dlg.dismiss();});
+   options.addView(option,-1,-2);
+   if(n==cols)dlg.reveal=option;
+  }
   if(tab==4)scales.setVisibility(View.GONE);
   int[] levels={20,10,5};
   for(int n:levels){
@@ -1158,6 +1170,7 @@ public class Main extends Activity {
    });
    chip.setSelected(active);pad(chip,4,4);add(scales,chip,0,lineHeight(44,15,10),1,3);
   }
+  gridChoices=dlg;gridChoiceKey=key;
   dlg.show();
  }
  String periodLabel(String key){
@@ -1414,6 +1427,7 @@ public class Main extends Activity {
   setQuery("");note("");
  }
  void sceneDialog(){
+  if(activeCard!=null)return;
   LinearLayout body=row(true);pad(body,18,8);
   EditText input=new EditText(this);styleInput(input,"例如 海边日落、多人合照");body.addView(input);
   LinearLayout examples=row(false);
@@ -1428,10 +1442,10 @@ public class Main extends Activity {
   CheckBox words=Prompt.check(this);words.setText("查截图和文档中的文字");documents.addView(words);
   TextView hint=Prompt.line(this,documents,"需电脑已建文字索引",muted,false);
   hint.setPaddingRelative(dp(38),0,0,dp(6));
-  AlertDialog dlg=new Prompt(this).setTitle("画面搜索").setView(body).setNegativeButton("取消",null).setPositiveButton("搜索",null).create();
-  dlg.show();
-  Button submit=dlg.getButton(-1);
+  PromptCard dlg=new PromptCard(this,"画面搜索",body,null,null,"取消","搜索",null);
+  Button submit=dlg.positive;
   submit.setOnClickListener(v->{
+   if(activeCard!=dlg||!submit.isEnabled())return;
    String word=input.getText().toString().trim();
    if(word.isEmpty()||word.length()>100){label.setTextColor(warningColor);label.setText("请填写 1 至 100 个字符");return;}
    boolean useText=words.isChecked();
@@ -1439,11 +1453,12 @@ public class Main extends Activity {
    jobs.execute(()->{
     try{
      List<String> ids=useText?vault.textMatches(word):vault.find(word);String src=ids.remove(0);
-     ui(()->{if(!dlg.isShowing())return;dlg.dismiss();setResults(4,word+" · "+src,ids);});
-    }catch(Exception e){ui(()->{label.setTextColor(warningColor);label.setText(reason(e));submit.setEnabled(true);});}
+     ui(()->{if(activeCard!=dlg)return;dlg.dismiss();setResults(4,word+" · "+src,ids);});
+    }catch(Exception e){ui(()->{if(activeCard!=dlg)return;label.setTextColor(warningColor);label.setText(reason(e));submit.setEnabled(true);});}
    });
   });
-  input.setOnEditorActionListener((v,id,event)->{submit.performClick();return true;});
+  input.setOnEditorActionListener((v,id,event)->{if(submit.isEnabled())submit.performClick();return true;});
+  dlg.show();
  }
 
 
@@ -2234,6 +2249,7 @@ public class Main extends Activity {
  };
  @Override public void onConfigurationChanged(Configuration cfg){
   super.onConfigurationChanged(cfg);
+  releaseCards();
   handler.removeCallbacks(checkAppearance);
   handler.post(checkAppearance);
   if(filters!=null&&find!=null){
@@ -3283,11 +3299,13 @@ public class Main extends Activity {
  public void onTrimMemory(int level){
   super.onTrimMemory(level);
   if(level>=TRIM_MEMORY_RUNNING_LOW){
+   gridChoices=null;if(activeCard==null)backupPanel=null;
    cache.trimToSize(cache.maxSize()/3);tiles.trimToSize(tiles.maxSize()/3);microTiles.trimToSize(microTiles.maxSize()/3);
   }
   if(level>=TRIM_MEMORY_BACKGROUND&&vault!=null&&!images.isShutdown())images.execute(vault::closeTiles);
  }
  protected void onStop(){
+  releaseCards();
   pausedPreviews=true;
   unregisterReceiver(clockChange);handler.removeCallbacks(dayTick);
   if(grid!=null)((PinchGrid)grid).endDrag(true);if(spaceTask!=null)spaceTask.stopped=true;clearReview();foreground=false;handler.removeCallbacks(reconnect);
@@ -3295,7 +3313,7 @@ public class Main extends Activity {
   if(vault!=null&&!busy)vault.tunnel.stop();super.onStop();
  }
 
- protected void onDestroy(){handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
+ protected void onDestroy(){releaseCards();handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
   if(spacePopup!=null)spacePopup.dismiss();
   if(viewer!=null){epoch++;release();viewer.dismiss();}
   clearPreviews();if(grid instanceof PinchGrid)((PinchGrid)grid).resetZoom();
@@ -3313,7 +3331,7 @@ public class Main extends Activity {
  void endTour(){
   if(guide!=null){Guide old=guide;guide=null;if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
  }
- @Override public void onBackPressed(){if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=0||tab!=0)deck.open(0);else super.onBackPressed();}
+ @Override public void onBackPressed(){if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(guide!=null)endTour();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){search.setText("");hideSearch();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=0||tab!=0)deck.open(0);else super.onBackPressed();}
  class Guide extends FrameLayout{
   int step;
   final class Tip {

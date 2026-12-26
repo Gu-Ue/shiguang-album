@@ -167,27 +167,60 @@ final class Wireless {
   m.busy=true;
   m.jobs.execute(()->{try{run(auto);}finally{m.ui(()->{m.busy=false;m.note("");});}});
  }
- void option(LinearLayout body,String key,String title,boolean def){
+ private boolean binding;
+ CheckBox option(LinearLayout body,String key,String title){
   CheckBox box=Prompt.check(m);box.setText(title);box.setTextColor(m.fg);
-  box.setChecked(v.pref.getBoolean(key,def));
-  box.setOnCheckedChangeListener((b,on)->v.pref.edit().putBoolean(key,on).apply());body.addView(box);
+
+  box.setOnCheckedChangeListener((b,on)->{
+   if(!binding)v.pref.edit().putBoolean(key,on).apply();
+  });body.addView(box);return box;
  }
+ // Keep just this frequently reopened form for the active window. The confirmation
+ // has fixed text and never remembers the result of a prior choice. Re-read every value before display.
  void dialog(){
-  LinearLayout body=m.row(true);m.pad(body,18,4);
-  Prompt.line(m,body,"电脑点「连接手机 → Wi-Fi 备份」开启接收。只在前台上传，手机原件保留。",m.muted,false);
-  LinearLayout settings=Prompt.group(m,body);
-  option(settings,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传",false);
-  Prompt.divider(m,settings);
-  option(settings,"wifi.noShots","排除截屏",true);
-  option(settings,"wifi.noChat","排除微信图片",true);
-  LinearLayout report=Prompt.group(m,body);
-  Prompt.line(m,report,"上传记录",m.fg,true);
-  Prompt.line(m,report,v.pref.getString("wifi.report","尚未上传"),m.green,false);
-  ScrollView scroll=new ScrollView(m);scroll.addView(body);
-  new Prompt(m).setTitle("无线增量备份").setView(scroll).setNegativeButton("关闭",null)
-   .setNeutralButton("恢复标记",(d,i)->new Prompt(m).setTitle("合并电脑保存的手机标记？")
-    .setMessage("会恢复收藏、保留和普通照片例外。\n\n普通照片例外会影响证件保护，请核实来源。")
-    .setNegativeButton("取消",null).setPositiveButton("合并",(q,j)->m.jobs.execute(()->{try{restore();m.ui(m::filter);}catch(Exception e){report("请连接电脑并同步预览");}})).show())
-   .setPositiveButton("立即上传",(d,i)->schedule(false)).show();
+  if(m.backupPanel==null)m.backupPanel=new Panel();
+  m.backupPanel.show();
+ }
+ final class Panel{
+  final CheckBox auto,shots,chat;
+  final TextView status;
+  final PromptCard window;
+  PromptCard confirmation;
+  Panel(){
+   LinearLayout body=m.row(true);m.pad(body,18,4);
+   Prompt.line(m,body,"电脑点「连接手机 → Wi-Fi 备份」开启接收。只在前台上传，手机原件保留。",m.muted,false);
+   LinearLayout settings=Prompt.group(m,body);
+   auto=option(settings,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传");
+   Prompt.divider(m,settings);
+   shots=option(settings,"wifi.noShots","排除截屏");
+   chat=option(settings,"wifi.noChat","排除微信图片");
+   LinearLayout report=Prompt.group(m,body);
+   Prompt.line(m,report,"上传记录",m.fg,true);
+   status=Prompt.line(m,report,"",m.green,false);
+   window=new PromptCard(m,"无线增量备份",body,"恢复标记",this::confirmRestore,"关闭","立即上传",()->{m.activeCard.dismiss();schedule(false);});
+  }
+  void confirmRestore(){
+   if(confirmation==null){
+    LinearLayout body=m.row(true);m.pad(body,18,6);
+    Prompt.line(m,body,"会恢复收藏、保留和普通照片例外。\n\n普通照片例外会影响证件保护，请核实来源。",m.fg,false);
+    confirmation=new PromptCard(m,"合并电脑保存的手机标记？",body,null,null,"取消","合并",()->{
+     confirmation.dismiss();
+     m.jobs.execute(()->{
+      try{restore();m.ui(m::filter);}catch(Exception e){report("请连接电脑并同步预览");}
+     });
+    });
+   }
+   confirmation.show();
+  }
+  void show(){
+   if(m.activeCard!=null)return;
+   binding=true;
+   auto.setChecked(v.pref.getBoolean("wifi.auto",false));
+   shots.setChecked(v.pref.getBoolean("wifi.noShots",true));
+   chat.setChecked(v.pref.getBoolean("wifi.noChat",true));
+   binding=false;
+   status.setText(v.pref.getString("wifi.report","尚未上传"));
+   window.show();
+  }
  }
 }

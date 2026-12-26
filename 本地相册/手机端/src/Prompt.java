@@ -70,11 +70,10 @@ final class Prompt extends AlertDialog.Builder {
   View rule=new View(m);rule.setBackgroundColor(m.line);
   parent.addView(rule,-1,Math.max(1,m.dp(1)));
  }
- private ColorStateList tint(int on,int off){
+ private static ColorStateList tint(Main m,int on,int off){
   return new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{android.R.attr.state_checked},{}},
       new int[]{m.muted&0x66ffffff,on,off});
  }
- private int accent(){return danger?m.warningColor:m.green;}
  // Draw once with the dialog. No icon font or animation is needed.
  static View badge(Main m,String label,boolean danger){
   final int ink=danger?m.warningColor:m.green;
@@ -118,13 +117,16 @@ final class Prompt extends AlertDialog.Builder {
 
  @Override public Prompt setTitle(CharSequence label){
   super.setTitle(label);
+  super.setCustomTitle(header(m,label,danger));return this;
+ }
+ static LinearLayout header(Main m,CharSequence label,boolean danger){
   LinearLayout header=m.row(false);header.setGravity(Gravity.CENTER_VERTICAL);
   header.setPadding(m.dp(20),m.dp(16),m.dp(18),m.dp(9));
   header.addView(badge(m,label.toString(),danger),m.dp(36),m.dp(36));
   TextView title=m.text(label.toString(),19,danger?m.warningColor:m.fg,true);
   title.setPadding(m.dp(10),0,0,0);
   if(android.os.Build.VERSION.SDK_INT>=28)title.setAccessibilityHeading(true);
-  m.add(header,title,0,-2,1,0);super.setCustomTitle(header);return this;
+  m.add(header,title,0,-2,1,0);return header;
  }
  @Override public Prompt setView(View view){
   if(view instanceof EditText){
@@ -133,10 +135,10 @@ final class Prompt extends AlertDialog.Builder {
   if(view instanceof LinearLayout){
    ScrollView sc=new ScrollView(m);sc.addView(view);view=sc;
   }
-  styleContent(view);
+  styleContent(m,view);
   super.setView(view);return this;
  }
- private void styleContent(View v){
+ static void styleContent(Main m,View v){
   if(v instanceof ScrollView){
    ScrollView s=(ScrollView)v;
    s.setVerticalFadingEdgeEnabled(true);s.setFadingEdgeLength(m.dp(10));
@@ -145,21 +147,21 @@ final class Prompt extends AlertDialog.Builder {
   }
   if(v instanceof CheckBox){
    CheckBox box=(CheckBox)v;
-   box.setButtonTintList(tint(m.green,m.muted));
+   box.setButtonTintList(tint(m,m.green,m.muted));
    box.setTextColor(m.fg);box.setMinHeight(m.dp(46));box.setTextSize(15);
    box.setPaddingRelative(m.dp(5),m.dp(6),m.dp(4),m.dp(6));
   }
   if(v instanceof ViewGroup){
    ViewGroup group=(ViewGroup)v;
-   for(int j=0;j<group.getChildCount();j++)styleContent(group.getChildAt(j));
+   for(int j=0;j<group.getChildCount();j++)styleContent(m,group.getChildAt(j));
   }
  }
- private void styleButton(Button b,boolean primary){
+ static void styleButton(Main m,Button b,boolean primary,boolean danger){
   if(b==null||b.getVisibility()==View.GONE)return;
   b.setAllCaps(false);b.setTextSize(14);b.setTypeface(Typeface.DEFAULT_BOLD);
   b.setSingleLine(false);b.setMaxLines(2);b.setGravity(Gravity.CENTER);
   b.setMinWidth(0);b.setMinimumWidth(0);b.setMinimumHeight(m.dp(48));
-  int color=primary?accent():m.pale,ink=primary?(danger?(m.night?0xff38100b:m.white):m.accentInk):m.green;
+  int color=primary?(danger?m.warningColor:m.green):m.pale,ink=primary?(danger?(m.night?0xff38100b:m.white):m.accentInk):m.green;
   b.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},new int[]{m.muted,ink}));
   StateListDrawable fill=new StateListDrawable();
   fill.addState(new int[]{-android.R.attr.state_enabled},m.fill(m.placeholder,16));
@@ -178,7 +180,7 @@ final class Prompt extends AlertDialog.Builder {
   d.create();
   TextView body=d.findViewById(android.R.id.message);
   if(body!=null){body.setTextColor(m.fg);body.setTextSize(15);body.setLineSpacing(m.dp(3),1);body.setLinkTextColor(m.green);}
-  styleButton(d.getButton(-3),false);styleButton(d.getButton(-2),false);styleButton(d.getButton(-1),true);
+  styleButton(m,d.getButton(-3),false,danger);styleButton(m,d.getButton(-2),false,danger);styleButton(m,d.getButton(-1),true,danger);
   ListView list=d.getListView();
   if(list!=null){
    list.setPadding(list.getPaddingLeft(),m.dp(5),list.getPaddingRight(),m.dp(9));
@@ -194,9 +196,9 @@ final class Prompt extends AlertDialog.Builder {
      text.setSingleLine(false);text.setEllipsize(null);text.setMinHeight(m.dp(48));
      text.getLayoutParams().height=ViewGroup.LayoutParams.WRAP_CONTENT;
      text.setPaddingRelative(m.dp(20),m.dp(10),m.dp(20),m.dp(10));
-     text.setTextSize(15);text.setTextColor(tint(m.green,m.fg));
-     text.setCompoundDrawableTintList(tint(m.green,m.muted));
-     if(row instanceof CheckedTextView)((CheckedTextView)row).setCheckMarkTintList(tint(m.green,m.muted));
+     text.setTextSize(15);text.setTextColor(tint(m,m.green,m.fg));
+     text.setCompoundDrawableTintList(tint(m,m.green,m.muted));
+     if(row instanceof CheckedTextView)((CheckedTextView)row).setCheckMarkTintList(tint(m,m.green,m.muted));
     }
    });
   }
