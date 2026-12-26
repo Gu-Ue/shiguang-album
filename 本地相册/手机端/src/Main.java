@@ -629,6 +629,15 @@ public class Main extends Activity {
   wifi.setMinimumHeight(dp(48));add(body,wifi,-1,-2,0,4);
   LinearLayout navigation=section(body,"导航");
   toolRow(navigation,"页面显示",this::pageSettings);
+  AlbumAssistant job=deck.assistant;
+  if(!visiblePage(HomeSwipe.AI)&&job!=null&&(job.busy||job.waiting)){
+   toolRow(navigation,"停止 AI 任务",()->{
+    if(deck.assistant==job&&(job.busy||job.waiting)){
+     job.cancel();toast("已停止，已发出的请求可能仍会计费");
+    }
+   });
+   navigation.getChildAt(navigation.getChildCount()-1).setTag("stopHiddenAI");
+  }
   appearancePicker(body);
   LinearLayout safe=section(body,"手机空间");
   if(visiblePage(3)){

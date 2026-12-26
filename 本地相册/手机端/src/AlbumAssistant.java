@@ -252,7 +252,9 @@ final class AlbumAssistant {
  }
  void enabled(boolean b){
   send.setVisibility(b&&!waiting?View.VISIBLE:View.GONE);stop.setVisibility(b&&!waiting?View.GONE:View.VISIBLE);
-  busy=!b;send.setEnabled(b&&!waiting);local.setEnabled(b&&!waiting);
+  busy=!b;
+  if(!m.visiblePage(HomeSwipe.AI)&&m.deck.assistant==this)m.deck.invalidatePage(4);
+  send.setEnabled(b&&!waiting);local.setEnabled(b&&!waiting);
   input.setEnabled(b&&!waiting);stop.setEnabled(!b||waiting);
   for(int i=0;i<controls.getChildCount();i++)controls.getChildAt(i).setEnabled(b&&!waiting);
  }

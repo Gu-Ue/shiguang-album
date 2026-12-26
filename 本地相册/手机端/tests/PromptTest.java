@@ -243,6 +243,19 @@ public class PromptTest {
   card().neutral.performClick();card().positive.performClick();idle();
   assertEquals(63,m.readPages());assertEquals(6,m.filters.getChildCount());
  }
+ @Test public void hiddenAiKeepsStopAvailableUntilDone(){
+  m.deck.open(HomeSwipe.AI);idle();
+  AlbumAssistant job=m.deck.assistant;
+  job.enabled(false);m.manage();idle();m.savePages(31);idle();
+  assertTrue(job.busy);
+  assertNotNull(m.deck.pages[4].findViewWithTag("stopHiddenAI"));
+  job.enabled(true);idle();
+  assertNull(m.deck.pages[4].findViewWithTag("stopHiddenAI"));
+  job.waiting=true;job.enabled(true);idle();
+  assertNotNull(m.deck.pages[4].findViewWithTag("stopHiddenAI"));
+  job.waiting=false;job.enabled(true);idle();
+  assertNull(m.deck.pages[4].findViewWithTag("stopHiddenAI"));
+ }
  @Test public void legacySettingsRestoreFixedPagesAndDiscardHistory(){
   m.getSharedPreferences(Main.LOOK,0).edit().putInt("homePages",4).putInt("previousPages",8).commit();
   m=Robolectric.buildActivity(Main.class).create().get();idle();
