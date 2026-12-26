@@ -415,58 +415,89 @@ public class Main extends Activity {
  boolean visiblePage(int i){return HomeSwipe.shown(homePages,i);}
  int home(){return HomeSwipe.first(homePages);}
  View destination(int i){return filters.getChildAt(HomeSwipe.position(homePages,i));}
- int readPages(String key){
-  Object raw=getSharedPreferences(LOOK,0).getAll().get(key);
-  return raw instanceof Integer?HomeSwipe.valid((int)raw):HomeSwipe.ALL;
+ int readPages(){
+  SharedPreferences prefs=getSharedPreferences(LOOK,0);
+  Object raw=prefs.getAll().get("homePages");
+  int pages=raw instanceof Integer?HomeSwipe.valid((int)raw):HomeSwipe.ALL;
+  if(prefs.contains("previousPages")||(raw!=null&&!Integer.valueOf(pages).equals(raw)))
+   prefs.edit().remove("previousPages").putInt("homePages",pages).apply();
+  return pages;
  }
  void savePages(int value){
   if(value<1||value>HomeSwipe.ALL||selection.active||viewer!=null)return;
+  value=HomeSwipe.valid(value);
   if(value==homePages)return;
-  getSharedPreferences(LOOK,0).edit().putInt("homePages",value).putInt("previousPages",homePages).apply();
+  getSharedPreferences(LOOK,0).edit().putInt("homePages",value).apply();
   homePages=value;
   renderedTab=renderedSlot=-1;
   for(int i:new int[]{1,2,4})deck.stale[i]=true;
   deck.open(visiblePage(deck.slot)?deck.slot:home());
   nav();
  }
+ Switch pageSwitch(LinearLayout group,int slot,View preview){
+  LinearLayout item=row(false);item.setGravity(Gravity.CENTER_VERTICAL);
+  item.setBackground(touchSurface(Color.TRANSPARENT,12));
+  item.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+  NavIcon icon=new NavIcon(this,slot,false);
+  icon.p.setColor(green);
+  FrameLayout tile=new FrameLayout(this);
+  tile.setBackground(fill(pale,11));
+  tile.addView(icon,new FrameLayout.LayoutParams(dp(21),dp(21),Gravity.CENTER));
+  add(item,tile,dp(34),dp(34),0,1);
+  Switch toggle=new Switch(this,null,0);
+  toggle.setText(DESTINATIONS[slot]);toggle.setTextSize(16);toggle.setTextColor(fg);
+  toggle.setFocusable(true);toggle.setClickable(true);toggle.setShowText(false);
+  toggle.setGravity(Gravity.CENTER_VERTICAL);toggle.setPadding(dp(10),0,0,0);
+  toggle.setMinHeight(dp(60));toggle.setSwitchPadding(dp(8));toggle.setSwitchMinWidth(dp(48));
+  GradientDrawable track=fill(muted,14);track.setSize(dp(48),dp(26));
+  toggle.setTrackDrawable(track);
+  toggle.setTrackTintList(new android.content.res.ColorStateList(
+   new int[][]{{android.R.attr.state_checked},{}},new int[]{green,(muted&0xffffff)|0x99000000}));
+  GradientDrawable knob=fill(white,12);knob.setSize(dp(20),dp(20));
+  LayerDrawable thumb=new LayerDrawable(new Drawable[]{knob});
+  int inset=dp(3);thumb.setLayerInset(0,inset,inset,inset,inset);
+  toggle.setThumbDrawable(thumb);
+  toggle.setThumbTintList(new android.content.res.ColorStateList(
+   new int[][]{{android.R.attr.state_checked},{}},new int[]{accentInk,white}));
+  toggle.setBackground(touchSurface(Color.TRANSPARENT,12));
+  item.setOnClickListener(v->toggle.performClick());
+  add(item,toggle,0,-2,1,0);group.addView(item,-1,-2);
+  toggle.setOnCheckedChangeListener((b,on)->preview.setVisibility(on?View.VISIBLE:View.GONE));
+  toggle.setChecked(visiblePage(slot));
+  preview.setVisibility(toggle.isChecked()?View.VISIBLE:View.GONE);
+  return toggle;
+ }
  void pageSettings(){
   if(activeCard!=null)return;
   LinearLayout body=row(true);pad(body,18,4);
-  Prompt.line(this,body,"仅改变本机导航。隐藏人物或保留不会删除分组，也不会取消原件保护。",muted,false);
-  LinearLayout choices=Prompt.group(this,body);
-  CheckBox[] boxes=new CheckBox[5];
-  TextView preview=text("",14,green,true);pad(preview,2,10);
-  PromptCard dialog=new PromptCard(this,"页面显示",body,"恢复默认",()->{
-   for(CheckBox box:boxes)box.setChecked(true);
-  },"取消","保存",null);
-  Runnable update=()->{
-   StringJoiner labels=new StringJoiner("  ·  ");int count=0;
-   for(int i=0;i<5;i++)if(boxes[i].isChecked()){labels.add(DESTINATIONS[i]);count++;}
-   dialog.positive.setEnabled(count>0);
-   preview.setText(count==0?"至少保留一个主页":labels.toString()+(boxes[4].isChecked()?"":"\n可从标题栏「设置」找回管理"));
-  };
-  for(int i=0;i<5;i++){
-   CheckBox box=Prompt.check(this);boxes[i]=box;box.setText(DESTINATIONS[i]);
-   box.setChecked(visiblePage(i));box.setOnCheckedChangeListener((b,on)->update.run());
-   choices.addView(box,-1,-2);
+  LinearLayout preview=row(false);preview.setGravity(Gravity.CENTER);
+  preview.setBackground(fill(bg,16));pad(preview,4,9);
+  preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+  for(int i=0;i<DESTINATIONS.length;i++){
+   LinearLayout tab=row(true);tab.setGravity(Gravity.CENTER);
+   NavIcon icon=new NavIcon(this,i,false);
+   if(i==4){icon.p.setColor(green);tab.setBackground(fill(pale,12));}
+   pad(tab,0,5);add(tab,icon,dp(20),dp(20),0,1);
+   TextView name=text(DESTINATIONS[i],12,i==4?green:muted,i==4);
+   name.setGravity(Gravity.CENTER);
+   name.setMinimumHeight(dp(19));add(tab,name,-1,-2,0,0);
+   add(preview,tab,0,-2,1,1);
   }
   body.addView(preview,-1,-2);
-  if(getSharedPreferences(LOOK,0).contains("previousPages")){
-   TextView undo=button("撤销上次设置",false,()->{
-    int prev=readPages("previousPages");
-    for(int i=0;i<5;i++)boxes[i].setChecked(HomeSwipe.shown(prev,i));
-   });body.addView(undo,-1,-2);
-  }
+  Prompt.line(this,body,"照片、相册和管理始终显示",muted,false);
+  LinearLayout choices=Prompt.group(this,body);
+  Switch people=pageSwitch(choices,2,preview.getChildAt(2));
+  Prompt.divider(this,choices);
+  Switch kept=pageSwitch(choices,3,preview.getChildAt(3));
+  Prompt.line(this,body,"隐藏页面不影响人物分组和原件保护。",muted,false);
+  PromptCard dialog=new PromptCard(this,"页面显示",body,"恢复默认",()->{
+   people.setChecked(true);kept.setChecked(true);
+  },"取消","保存",null);
   dialog.positive.setOnClickListener(v->{
-   int pages=0;for(int i=0;i<5;i++)if(boxes[i].isChecked())pages|=1<<i;
-   if(pages!=0){dialog.dismiss();savePages(pages);}
+   int pages=HomeSwipe.FIXED|(people.isChecked()?1<<2:0)|(kept.isChecked()?1<<3:0);
+   dialog.dismiss();savePages(pages);
   });
-  update.run();dialog.show();
- }
- TextView settingsShortcut(){
-  TextView gear=button("设置",false,this::manage);
-  gear.setContentDescription("设置，打开相册管理");gear.setTextSize(14);pad(gear,8,5);
-  gear.setMinimumHeight(dp(44));return gear;
+  dialog.show();
  }
  // Rounded touch feedback stays in the navigation control. Nothing runs on the photo grid.
  RippleDrawable touchSurface(int base,int radius){
@@ -499,7 +530,6 @@ public class Main extends Activity {
   }
   int current=HomeSwipe.position(homePages,deck.current());
   if(!selection.active&&deck.detail<0)filters.setVisibility(count>1&&current>=0?View.VISIBLE:View.GONE);
-  settingsLink.setVisibility(visiblePage(4)||deck.detail>=0?View.GONE:View.VISIBLE);
   for(int i=0;i<count;i++){
    LinearLayout dest=(LinearLayout)filters.getChildAt(i);
    boolean active=current==i;
@@ -570,7 +600,6 @@ public class Main extends Activity {
    switchSkin(next);
   });
  }
- TextView settingsLink;
  void manage(){deck.open(4);}
  View managementHome(){
   ScrollView scroll=new ScrollView(this){
@@ -691,7 +720,6 @@ public class Main extends Activity {
   if(aurora)bar.setBackground(new Aurora(this,night,light.field));
   TextView title=text(label,shortWide()?22:26,fg,true);title.setSingleLine();
   add(bar,title,0,lineHeight(46,15,12),1,0);
-  if(!visiblePage(4))bar.addView(label.equals("相册管理")?button("返回",false,()->deck.open(home())):settingsShortcut());
   LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
   params.setMargins(-dp(16),0,-dp(16),dp(8));
   body.setClipToPadding(false);body.addView(bar,params);
@@ -740,10 +768,9 @@ public class Main extends Activity {
   super.onCreate(b);
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);}catch(Exception e){toast(reason(e));finish();return;}
-  homePages=readPages("homePages");
+  homePages=readPages();
   buildHome(savedBrowse==null);
   if(savedBrowse!=null&&savedBrowse.slot==4)deck.restore(4,-1);
-  else if(!visiblePage(0))deck.open(home());
   setContentView(root);
   filter();
   jobs.execute(()->{
@@ -803,7 +830,6 @@ public class Main extends Activity {
   backHome=button("‹",false,()->deck.open(deck.detail));backHome.setContentDescription("返回上一级");
   pad(backHome,0,0);backHome.setTextSize(26);backHome.setVisibility(View.GONE);add(head,backHome,dp(42),dp(44),0,0);
   heading=text("时光相册",26,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
-  settingsLink=settingsShortcut();settingsLink.setVisibility(View.GONE);head.addView(settingsLink);
   findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(aurora?(night?0xea181c38:0xeaffffff):Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
   chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));if(aurora)chooseButton.setTextColor(white);pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);deck.timeline.addView(head);
   selectionTop=row(false);pad(selectionTop,16,8);selectionTop.setVisibility(View.GONE);
@@ -3633,7 +3659,7 @@ public class Main extends Activity {
    new Tip("喜欢就点爱心","大图下方点爱心，或多选后点爱心批量收藏。在「照片 → 筛选 → 个人收藏」里找回。收藏只存在这台手机，和「保留」分别管理，释放空间会跳过收藏项。",this::photoTarget),
    new Tip("把截屏暂时藏起来","在「照片」页点「筛选」，打开「主图库隐藏截屏」。以后在「筛选 → 截屏」里仍然能看。只改变显示，不会删除文件。",()->extra),
    new Tip("往年的今天拍了什么","点「搜索」，再选「往年今日」，就能找到往年同月同日的照片。也可以点「今天」或「昨天」快速切换。",()->findButton),
-   new Tip("相册管理","在「页面显示」里选择主页。左右滑动只经过显示的页面。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
+   new Tip("相册管理","照片、相册和管理始终显示。在「页面显示」里可以开关人物和保留。电脑点「连接手机」，首次填地址和配对码。要备份原件，两端点「Wi-Fi 备份」，电脑先开启接收，手机点「立即上传」。不会删除手机照片。",()->destination(4)),
    new Tip("调整网格","在 1 到 6 列时，对着一张缩略图双指张开可看大图。跨照片开合可切换 1 到 20 列。日常浏览用 3 到 6 列，快速翻看可用月度或年度总览。",()->colButton),
    new Tip("按日期或画面搜索","点搜索，输入名字、日期或文件夹。点「搜画面」可让电脑找猫、海边或合照。",()->findButton),
    new Tip("按目录浏览","点「相册 → 新建相册」，选照片后点「加入相册」。电脑在「连接手机 → Wi-Fi 备份」允许相册同步后，重新连接或点「同步相册」。在「照片」页点「筛选」，可看个人收藏、视频或截屏，也可以在主图库隐藏截屏。",()->destination(1)),
@@ -3654,13 +3680,8 @@ public class Main extends Activity {
    final int[] target={-1,-1,-1,-1,-1,-1,-1,-1,-1,4,-1,-1,1,2,-1,-1,3,4,4,-1};
    for(int i=0;i<allTips.length;i++){
     int id=target[i];
-    if(id>=0&&(!visiblePage(id)||Integer.bitCount(homePages)==1))continue;
-    if(!visiblePage(0)&&(id<0||id==1))continue;
+    if(id>=0&&!visiblePage(id))continue;
     list.add(allTips[i]);
-   }
-   if(!visiblePage(0)){
-    newsCount=0;
-    list.add(0,new Tip("页面显示","在管理中显示或隐藏主页。只保留一页时不显示底栏。隐藏管理后可以点标题栏的设置找回。",()->deck.pages[deck.slot]));
    }
    tips=list.toArray(new Tip[0]);
    card.setBackground(fill(surface,22));pad(card,16,12);

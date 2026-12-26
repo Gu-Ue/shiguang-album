@@ -184,27 +184,58 @@ public class PromptTest {
   m.tab=4;option.bind(4);assertEquals("4 列，已选",option.getContentDescription());
  }
 
- @Test public void visibleNavigationKeepsStableSlotsAndEscapeRoute(){
+ android.widget.Switch option(String label){
+  android.widget.Switch found=findOption(card(),label);
+  assertNotNull(found);return found;
+ }
+ android.widget.Switch findOption(View view,String name){
+  if(view instanceof android.widget.Switch&&name.contentEquals(((android.widget.Switch)view).getText()))return (android.widget.Switch)view;
+  if(view instanceof ViewGroup){
+   ViewGroup g=(ViewGroup)view;
+   for(int i=0;i<g.getChildCount();i++){
+    android.widget.Switch result=findOption(g.getChildAt(i),name);
+    if(result!=null)return result;
+   }
+  }
+  return null;
+ }
+ @Test public void fixedPagesAndOptionalPreview(){
   m.manage();idle();m.pageSettings();
-  ArrayList<CheckBox> boxes=new ArrayList<>();collect(card(),boxes);
-  assertEquals(5,boxes.size());
-  for(CheckBox box:boxes)box.setChecked(false);
-  assertFalse(card().positive.isEnabled());
-  boxes.get(0).performClick();boxes.get(3).performClick();card().positive.performClick();idle();
-  assertEquals(9,m.homePages);assertEquals(0,m.deck.slot);
-  assertEquals(2,m.filters.getChildCount());assertTrue(m.destination(0).isSelected());
-  assertEquals(View.VISIBLE,m.settingsLink.getVisibility());
-  m.destination(3).performClick();idle();assertEquals(6,m.tab);assertEquals(3,m.deck.slot);
-  m.settingsLink.performClick();idle();assertEquals(4,m.deck.slot);
+  for(String name:new String[]{"照片","相册","管理"})assertNull(findOption(card(),name));
+  ViewGroup preview=(ViewGroup)((ViewGroup)card().scroll.getChildAt(0)).getChildAt(0);
+  option("人物").performClick();((View)option("保留").getParent()).performClick();
+  for(int i=0;i<5;i++)assertEquals(i==2||i==3?View.GONE:View.VISIBLE,preview.getChildAt(i).getVisibility());
+  assertEquals(31,m.homePages);card().positive.performClick();idle();
+  assertEquals(19,m.homePages);assertEquals(4,m.deck.slot);
+  assertEquals(3,m.filters.getChildCount());assertTrue(m.destination(4).isSelected());
+  m.destination(1).performClick();idle();assertEquals(1,m.deck.slot);
+  m.destination(4).performClick();idle();assertEquals(4,m.deck.slot);
+  m.pageSettings();card().neutral.performClick();card().negative.performClick();idle();
+  assertEquals(19,m.homePages);
   m.pageSettings();card().neutral.performClick();card().positive.performClick();idle();
   assertEquals(31,m.homePages);assertEquals(5,m.filters.getChildCount());
+ }
+ @Test public void legacySettingsRestoreFixedPagesAndDiscardHistory(){
+  m.getSharedPreferences(Main.LOOK,0).edit().putInt("homePages",4).putInt("previousPages",8).commit();
+  m=Robolectric.buildActivity(Main.class).create().get();idle();
+  assertEquals(23,m.homePages);assertEquals(0,m.home());
+  m.manage();idle();m.pageSettings();
+  assertTrue(option("人物").isChecked());assertFalse(option("保留").isChecked());
+  assertFalse(m.getSharedPreferences(Main.LOOK,0).contains("previousPages"));
+  assertEquals(23,m.getSharedPreferences(Main.LOOK,0).getInt("homePages",-1));
+  option("人物").performClick();option("保留").performClick();
+  card().positive.performClick();idle();
+  assertEquals(27,m.homePages);assertFalse(m.getSharedPreferences(Main.LOOK,0).contains("previousPages"));
+  m=Robolectric.buildActivity(Main.class).create().get();idle();
+  assertEquals(27,m.homePages);assertEquals(4,m.filters.getChildCount());
  }
  @Test public void everyLayoutHasValidTutorialAndHome(){
   for(int pages=1;pages<=31;pages++){
    m.manage();m.savePages(pages);m.deck.open(m.home());idle();
-   assertEquals(Integer.bitCount(pages),m.filters.getChildCount());
+   int expected=pages|19;
+   assertEquals(Integer.bitCount(expected),m.filters.getChildCount());
    assertTrue(m.visiblePage(m.deck.slot));
-   assertEquals(pages,m.readPages("homePages"));
+   assertEquals(expected,m.readPages());
    Main.Guide guide=m.new Guide();assertTrue(guide.tips.length>0);
    for(Main.Guide.Tip tip:guide.tips){
     if(!m.visiblePage(2))assertNotEquals("按人物浏览",tip.title);
@@ -212,7 +243,7 @@ public class PromptTest {
     if(tip.title.equals("按人物浏览")||tip.title.equals("取消保留"))
      assertNotNull(tip.target.get());
    }
-   assertEquals(Integer.bitCount(pages)>1?View.VISIBLE:View.GONE,m.filters.getVisibility());
+   assertEquals(View.VISIBLE,m.filters.getVisibility());
   }
  }
 }

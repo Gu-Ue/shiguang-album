@@ -7,7 +7,8 @@ final class HomeSwipe {
   return target(current,dx,ALL);
  }
  static final int ALL=31;
- static int valid(int pages){return pages>0&&pages<=ALL?pages:ALL;}
+ static final int FIXED=(1<<0)|(1<<1)|(1<<4); // 照片、相册、管理
+ static int valid(int pages){return pages>0&&pages<=ALL?pages|FIXED:ALL;}
  static boolean shown(int pages,int slot){return slot>=0&&slot<5&&(pages&(1<<slot))!=0;}
  static int first(int pages){return Integer.numberOfTrailingZeros(valid(pages));}
  static int position(int pages,int slot){
