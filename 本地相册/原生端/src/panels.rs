@@ -998,7 +998,7 @@ impl App {
  toolbar(u,|u|{title(u,&k);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}});});
  u.separator();
  let scroll = crate::work::panel(&k) || matches!(k.as_str(),"连接手机"|"照片信息"|"相册管理"|"跨设备删除同步");
- u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.phone_tab;let mut body=|u:&mut Ui|{
+ u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.phone_tab;let history_key=self.history.page_key.clone();let mut body=|u:&mut Ui|{
  u.set_width(if scroll { 464. } else { 480. });
  let count=self.dialog.ids.len();
  match k.as_str(){
@@ -1066,14 +1066,15 @@ impl App {
  },
  "相册管理"=>{
  u.label(format!("{} 项    ·    {}",self.photos.len(),fmt_size(self.photos.iter().map(|p|p.size).sum())));
- u.horizontal(|u|{
+ u.horizontal_wrapped(|u|{
+ if u.button("最近操作").on_hover_text("查看整理记录 · Ctrl+Z 预览最新一条").clicked(){self.history_open("",0);}
  if action(u,"扫描新增文件"){self.post("rescan",json!({}));close=true}
  if u.button("相册回收站").clicked(){self.go(Trash);close=true}
  if u.button("跨设备删除同步  ›").clicked(){self.dialog("跨设备删除同步");self.post("cross-review",json!({"action":"scan"}));}
  });
  u.separator();
  u.horizontal_wrapped(|u|{for label in ["备份与恢复","索引与组件","日期修复"]{if u.button(label).clicked(){self.work_open(label);}}});
- self.work_undo(u);
+
  u.separator();u.strong("U 盘备份");
  let b=&self.backup;
  if b.is_null(){u.horizontal(|ui| {ui.spinner();ui.label("正在读取备份记录…");});}else if n(&b["total"])>0{u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
@@ -1110,7 +1111,12 @@ impl App {
  },_=>{}
  }
  };
- if scroll {ScrollArea::vertical().id_salt((&k,usb_tab)).min_scrolled_height((c.screen_rect().height()-190.).min(470.)).max_height((c.screen_rect().height()-190.).min(540.)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(u,body);}else{body(u);}
+ if k=="最近操作" {
+     let available=(c.screen_rect().height()-265.).clamp(182.,495.);
+     ScrollArea::vertical().id_salt((&k,&history_key)).max_height(available)
+         .min_scrolled_height(available).show(u,body);
+     self.history_footer(u);
+ } else if scroll {ScrollArea::vertical().id_salt((&k,usb_tab)).min_scrolled_height((c.screen_rect().height()-190.).min(470.)).max_height((c.screen_rect().height()-190.).min(540.)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(u,body);}else{body(u);}
  });
 
  });

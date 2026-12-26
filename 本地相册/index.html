@@ -3754,7 +3754,7 @@ var organizer=(()=>{
    return panel('永久 ID 和校验信息',hint('永久 ID　'+d.id)+hint(d.path)+hint('SHA-256　'+d.sha256))
   }else if(tool==='撤销'){
    if(!await ask('撤销上次操作？',hint(info.undo),'撤销'))return
-   await call('undo')
+   await call('undo',{token:info.latest?.token})
   }else if(tool==='备份与恢复'){
    return panel(tool,hint('原件保持原格式。整理记录和异地副本用恢复密钥加密，请先把密钥另存到安全的独立位置。')+'<div class="workRow">'+button('另存恢复密钥','key')+button('备份到登记的 U 盘','backup')+button('生成加密异地副本','offsite')+button('恢复至新目录','restore')+button('另存签名和配对身份','identity')+'</div>')
   }else if(tool==='索引与组件'){

@@ -16,6 +16,7 @@ import sqlite3
 from PIL import Image, ImageOps, ImageDraw,ImageFont
 
 import catalog
+import organizer_history as history
 import books
 import insights
 import file_versions as fv
@@ -43,7 +44,7 @@ def overview(app):
         titles=catalog.setting(db,'books',[])
         synced=catalog.setting(db,'lastBookSync',{})
         data={h:json.loads(b) for h,b in db.execute('SELECT digest,body FROM analysis')}
-        undo=db.execute('SELECT kind FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
+        latest=next(history.entries(db),None)
     protected=set(app.document_ids())
     stats={k:{name:value for name,value in data[x['sha256']].items()
               if name!='ocr' or k not in protected and x.get('category') in ('截屏','票据','文档')}
@@ -51,7 +52,7 @@ def overview(app):
     return dict(smart=smart,prefs=cfg,stats=stats,bookNames=titles,bookSync=synced,
                 indexed=len(app.INDEX),hashed=sum(bool(x.get('sha256')) for x in app.INDEX.values()),
                 models=len(insights.MODELS),missing=insights.check(app.DATA),
-                undo=undo[0] if undo else '',job=insights.state,task=task,
+                undo=latest['title'] if latest and not latest['token'].startswith('old-') else '',latest=latest,job=insights.state,task=task,
                 uploads=bool(getattr(hubstate(),'upload_until',0)>time.monotonic()))
 
 
@@ -67,11 +68,6 @@ def refresh(app):
 def notes(db,key):
     r=db.execute('SELECT body FROM notes WHERE id=?',(key,)).fetchone()
     return json.loads(r[0]) if r else {}
-
-
-def remember(db,kind,payload):
-    db.execute('INSERT INTO undo(kind,body) VALUES(?,?)',(kind,catalog.encode(payload)))
-    db.execute('DELETE FROM undo WHERE seq<=(SELECT MAX(seq)-100 FROM undo)')
 
 
 def assign(db,changes):
@@ -102,6 +98,7 @@ def edit(app,body):
         if value not in ('','自动','截屏','表情','证件','文档','票据'):raise ValueError('分类无效')
     else:raise ValueError('未知字段')
     with catalog.connect(app.DATA) as db:
+        db.execute('BEGIN IMMEDIATE')
         before={k:notes(db,k) for k in selected}
         updates={}
         for k,x in selected.items():
@@ -114,10 +111,15 @@ def edit(app,body):
                 else:n.pop('date',None)
             elif field=='category' and value=='自动':n.pop(field,None)
             else:n[field]=value
-            updates[k]=n
-        remember(db,'修改'+str(len(selected))+'项',dict(notes=before))
+            default=history.DEFAULT.get(field)
+            if n.get(field,default)!=before[k].get(field,default):
+                updates[k]=n
+        if not updates:return None
+        title=history.edit_title(field,body.get('remove'),value,len(updates))
+        change=history.record(db,app,title,{k:before[k] for k in updates},updates)
         assign(db,updates)
     refresh(app)
+    return change
 
 
 def dedup(app,body):
@@ -133,10 +135,12 @@ def dedup(app,body):
     stars=app.read_favorites()
     saved=app.FAVORITE_KEYS[keep]
     with catalog.connect(app.DATA) as db:
+        db.execute('BEGIN IMMEDIATE')
         n=notes(db,keep)
         merged=n.copy()
         for field in ('albums','tags'):
-            merged[field]=sorted(set(t for k in chosen for t in notes(db,k).get(field,[])))
+            combined=sorted(set(t for k in chosen for t in notes(db,k).get(field,[])))
+            if combined:merged[field]=combined
         was=saved in stars
         want=any(app.FAVORITE_KEYS[k] in stars for k in chosen)
         for k,x in chosen.items():
@@ -145,48 +149,44 @@ def dedup(app,body):
         before={x['trashId'] for x in album_batch.trash_entries(app.TRASH)}
         with fv.Pin(app.safe_path(chosen[keep]['path']),keep,chosen[keep]['version'],modify=False):
             album_batch.run(app.batch_context(),'delete',dict(ids=discard,versions=body['versions']))
-        removed={x['trashId']:x['trashVersion'] for x in album_batch.trash_entries(app.TRASH)
-                 if x['trashId'] not in before and x['id'] in discard}
+        removed={}
         try:
+            for x in album_batch.trash_entries(app.TRASH):
+                if x['trashId'] not in before and x['id'] in discard:
+                    removed[x['trashId']]={f:x[f] for f in ('name','path','id','version','trashVersion')}
             if len(removed)!=len(discard):raise ValueError('回收站记录异常，请核对')
-            remember(db,'重复清理',dict(notes={keep:n},restore=removed,fav=saved,was=was,want=want))
+            change=history.record(db,app,f'重复清理 · 保留 1 项，移入回收站 {len(discard)} 项',
+                {keep:n},{keep:merged},cleanup=dict(copies=removed,fav=saved,was=was,want=want))
             assign(db,{keep:merged})
             if want and not was:app.save_json(app.DATA/'个人收藏.json',sorted(stars|{saved}))
             db.commit()
         except Exception:
-            if removed:album_batch.run(app.batch_context(),'restore',dict(ids=list(removed),versions=removed))
+            if removed:album_batch.run(app.batch_context(),'restore',dict(ids=list(removed),versions={k:x['trashVersion'] for k,x in removed.items()}))
             if want and not was:app.save_json(app.DATA/'个人收藏.json',sorted(stars))
             raise
     app.scan()
+    return change
 
 
-def undo(app):
-    with catalog.connect(app.DATA) as db:
-        r=db.execute('SELECT seq,body FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
-        if not r:raise ValueError('没有可撤销的操作')
-        value=json.loads(r[1])
-        if value.get('restore'):
-            restore=value['restore']
-            stars=app.read_favorites()
-            album_batch.run(app.batch_context(),'restore',dict(ids=list(restore),versions=restore))
-            if not value['was'] and value['want']:
-                app.save_json(app.DATA/'个人收藏.json',sorted(stars-{value['fav']}))
-        if 'notes' in value:assign(db,value['notes'])
-        for field in ('smart','preferences','books'):
-            if field in value:catalog.put(db,field,value[field])
-        db.execute('DELETE FROM undo WHERE seq=?',(r[0],))
-    if value.get('restore'):app.scan()
+def undo(app,token):
+    title,rescan=history.undo(app,token)
+    if rescan:app.scan()
     else:refresh(app)
+    return title
 
 
 def write_settings(app,body):
     name='smart' if body['action']=='smart' else 'preferences'
     with catalog.connect(app.DATA) as db:
-        cfg=catalog.setting(db,name,{})
-        remember(db,'智能相册' if name=='smart' else '回忆设置',{name:cfg})
+        db.execute('BEGIN IMMEDIATE')
+        previous=catalog.setting(db,name,{})
+        cfg=json.loads(catalog.encode(previous))
+        label='重置回忆设置' if body.get('reset') else '回忆中隐藏人物' if 'person' in body else '回忆中排除日期'
         if name=='smart':
             title=clean(body['title'])
             if not title:raise ValueError('请填写相册名')
+            verb='移除' if body.get('remove') else '修改' if title in previous else '新建'
+            label=verb+'智能相册「'+title+'」'
             if body.get('remove'):cfg.pop(title,None)
             else:
                 cfg[title]={k:clean(body['filter'].get(k,''),300) for k in ('query','mode','start','end','rating','album','tag','category','folder')}
@@ -203,9 +203,13 @@ def write_settings(app,body):
         else:
             a,b=body['start'],body['end']
             if datetime.strptime(a,'%Y-%m-%d')>datetime.strptime(b,'%Y-%m-%d'):raise ValueError('请检查日期范围')
-            cfg.setdefault('ranges',[]).append([a,b])
+            if [a,b] not in cfg.setdefault('ranges',[]):cfg['ranges'].append([a,b])
+            label+=' '+a+' 至 '+b
+        change=history.record(db,app,label,{},{},settings={name:[previous,cfg]})
+        if not change:return None
         catalog.put(db,name,cfg)
     refresh(app)
+    return change
 
 
 def hubstate():
@@ -288,10 +292,11 @@ def handle(app,body):
         if len(selected)!=1:raise ValueError('请选择一项')
         x=next(iter(selected.values()))
         return dict(id=x['id'],sha256=x.get('sha256',''),path=x['path'])
-    if action=='edit':edit(app,body)
-    elif action=='undo':undo(app)
-    elif action in ('smart','preferences'):write_settings(app,body)
-    elif action=='dedup':dedup(app,body)
+    if action=='history':return history.history(app,body)
+    if action=='edit':return dict(ok=True,change=edit(app,body))
+    elif action=='undo':return dict(ok=True,undone=undo(app,body.get('token')))
+    elif action in ('smart','preferences'):return dict(ok=True,change=write_settings(app,body))
+    elif action=='dedup':return dict(ok=True,change=dedup(app,body))
     elif action in ('duplicates','events'):
         stats=overview(app)['stats']
         stars=set(app.favorite_ids())

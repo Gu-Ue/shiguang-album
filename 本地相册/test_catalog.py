@@ -67,7 +67,7 @@ class Library(unittest.TestCase):
         with self.assertRaises(ValueError):books.add(a,{'未执行':[k],'失效':['absent']},'局域网')
         self.assertEqual(books.snapshot(a),{'空相册':[],'手机':[k],'电脑':[k]})
         self.assertEqual(studio.handle(a,dict(action='overview'))['bookSync']['source'],'局域网')
-        self.assertTrue(studio.handle(a,dict(action='undo'))['ok'])
+        self.assertTrue(studio.handle(a,dict(action='undo',token=studio.overview(a)['latest']['token']))['ok'])
         self.assertEqual(books.snapshot(a),{'空相册':[],'手机':[k]})
         self.assertEqual(self.src.read_bytes(),before)
         shutil.copytree(self.root/'A',self.usb/'A')
@@ -87,7 +87,7 @@ class Library(unittest.TestCase):
         self.assertTrue(send('edit',field='tags',value=['旅行'],**row)['ok'])
         self.assertTrue(send('edit',field='date',value='2021-02-14',**row)['ok'])
         self.assertTrue(a.INDEX[k]['date'].startswith('2021-02-14'))
-        self.assertTrue(send('undo')['ok'])
+        self.assertTrue(send('undo',token=send('overview')['latest']['token'])['ok'])
         self.assertEqual(a.INDEX[k]['date'],r['date'])
         self.assertTrue(send('smart',title='资料',filter=dict(chat=True,query='图片'))['ok'])
         self.assertTrue(send('overview')['smart']['资料']['chat'])
@@ -167,7 +167,7 @@ class Library(unittest.TestCase):
         self.assertTrue(a.INDEX[k]['date'].startswith('2015-01-02'))
         self.assertTrue(a.INDEX[k]['noMemory'])
         self.assertEqual(a.INDEX[k]['notes']['albums'],['旅行','家人'])
-        studio.undo(a)
+        studio.undo(a,studio.overview(a)['latest']['token'])
         self.assertEqual(a.INDEX[k]['date'],r['date'])
         self.assertEqual(original,self.src.read_bytes())
 
@@ -240,7 +240,7 @@ class Library(unittest.TestCase):
         self.assertEqual(a.favorite_ids(),[k])
         self.assertEqual(a.INDEX[k]['notes']['albums'],['春天'])
         self.assertFalse(cross_review.records(a.TRASH))
-        studio.undo(a)
+        studio.undo(a,studio.overview(a)['latest']['token'])
         self.assertEqual(len(a.INDEX),2)
         self.assertEqual(a.favorite_ids(),[other])
         self.assertNotIn('notes',a.INDEX[k])
@@ -344,3 +344,193 @@ class Library(unittest.TestCase):
             out=self.base/'keys.zip'
             recovery.save_identity(out,'synthetic-password')
             self.assertNotIn(b'synthetic',out.read_bytes())
+
+    def history(self,**kw):
+        import studio
+        return studio.handle(self.app,dict(action='history',client='native',**kw))
+
+    def change(self,field,value,ids=None,**kw):
+        import studio
+        a=self.app
+        ids=ids or list(a.INDEX)
+        return studio.handle(a,dict(action='edit',field=field,value=value,ids=ids,
+            versions={k:a.INDEX[k]['version'] for k in ids},**kw))['change']
+
+    def test_history_restart_cancel_and_walk(self):
+        import studio,books
+        for name in ['two.jpg','three.jpg']:
+            self.src.with_name(name).write_bytes(self.src.read_bytes())
+        a=self.app
+        a.scan()
+        ids=list(a.INDEX)
+        one=ids[0]
+        original={k:x['date'] for k,x in a.INDEX.items()}
+        first=self.change('tags',['旅行'])
+        second=self.change('date','2018-01-01',[one])
+        third=books.add(a,{'海边':ids})['change']
+        a=self.app=self.open(self.root,self.data)
+        self.assertEqual(self.history()['records'],[third,second,first])
+        self.assertTrue(self.history(token=first['token'])['reason'])
+        preview=self.history(token='latest')
+        self.assertEqual(preview['meta'],third)
+        self.assertEqual(preview,self.history(token='latest'))
+        self.assertEqual(self.history()['records'],[third,second,first])
+        self.assertEqual(set(books.snapshot(a)['海边']),set(ids))
+        studio.undo(a,third['token'])
+        self.assertEqual(books.snapshot(a),{})
+        self.assertIn('2018-01-01',self.history(token='latest')['items'][0]['detail'])
+        studio.undo(a,second['token'])
+        self.assertEqual(original,{k:r['date'] for k,r in a.INDEX.items()})
+        self.assertEqual(len(self.history(token='latest')['items']),3)
+        self.assertTrue(all(x['notes']['tags']==['旅行'] for x in a.INDEX.values()))
+        studio.undo(a,first['token'])
+        self.assertFalse(any('notes' in x for x in a.INDEX.values()))
+        self.assertEqual(self.history()['records'],[])
+
+    def test_history_partial_noop_paging_and_privacy(self):
+        for i in range(13):
+            self.src.with_name(str(i)+'.jpg').write_bytes(self.src.read_bytes())
+        self.app.scan()
+        key=next(iter(self.app.INDEX))
+        self.change('tags',['旅行'],[key])
+        change=self.change('tags',['旅行'])
+        self.assertIn('13 项',change['title'])
+        self.assertIsNone(self.change('tags',['旅行']))
+        self.assertIsNone(self.change('rating',0))
+        self.assertEqual(len(self.history()['records']),2)
+        page=self.history(token='latest')
+        last=self.history(token='latest',page=1)
+        self.assertTrue(page['more'])
+        self.assertFalse(last['more'])
+        self.assertEqual({x['photo'] for x in page['items']+last['items']},set(self.app.INDEX)-{key})
+        self.change('note','test-sensitive',[key])
+        with patch.object(self.app,'document_ids',return_value=[key]):
+            row=self.history(token='latest')['items'][0]
+            self.assertNotIn('photo',row)
+            self.assertNotIn('test-sensitive',str(row))
+            self.assertNotIn(self.app.INDEX[key]['name'],str(row))
+
+    def test_history_wrong_token_phone_double_click(self):
+        import studio,books
+        a=self.app
+        original=self.change('rating',2)
+        phone=books.add(a,{'来自手机':list(a.INDEX)},'局域网')
+        latest=self.history(token='latest')['meta']
+        self.assertEqual(latest['source'],'局域网')
+        for token in [None,original['token'],'latest']:
+            with self.assertRaises(ValueError):
+                studio.handle(a,dict(action='undo',token=token))
+        self.assertEqual(len(self.history()['records']),2)
+        studio.undo(a,latest['token'])
+        with self.assertRaises(ValueError):studio.undo(a,latest['token'])
+        self.assertEqual(self.history(token='latest')['meta'],original)
+        studio.undo(a,original['token'])
+        self.assertNotEqual(original['token'],self.change('rating',2)['token'])
+
+    def test_history_stale_field_preserve_others(self):
+        import studio
+        a=self.app
+        k=next(iter(a.INDEX))
+        token=self.change('note','one')['token']
+        with catalog.connect(a.DATA) as db:studio.assign(db,{k:dict(note='two',rating=5)})
+        with self.assertRaises(ValueError):studio.undo(a,token)
+        with catalog.connect(a.DATA) as db:studio.assign(db,{k:dict(note='one',rating=5)})
+        studio.undo(a,token)
+        self.assertEqual(a.INDEX[k]['notes'],{'rating':5})
+        change=self.change('reject',True)
+        self.src.unlink()
+        with self.assertRaises(ValueError):studio.undo(a,change['token'])
+        self.assertEqual(self.history()['records'],[change])
+
+    def test_history_legacy_and_cap(self):
+        import studio
+        with catalog.connect(self.data) as db:
+            db.execute("INSERT INTO undo(kind,body) VALUES('修改1项','{}')")
+        preview=self.history(token='latest')
+        self.assertIn('旧版',preview['reason'])
+        with self.assertRaises(ValueError):studio.undo(self.app,preview['meta']['token'])
+        for i in range(101):self.change('note',str(i))
+        rows=self.history()['records']
+        self.assertEqual(len(rows),100)
+        self.assertEqual(len({r['token'] for r in rows}),100)
+
+    def test_history_settings(self):
+        import studio
+        for op,params in [('smart',dict(title='旅行',filter={'query':'湖畔'})),
+                          ('preferences',dict(start='2020-01-01',end='2021-01-01'))]:
+            req=dict(action=op,**params)
+            change=studio.handle(self.app,req)['change']
+            self.assertTrue(self.history(token='latest')['items'])
+            self.assertIsNone(studio.handle(self.app,req)['change'])
+            studio.undo(self.app,change['token'])
+            self.assertFalse(self.history()['records'])
+
+    def prepare_cleanup(self):
+        import studio,album_batch
+        a=self.app
+        other=self.src.with_name('two.jpg')
+        other.write_bytes(self.src.read_bytes())
+        a.scan()
+        keep=next(k for k,x in a.INDEX.items() if x['name']==self.src.name)
+        copy=next(k for k in a.INDEX if k!=keep)
+        versions={k:x['version'] for k,x in a.INDEX.items()}
+        a.set_favorites(dict(ids=[copy],versions=versions,value=True))
+        change=studio.handle(a,dict(action='dedup',ids=[keep,copy],versions=versions,keep=keep,confirm='TRASH_COPIES'))['change']
+        self.assertEqual(self.history(token='latest')['total'],2)
+        trash=a.TRASH/album_batch.trash_entries(a.TRASH)[0]['trashId']/'原文件'
+        return other,trash,change
+
+    def test_history_restore_missing(self):
+        import studio
+        other,trash,change=self.prepare_cleanup()
+        trash.unlink()
+        with self.assertRaises(ValueError):studio.undo(self.app,change['token'])
+        self.assertFalse(other.exists())
+        self.assertEqual(self.history()['records'],[change])
+
+    def test_history_restore_conflict_and_compensation(self):
+        import studio
+        other,trash,change=self.prepare_cleanup()
+        other.write_bytes(b'conflict')
+        with self.assertRaises(ValueError):studio.undo(self.app,change['token'])
+        self.assertEqual(other.read_bytes(),b'conflict')
+        other.unlink()
+        with patch.object(self.app,'save_json',side_effect=OSError('disk full')):
+            with self.assertRaises(ValueError):studio.undo(self.app,change['token'])
+        self.assertTrue(trash.is_file())
+        self.assertFalse(other.exists())
+        self.assertEqual(self.history()['records'],[change])
+        studio.undo(self.app,change['token'])
+        self.assertEqual(other.read_bytes(),self.src.read_bytes())
+        self.assertEqual(self.history()['records'],[])
+
+    def test_history_resume_interrupted_restore(self):
+        import studio,album_batch
+        other,trash,change=self.prepare_cleanup()
+        a=self.app
+        with catalog.connect(a.DATA) as db:
+            seq,raw=db.execute('SELECT seq,body FROM undo ORDER BY seq DESC LIMIT 1').fetchone()
+            value=json.loads(raw)
+            value['recovering']=True
+            db.execute('UPDATE undo SET body=? WHERE seq=?',(catalog.encode(value),seq))
+        rid=trash.parent.name
+        album_batch.run(a.batch_context(),'restore',dict(ids=[rid],versions={rid:value['cleanup']['copies'][rid]['trashVersion']}))
+        self.app=self.open(self.root,self.data)
+        self.assertIn('未完成',self.history(token='latest')['effect'])
+        studio.undo(self.app,change['token'])
+        self.assertEqual(other.read_bytes(),self.src.read_bytes())
+        self.assertFalse(self.history()['records'])
+        self.assertEqual(len(self.app.favorite_ids()),1)
+
+    def test_history_smart_preserves_other_rules(self):
+        import studio
+        a=self.app
+        title='周末'
+        change=studio.handle(a,dict(action='smart',title=title,filter=dict(query='海')))['change']
+        with catalog.connect(self.data) as db:
+            rules=catalog.setting(db,'smart')
+            rules['added']=dict(query='雪')
+            catalog.put(db,'smart',rules)
+        studio.undo(a,change['token'])
+        with catalog.connect(self.data) as db:
+            self.assertEqual(catalog.setting(db,'smart'),{'added':dict(query='雪')})

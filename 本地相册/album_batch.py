@@ -207,7 +207,7 @@ class Entry:
             self.folder.rmdir()
 
 
-def run(app, op, body):
+def run(app, op, body, *, on_finish=None):
     ids = keys(body)
     expected = require_versions(body, ids)
     album = None
@@ -244,6 +244,9 @@ def run(app, op, body):
                 entry.execute(app)
             for entry in plan:
                 entry.finish()
+            # Keep the file pins and rollback plan alive until metadata commits.
+            if on_finish is not None:
+                on_finish()
         except Exception as error:
             failed = entry.key
             incomplete = []

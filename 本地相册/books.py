@@ -54,9 +54,16 @@ def add(app,changes,source='电脑'):
                     before[k]=note.copy()
                     note['albums']=prior+sorted(new-set(prior))
                     edits[k]=note
+            change=None
             if touched or edits:
-                studio.remember(db,'同步手机相册' if source!='电脑' else '加入相册' if edits else '新建相册',
-                                dict(notes=before,books=sorted(names)))
+                label='同步手机相册' if source!='电脑' else '加入相册' if edits else '新建相册'
+                affected=titles-names
+                for k,note in edits.items():
+                    affected.update(set(note['albums'])-set(before[k].get('albums',[])))
+                summary=label+'「'+studio.history.short(sorted(affected))+'」'
+                if edits:summary+=f' · {len(edits)} 项'
+                change=studio.history.record(db,app,summary,before,edits,source=source,
+                    settings={'books':[sorted(names),sorted(names|titles)]})
                 studio.assign(db,edits)
             if source!='电脑':
                 catalog.put(db,'lastBookSync',dict(source=source,time=datetime.now().strftime('%Y-%m-%d %H:%M')))
@@ -65,4 +72,4 @@ def add(app,changes,source='电脑'):
             else:
                 # A one-off USB sync process has no desktop engine.
                 app.INDEX=catalog.effective(app.DATA,catalog.prior(app.DATA))
-        return dict(ok=True,changed=len(edits))
+        return dict(ok=True,changed=len(edits),**(dict(change=change) if source=="电脑" else {}))

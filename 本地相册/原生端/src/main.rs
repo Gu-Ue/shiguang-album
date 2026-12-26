@@ -18,6 +18,7 @@ mod slides;
 mod panels;
 mod ui;
 mod work;
+mod history;
 mod aurora;
 mod motion;
 mod viewer;
@@ -382,6 +383,7 @@ struct App {
     dialog: Dialog,
     work: work::Tools,
     msg: String,
+    history: history::History,
     until: Instant,
     busy: String,
     last: Instant,
@@ -521,6 +523,7 @@ impl App {
             dialog: Default::default(),
             work: Default::default(),
             msg: empty(),
+            history: Default::default(),
             until: now,
             busy: empty(),
             last: now,
@@ -847,6 +850,10 @@ impl App {
             let v = match res {
                 Ok(v) => v,
                 Err(err) => {
+                    if op == "studio" && self.dialog.kind == "最近操作" && busy {
+                        self.history.failed(err);
+                        continue;
+                    }
                     if self.ready || busy {
                         self.say(err)
                     }

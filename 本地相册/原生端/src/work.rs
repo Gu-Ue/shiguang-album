@@ -125,7 +125,8 @@ fn unfiled(r: &Value) -> bool {
 pub fn panel(name: &str) -> bool {
     matches!(
         name,
-        "新建相册"
+        "最近操作"
+            | "新建相册"
             | "加入相册"
             | "标签与备注"
             | "改日期"
@@ -215,6 +216,9 @@ impl App {
     pub fn work_response(&mut self, mut v: Value) {
         let op = st(&v["operation"]);
         match op.as_str() {
+            "history" => {
+                if self.dialog.kind == "最近操作" {self.history.loaded(v);}
+            }
             "overview" => {
                 self.work.choices = arr(&v["bookNames"]).iter().map(st).collect();
                 self.work.tags.clear();
@@ -365,20 +369,27 @@ impl App {
                 if self.mode == People {
                     self.client.get("people");
                 }
+                if v["change"]["token"].is_string() {
+                    self.until = Instant::now();
+                    self.history.notify(&v["change"]);
+                    return;
+                }
+                if op=="undo"{
+                    self.say(format!("已撤销 · {}",st(&v["undone"])));
+                    return;
+                }
+                if v.get("change").is_some(){
+                    self.history = Default::default();
+                    self.say("没有实际变化，未新增记录");
+                    return;
+                }
                 self.say(match op.as_str() {
-                    "undo" => "已撤销上一次整理",
                     "dedup" => "已合并收藏和相册，原件移入电脑回收站，可撤销",
                     "smart" => "智能相册已更新",
                     "book" => "已保存相册，原件位置不变",
                     _ => "已保存修改",
                 });
             }
-        }
-    }
-    pub fn work_undo(&mut self, u: &mut Ui) {
-        let desc = st(&self.work.info["undo"]);
-        if !desc.is_empty() && u.button(format!("撤销 · {desc}")).clicked() {
-            self.work_call(json!({"action":"undo"}));
         }
     }
     pub fn work_header(&mut self, u: &mut Ui) {
@@ -424,7 +435,7 @@ impl App {
                         self.work_open(text);
                     }
                 }
-                self.work_undo(u);
+
             });
             if !self.work.choices.is_empty()
                 || self.work.info["smart"]
@@ -521,11 +532,9 @@ impl App {
                         self.dialog.text = self.work.scope.clone();
                     }
                 }
-                self.work_undo(u);
+
             });
             self.section_guide(u);
-        } else if self.mode == All && !self.selecting && !st(&self.work.info["undo"]).is_empty() {
-            self.work_undo(u);
         }
     }
 
@@ -536,6 +545,7 @@ impl App {
         u.spacing_mut().item_spacing.y = 9.;
         let count = self.dialog.ids.len();
         match k {
+            "最近操作" => self.history_panel(u),
             "新建相册" | "加入相册" => {
                 if k == "加入相册" {
                     u.label(format!("已选 {count} 项 · 可重复加入不同相册"));
@@ -966,7 +976,7 @@ impl App {
             }else{
                 u.weak(if events{"本机自动精选 · 每组最多 12 张，成册后原件不动"}else{"本机自动分组 · 优先保留收藏和清晰的照片，连拍只供比较"});
             }
-            if !events {self.work_undo(u);}
+
         });
         if self.work.groups.is_null(){
             if waiting{u.spinner();u.weak("正在读取本机分组…");}

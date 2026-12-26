@@ -612,7 +612,9 @@ impl App {
                     }
                 });
         }
+        self.history_keys(c);
         self.panels(c);
+        self.history_notice(c);
         if !maxim {
             if let Some(p) = c.pointer_hover_pos() {
                 let screen = c.screen_rect();
