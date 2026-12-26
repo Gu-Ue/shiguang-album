@@ -1087,7 +1087,7 @@ impl App {
                 if !self.selection.is_empty() {
                     let free = !ui.ctx().wants_keyboard_input() && self.dialog.kind.is_empty()
                         && self.tour == 0 && !ui.ctx().memory(|m| m.any_popup_open());
-                    if self.page_visible("AI 助手") && ui.button("交给 AI").clicked() {
+                    if self.page_visible("AI 助手") && ui.button("AI 选片").clicked() {
                         self.assistant_scope(true);
                         return;
                     }

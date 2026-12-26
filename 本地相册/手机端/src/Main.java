@@ -544,9 +544,11 @@ public class Main extends Activity {
   ((Motion.Dock)filters).select(Math.max(0,current),build);
   if(aurora&&light!=null&&!build&&deck.mainGrid())light.flash();
   heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?"画面搜索":tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
-  extra.setVisibility(tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
+  boolean scopedAssistant=tab==1||tab==4&&resultTitle.startsWith("相册 · ");
+  extra.setVisibility(scopedAssistant||tab==0||tab==2||tab>=5?View.VISIBLE:View.GONE);
   extra.setText(tab==6?"疑似证件":tab==5?"全部保留":tab==0&&vault.pref.getBoolean("hideShots",false)?"已筛选 ▾":"筛选 ▾");
-  extra.setOnClickListener(v->{if(tab==5||tab==6)go(tab==6?5:6);else collections();});
+  if(scopedAssistant)extra.setText("AI 选片");
+  extra.setOnClickListener(v->{if(scopedAssistant)AlbumAssistant.open(this,"album");else if(tab==5||tab==6)go(tab==6?5:6);else collections();});
  }
  void toolRow(LinearLayout box,String title,Runnable fn){
   LinearLayout r=row(false);pad(r,16,11);r.setMinimumHeight(dp(54));
@@ -836,6 +838,8 @@ public class Main extends Activity {
   selectionTop.addView(button("取消",false,this::stopSelection));
   selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);selectionCount.setSingleLine();selectionCount.setEllipsize(TextUtils.TruncateAt.END);add(selectionTop,selectionCount,0,-2,1,1);
   allButton=button("全选",false,()->{List<String> tags=new ArrayList<>();for(Vault.Item x:shown)tags.add(x.tag);selection.all(tags);refreshSelection();});
+  TextView assistantPick=button("AI 选片",false,()->AlbumAssistant.open(this,"selected"));
+  pad(assistantPick,5,8);selectionTop.addView(assistantPick);
   selectionTop.addView(allButton);deck.timeline.addView(selectionTop);
   find=row(true);pad(find,13,0);find.setVisibility(View.GONE);
   LinearLayout queryBar=row(false);find.addView(queryBar);
@@ -915,7 +919,7 @@ public class Main extends Activity {
   add(selectionBottom,addBook,0,dp(50),1,2);
   removeKeep=button("取消保留",false,()->changeKeep(false));add(selectionBottom,removeKeep,0,dp(50),1,2);
   addKeep=button("添加保留",true,()->changeKeep(true));add(selectionBottom,addKeep,0,dp(50),1,2);
-  for(TextView action:new TextView[]{addBook,removeKeep,addKeep}){
+  for(TextView action:new TextView[]{addBook,assistantPick,removeKeep,addKeep}){
    pad(action,2,2);action.setSingleLine();
    action.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,TypedValue.COMPLEX_UNIT_SP);
   }
@@ -1691,6 +1695,10 @@ public class Main extends Activity {
   List<String> visible=new ArrayList<>(all);
   LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);body.setBackgroundColor(bg);
   homeTitle(body,"我的相册");
+  LinearLayout assistantRow=row(false);
+  add(assistantRow,button("AI 助手",true,()->AlbumAssistant.open(this,"resume")),0,-2,1,3);
+  add(assistantRow,button("一句话成册",false,()->AlbumAssistant.open(this,"all")),0,-2,1,3);
+  body.addView(assistantRow);AlbumAssistant.card(this,body);
   Books manager=new Books(this);
   Map<String,List<String>> books=new LinkedHashMap<>();
   for(Map.Entry<String,Set<String>> e:manager.all().entrySet())books.put("相册 · "+e.getKey(),new ArrayList<>(e.getValue()));

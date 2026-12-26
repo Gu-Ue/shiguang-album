@@ -23,6 +23,8 @@ struct Form {
     base: String,
     model: String,
     key: String,
+    actor: String,
+    preset: bool,
     anonymous: bool,
     confirm_key: bool,
     responses: bool,
@@ -36,6 +38,8 @@ impl Form {
             base: st(&row["base"]),
             model: st(&row["model"]),
             key: String::new(),
+            actor: String::new(),
+            preset: false,
             anonymous: flag(&row["anonymous"]),
             confirm_key: false,
             responses: row["protocol"] == "responses",
@@ -48,7 +52,11 @@ impl Form {
         } else {
             "编辑连接"
         });
-        u.label("支持兼容的文字接口。保存不会访问服务，地址变更需重新填写凭据。");
+        u.label("支持文字、工具调用与选定小图。保存不会访问服务，地址变更需重新填写凭据。");
+        if self.preset {
+            u.strong("个人预设已填好。只需输入新密钥，再保存连接。");
+        }
+        let old_base = self.base.clone();
         for (label, field, hint) in [
             ("服务名称", &mut self.name, "例如  个人服务器"),
             (
@@ -65,6 +73,12 @@ impl Form {
                     .desired_width(540.)
                     .char_limit(2048),
             );
+        }
+        if old_base != self.base {
+            self.actor.clear();
+            self.key.clear();
+            self.preset = false;
+            self.confirm_key = false;
         }
         u.horizontal_wrapped(|u| {
             u.selectable_value(&mut self.responses, false, "Chat Completions");
@@ -85,9 +99,15 @@ impl Form {
                     .hint_text("密钥仅在电脑加密保存，编辑时请重新输入"),
             );
         }
-        u.weak(
-            "远端需要 HTTPS。本机可用 http://127.0.0.1 加端口。暂不支持自定义请求头和图片接口。",
+        u.strong("附加请求头 · x-openai-actor-authorization");
+        u.add(
+            TextEdit::singleline(&mut self.actor)
+                .password(true)
+                .desired_width(540.)
+                .char_limit(128)
+                .hint_text("可选，编辑时请重新输入"),
         );
+        u.weak("远端需要 HTTPS。本机可用 http://127.0.0.1 加端口。");
         if !self.id.is_empty() && !self.anonymous {
             u.checkbox(
                 &mut self.confirm_key,
@@ -97,7 +117,7 @@ impl Form {
         if u.add(primary(u, "保存连接", false)).clicked() {
             return Some(
                 json!({"action":"save","id":self.id,"confirmKey":self.confirm_key,"config":{
-                "name":self.name,"base":self.base,"model":self.model,"key":self.key,
+                "name":self.name,"base":self.base,"model":self.model,"key":self.key,"actor":self.actor,
                 "protocol":if self.responses {"responses"} else {"chat"},"anonymous":self.anonymous}}),
             );
         }
@@ -122,6 +142,12 @@ pub(super) struct Desk {
     note: String,
     delete: String,
     agreed: bool,
+    pictures: Vec<String>,
+    previews: Vec<TextureHandle>,
+    consent: bool,
+    grant: String,
+    ideas_revision: Option<Value>,
+    idea: Value,
     budget: String,
     cap: String,
     saving: Option<Instant>,
@@ -157,6 +183,8 @@ impl Desk {
     }
     fn switch(&mut self, scene: Scene) {
         self.scene = scene;
+        self.previews.clear();
+        self.consent = false;
         self.delete.clear();
         self.agreed = false;
         self.budget.clear();
@@ -223,15 +251,18 @@ impl Desk {
         };
         let job = self.pending.take().unwrap();
         if job.stopped {
-            self.note = "已停止。已发出的请求可能仍会计费。".into();
             self.state["review"] = Value::Null;
-            self.scene = Scene::Chat;
+            self.switch(Scene::Chat);
+            self.note = "已停止。已发出的请求可能仍会计费。".into();
             return false;
         }
         match result {
             Err(err) => {
                 if job.action == "approve" {
                     self.switch(Scene::Chat);
+                }
+                if matches!(job.action.as_str(), "ideas" | "ignore") {
+                    return false;
                 }
                 if job.action == "open" {
                     self.scope = None;
@@ -245,9 +276,13 @@ impl Desk {
                     err
                 };
             }
-            Ok(value) => {
-                self.loaded = true;
+            Ok(mut value) => {
                 let action = job.action.as_str();
+                if matches!(action, "ideas" | "ignore") {
+                    self.idea = value["ideas"][0].clone();
+                    return false;
+                }
+                self.loaded = true;
                 if action == "draft" {
                     self.state["chat"]["draft"] = value["chat"]["draft"].clone();
                     self.state["sessions"] = value["sessions"].clone();
@@ -257,21 +292,75 @@ impl Desk {
                 if self.draft == job.text || sid_changed {
                     self.draft = st(&value["chat"]["draft"]);
                 }
-                if sid_changed || action == "confirm" || action == "omit" || self.album.is_empty() {
+                if sid_changed
+                    || matches!(
+                        action,
+                        "ask"
+                            | "exclude"
+                            | "chat"
+                            | "approve"
+                            | "import_proposal"
+                            | "confirm_favorites"
+                    )
+                {
+                    self.pictures.clear();
+                }
+                if action == "grant" {
+                    self.grant = st(&value["grant"]);
+                    value["grant"] = Value::Null;
+                }
+                if sid_changed
+                    || matches!(
+                        action,
+                        "ask"
+                            | "chat"
+                            | "omit"
+                            | "revoke"
+                            | "exclude"
+                            | "import_proposal"
+                            | "confirm"
+                            | "confirm_favorites"
+                    )
+                {
+                    self.grant.clear();
+                }
+                if sid_changed
+                    || matches!(
+                        action,
+                        "chat" | "approve" | "keep_results" | "ask" | "import_proposal"
+                    )
+                    || action == "confirm"
+                    || action == "omit"
+                    || self.album.is_empty()
+                {
                     self.album = st(&value["chat"]["title"]);
                 }
-                self.jump = matches!(action, "ask" | "new" | "resume" | "open" | "select");
+                self.jump = matches!(
+                    action,
+                    "chat"
+                        | "approve"
+                        | "keep_results"
+                        | "import_proposal"
+                        | "ask"
+                        | "new"
+                        | "resume"
+                        | "open"
+                        | "select"
+                );
                 if action == "cancel_review" {
                     self.state = value;
                     return true;
                 }
                 self.switch(match action {
-                    "save" | "remove" | "disable" => Scene::Connections,
+                    _ if value["review"].is_object() => Scene::Review,
+                    "grant" | "revoke" | "save" | "remove" | "disable" => Scene::Connections,
                     "prepare" => Scene::Review,
                     "approve" if value["note"].is_string() => Scene::Connections,
                     _ => Scene::Chat,
                 });
                 self.note = match action {
+                    "grant" => "已开启 10 分钟授权。展开「外部 MCP 客户端」复制临时令牌。".into(),
+                    "revoke" => "已撤销临时授权".into(),
                     "save" => "连接已保存。选择「使用」后可测试文字。".into(),
                     "select" => "已切换。旧对话不会自动发送。".into(),
                     _ => st(&value["note"]),
@@ -321,10 +410,29 @@ impl Desk {
                 }
                 Scene::Connections=>{
                     u.heading("模型连接");
-                    u.label("本机筛选随时可用。只有核对并确认后，才会发送本次文字。切换连接会新开对话。");
+                    u.label("本机筛选随时可用。每次外发都要核对并确认。切换连接会新开对话。");
                     u.horizontal_wrapped(|u|{
                         if u.add(primary(u,"新增自定义连接",false)).clicked(){self.switch(Scene::Edit);}
+                        if let Some((base,model))=option_env!("ALBUM_PRESET_URL").zip(option_env!("ALBUM_PRESET_MODEL")){
+                            if u.button(format!("个人预设 · {model}")).clicked(){
+                                self.switch(Scene::Edit);
+                                self.form.preset=true;
+                                self.form.base=base.into();
+                                self.form.name="个人模型".into();
+                                self.form.model=model.into();
+                                self.form.responses=true;
+                                self.form.actor=option_env!("ALBUM_PRESET_ACTOR").unwrap_or_default().into();
+                            }
+                        }
                         if u.button("只用本机").clicked(){cmd=Some(json!({"action":"select"}));}
+                    });
+                    u.collapsing("外部 MCP 客户端 · 仅限可信的本机程序",|u|{
+                        u.label("允许程序读取当前范围内的脱敏统计、主题和候选，并提出草稿。它可能将这些信息转交其他服务。令牌仅在本机有效，10 分钟后过期。请勿发给他人。");
+                        if u.button("启用 MCP · 10 分钟").clicked(){cmd=Some(json!({"action":"grant"}));}
+                        if !self.grant.is_empty() && u.button("复制临时令牌").clicked(){u.ctx().copy_text(self.grant.clone());}
+                        u.weak("使用 python -B assistant_mcp.py 启动标准输入输出桥，临时环境变量 SHIGUANG_MCP_TOKEN。");
+                        if u.button("接收草稿并复核").clicked(){cmd=Some(json!({"action":"import_proposal"}));}
+                        if u.button("撤销授权").clicked(){cmd=Some(json!({"action":"revoke"}));}
                     });
                     for r in arr(&data["connections"]){
                         u.separator();
@@ -338,8 +446,10 @@ impl Desk {
                                 if flag(&r["enabled"]) {
                                     if !active || data["chat"]["provider"]!=r["id"] {
                                         if u.button("使用").clicked(){cmd=Some(json!({"action":"select","id":id}));}
-                                    }else if u.button("测试文字").clicked(){
-                                        cmd=Some(json!({"action":"prepare","test":true}));
+                                    }else{
+                                        if u.button("测试文字").clicked(){cmd=Some(json!({"action":"prepare","test":true}));}
+                                        if u.button("测试工具").clicked(){cmd=Some(json!({"action":"probe","kind":"tools"}));}
+                                        if u.button("测试看图").clicked(){cmd=Some(json!({"action":"probe","kind":"image"}));}
                                     }
                                     if u.button("禁用").clicked(){cmd=Some(json!({"action":"disable","id":id}));}
                                 }
@@ -355,33 +465,59 @@ impl Desk {
                 Scene::Edit=>cmd=self.form.draw(u),
                 Scene::Review=>{
                     let r=&data["review"];
-                    u.heading(if flag(&r["test"]){"测试连接 · 合成文字"}else{"发送前核对 · 选片与命名"});
+                    u.heading(if flag(&r["probe"]){"测试连接 · 仅使用合成样本"}else if flag(&r["test"]){"测试连接 · 合成文字"}else if flag(&r["chat"]){"发送前核对 · 对话"}else{"发送前核对 · 选片与命名"});
                     u.label(st(&r["url"]));
-                    u.label(format!("{} 项  ·  仅发下方文字，不含图片或对话记录",n(&r["count"])));
+                    if !flag(&r["chat"]){u.label(st(&r["model"]));}
+                    if flag(&r["hasResults"]) {
+                        u.weak(st(&r["summary"]));
+                        if u.button("只在本机查看结果，不回传").clicked(){
+                            cmd=Some(json!({"action":"keep_results","ticket":r["ticket"]}));
+                        }
+                    }
+                    let pics=arr(&r["pictures"]);
+                    if flag(&r["chat"]){
+                        u.strong(format!("{} · {} · {} 张小图",st(&r["model"]),st(&r["purpose"]),pics.len()));
+                        if !pics.is_empty(){
+                            if self.previews.is_empty(){
+                                for p in pics{
+                                    let bytes:Option<Vec<u8>>=p.as_str().unwrap_or_default().as_bytes().chunks_exact(2)
+                                        .map(|x|u8::from_str_radix(std::str::from_utf8(x).ok()?,16).ok()).collect();
+                                    if let Some(im)=bytes.and_then(|b|image::load_from_memory(&b).ok()){
+                                        let size=[im.width() as usize,im.height() as usize];
+                                        self.previews.push(u.ctx().load_texture("approval",ColorImage::from_rgba_unmultiplied(size,im.to_rgba8().as_raw()),TextureOptions::LINEAR));
+                                    }
+                                }
+                            }
+                            for im in &self.previews{u.add(egui::Image::new(im).max_width(u.available_width()));}
+                            u.checkbox(&mut self.consent,"仅允许本次发送以上小图，图中可能仍能辨认人脸和文字");
+                        }
+                    }else{u.label(format!("{} 项  ·  仅发下方文字，不含图片或对话记录",n(&r["count"])));}
                     u.label("主题仍可能透露隐私。服务可能保留请求。");
                     Frame::group(u.style()).show(u,|u|{
                         u.add(Label::new(st(&r["text"])).wrap().selectable(true));
                     });
+                    if flag(&r["probe"]){u.weak("测试只需一次请求，不会读取图库内容或携带对话。");}
                     u.strong(st(&r["cost"]));
                     let chat=&data["chat"];
-                    u.label(format!("本对话已调用 {} / {} 次，已预留 {} 分。输出上限 512 tokens。",n(&chat["calls"]),n(&data["maxCalls"]),n(&chat["reserved"])));
-                    u.label("金额单位为人民币分。请按服务端保证的单次上限预留，免费填 0。无法确定时请取消。提交后即使超时也会扣减本地预算，实际账单由服务端决定。");
                     let mut changed=false;
+                    if !flag(&r["local"]){u.label(format!("本对话已调用 {} / {} 次，已预留 {} 分。输出上限 512 tokens。",n(&chat["calls"]),n(&data["maxCalls"]),n(&chat["reserved"])));
+                    u.label("金额单位为人民币分。请按服务端保证的单次上限预留，免费填 0。无法确定时请取消。提交后即使超时也会扣减本地预算，实际账单由服务端决定。");
                     u.horizontal_wrapped(|u|{
                         u.label("对话预算");
                         changed|=u.add_enabled(chat["budget"].is_null(),TextEdit::singleline(&mut self.budget).desired_width(72.).char_limit(7)).changed();
                         u.label("单次上限");
                         changed|=u.add(TextEdit::singleline(&mut self.cap).desired_width(72.).char_limit(7)).changed();
                     });
+                    }
                     if changed{self.agreed=false;}
-                    let budget=self.budget.parse::<u32>().ok();
-                    let cap=self.cap.parse::<u32>().ok();
+                    let budget=if flag(&r["local"]){Some(0)}else{self.budget.parse::<u32>().ok()};
+                    let cap=if flag(&r["local"]){Some(0)}else{self.cap.parse::<u32>().ok()};
                     let fits=budget.zip(cap).is_some_and(|(b,v)|b<=1_000_000 && v as usize+n(&chat["reserved"])<=b as usize);
                     if !fits {u.weak("请填写两项金额，单次上限不能超过剩余预算。");}
-                    u.checkbox(&mut self.agreed,"我已核对目的地、内容和服务端的费用上限");
+                    u.checkbox(&mut self.agreed,if flag(&r["local"]){"我已核对本次内容"}else{"我已核对目的地、内容和服务端的费用上限"});
                     u.horizontal_wrapped(|u|{
-                        if u.add_enabled(self.agreed && fits,primary(u,"仅发送这一次",false)).clicked(){
-                            cmd=Some(json!({"action":"approve","ticket":r["ticket"],"agree":true,"cap":cap,"budget":budget}));
+                        if u.add_enabled(self.agreed && fits && (pics.is_empty() || self.consent && pics.len()==self.previews.len()),primary(u,"仅发送这一次",false)).clicked(){
+                            cmd=Some(json!({"action":"approve","ticket":r["ticket"],"agree":true,"imageConsent":self.consent,"cap":cap,"budget":budget}));
                             self.agreed=false;
                         }
                         if u.button("取消").clicked(){self.switch(Scene::Chat);}
@@ -418,12 +554,14 @@ impl Desk {
         let omitted = arr(&chat["omitted"]);
         let saved = !st(&chat["saved"]).is_empty();
         let confirm = self.scene == Scene::Confirm;
+        let star = chat["proposal"] == "favorites";
         let chosen: Vec<_> = rows
             .iter()
             .filter(|r| !omitted.contains(&r["id"]))
             .map(|r| st(&r["id"]))
             .collect();
         let can_use = self.active().is_some_and(|a| chat["provider"] == a["id"]);
+        let connected = can_use || flag(&data["localModel"]) && st(&chat["provider"]).is_empty();
         let room = u.available_height();
         let bottom = if confirm {
             88.
@@ -440,11 +578,13 @@ impl Desk {
             .auto_shrink([false,false]).max_height((room-bottom).max(64.)).show(u,|u|{
             u.set_width(u.available_width());
             if confirm{
-                u.heading(format!("核对入册照片  ·  {} 张",chosen.len()));
-                u.label("只创建虚拟相册，原件留在原处。手机需连接电脑更新预览。");
+                if star{u.heading(format!("核对收藏 · {} 张",chosen.len()));}else{u.heading(format!("核对入册照片  ·  {} 张",chosen.len()));
+                u.label("只创建虚拟相册，原件留在原处。手机需连接电脑更新预览。");}
             }else if arr(&chat["turns"]).is_empty(){
                 u.add_space(10.);
-                u.label(RichText::new("想把哪些照片放在一起？").size(21.).strong());
+                if connected{u.label("试试「统计收藏」「找去年日落并拟个相册名」或「打开第 2 张」。外发和写入都需你确认。");}
+                else{u.strong("本机指令支持「统计照片」「列出相册」「打开第 2 张」「建册 海边时光」。自由聊天请先设置连接。");}
+                u.label(RichText::new("想聊点什么，或找哪些照片？").size(21.).strong());
                 u.label("先在本机按主题、年份和数量选片。可以接着说「只看去年」「排除截图」或「缩到 12 张」。");
                 u.add_space(6.);
                 u.horizontal_wrapped(|u|{
@@ -454,17 +594,21 @@ impl Desk {
                 });
                 u.add_space(9.);
                 u.weak("支持海边、日落、山景、城市、夜景、建筑、雪景、花卉、湖泊、海岛、草原、日出。画面近似结果请逐张核对。");
-                if !can_use && u.button("设置模型连接").clicked(){self.switch(Scene::Connections);}
+                if !connected && u.button("设置模型连接").clicked(){self.switch(Scene::Connections);}
             }else{
                 for turn in arr(&chat["turns"]){
                     Frame::new().inner_margin(9).corner_radius(12).fill(accent(u).gamma_multiply(0.12)).show(u,|u|{
                         u.add(Label::new(st(&turn["text"])).wrap());
                     });
-                    u.label(st(&turn["reply"]));
+                    let tools=arr(&turn["tools"]).iter().map(st).collect::<Vec<_>>();
+                    if !tools.is_empty(){u.weak(format!("已调用 · {}",tools.join(" → ")));}
+                    u.add(Label::new(st(&turn["reply"])).wrap().selectable(true));
+                    if !st(&turn["usage"]).is_empty(){u.weak(st(&turn["usage"]));}
+                    if !st(&turn["delta"]).is_empty(){u.weak(st(&turn["delta"]));}
                     u.add_space(5.);
                 }
                 let conditions=u.strong(st(&data["conditions"]));
-                if self.jump {conditions.scroll_to_me(Some(Align::Min));self.jump=false;}
+                if self.jump {conditions.scroll_to_me(Some(Align::Center));self.jump=false;}
                 if data["suggestion"].is_object() && !saved {
                     let proposal=&data["suggestion"];
                     u.label(format!("模型建议「{}」，选 {} 张。未送审的照片保持原选择。",st(&proposal["title"]),arr(&proposal["picks"]).len()));
@@ -499,6 +643,12 @@ impl Desk {
                                     if yes {next.retain(|v|v!=&r["id"]);}else{next.push(r["id"].clone());}
                                     cmd=Some(json!({"action":"omit","ids":next,"title":if self.album.trim().is_empty(){st(&chat["title"])}else{self.album.clone()}}));
                                 }
+                                if connected && yes {
+                                    let picked=self.pictures.contains(&id);
+                                    if u.add_enabled(picked||self.pictures.len()<3,Button::new(if picked{"取消看图"}else{"让模型看图"}).small()).clicked(){
+                                        if picked{self.pictures.retain(|x|x!=&id);}else{self.pictures.push(id.clone());}
+                                    }
+                                }
                                 if u.small_button("排除并补选").clicked(){cmd=Some(json!({"action":"exclude","id":id}));}
                             }
                         }));
@@ -514,22 +664,23 @@ impl Desk {
             ));
         } else if confirm {
             u.horizontal_wrapped(|u| {
-                u.label("相册名");
+                if !star{u.label("相册名");
                 u.add(
                     TextEdit::singleline(&mut self.album)
                         .char_limit(64)
                         .desired_width(206.),
                 );
+                }
                 if u.button("返回调整").clicked() {
                     self.switch(Scene::Chat);
                 }
                 if u.add_enabled(
-                    !self.album.trim().is_empty() && !chosen.is_empty(),
-                    primary(u, "确认成册", false),
+                    (star || !self.album.trim().is_empty()) && !chosen.is_empty(),
+                    primary(u, if star{"确认收藏"}else{"确认成册"}, false),
                 )
                 .clicked()
                 {
-                    cmd = Some(json!({"action":"confirm","ids":chosen,"title":self.album}));
+                    cmd = Some(json!({"action":if star{"confirm_favorites"}else{"confirm"},"ids":chosen,"title":self.album}));
                 }
             });
         } else {
@@ -537,13 +688,23 @@ impl Desk {
                 if !rows.is_empty() {
                     if u.add_enabled(
                         !chosen.is_empty(),
-                        Button::new(format!("核对成册 · {} 张", chosen.len())),
+                        Button::new(format!(
+                            "{} · {} 张",
+                            if star { "核对收藏" } else { "核对成册" },
+                            chosen.len()
+                        )),
                     )
                     .clicked()
                     {
                         self.switch(Scene::Confirm);
                     }
-                    if can_use && u.button("请模型复核文字").clicked() {
+                    if !self.pictures.is_empty() {
+                        if u.button(format!("清空待发小图 · {}", self.pictures.len()))
+                            .clicked()
+                        {
+                            self.pictures.clear();
+                        }
+                    } else if can_use && u.button("请模型复核文字").clicked() {
                         cmd = Some(json!({"action":"prepare"}));
                     }
                 } else {
@@ -553,21 +714,20 @@ impl Desk {
             u.horizontal(|u| {
                 let edit = u.add(
                     TextEdit::singleline(&mut self.draft)
-                        .hint_text("描述选片条件，回车发送")
+                        .hint_text("输入问题，回车发送")
                         .char_limit(1000)
-                        .desired_width((u.available_width() - 116.).max(50.)),
+                        .desired_width((u.available_width() - 196.).max(50.)),
                 );
                 if edit.changed() {
                     self.saving = Some(Instant::now());
                 }
                 let enter = edit.lost_focus() && u.input(|i| i.key_pressed(Key::Enter));
-                if (u
-                    .add_enabled(!self.draft.trim().is_empty(), primary(u, "本机选片", false))
-                    .clicked()
-                    || enter)
-                    && !self.draft.trim().is_empty()
-                {
+                let filled = !self.draft.trim().is_empty();
+                if u.add_enabled(filled, Button::new("本机选片")).clicked() {
                     cmd = Some(json!({"action":"ask","text":self.draft}));
+                }
+                if u.add_enabled(filled, primary(u, "发送", false)).clicked() || enter && filled {
+                    cmd = Some(json!({"action":"chat","text":self.draft,"pictures":self.pictures}));
                 }
             });
         }
@@ -585,7 +745,8 @@ impl Desk {
             if busy {
                 u.spinner();
                 if self.pending.as_ref().is_some_and(|j| {
-                    matches!(j.action.as_str(), "ask" | "exclude" | "approve") && !j.stopped
+                    matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
+                        && !j.stopped
                 }) && u.button("停止").clicked()
                 {
                     self.stop(token);
@@ -620,7 +781,11 @@ impl Desk {
         {
             format!("{} · {}", st(&r["name"]), st(&r["model"]))
         } else {
-            "仅本机 · 未连接模型".into()
+            if flag(&data["localModel"]) {
+                "本机模型".into()
+            } else {
+                "本机指令 · 未连接模型".into()
+            }
         };
         u.add(Label::new(format!("{}   /   {}", st(&data["chat"]["label"]), label)).truncate())
             .on_hover_text(label);
@@ -668,6 +833,39 @@ impl App {
         self.finish_selection();
         self.go(Assistant);
     }
+    pub(super) fn assistant_idea(&mut self, u: &mut Ui) {
+        if self.assistant.pending.is_some() || !self.album.is_empty() {
+            return;
+        }
+        if self.assistant.ideas_revision.as_ref() != Some(&self.revision) {
+            self.assistant.ideas_revision = Some(self.revision.clone());
+            self.assistant.idea = Value::Null;
+            self.assistant
+                .send(u.ctx(), &self.preview_token, json!({"action":"ideas"}));
+            return;
+        }
+        let idea = &self.assistant.idea;
+        if !idea.is_object() {
+            return;
+        }
+        let code = idea["code"].clone();
+        let label = format!(
+            "本机建议 · {} · {} 张",
+            st(&idea["title"]),
+            arr(&idea["ids"]).len()
+        );
+        if u.button(label).clicked() {
+            self.assistant.scope = Some(json!({"action":"new","idea":code}));
+            self.assistant.idea = Value::Null;
+            self.go(Assistant);
+        } else if u.small_button("忽略建议").clicked() {
+            self.assistant.send(
+                u.ctx(),
+                &self.preview_token,
+                json!({"action":"ignore","code":code}),
+            );
+        }
+    }
     pub(super) fn assistant_all(&mut self) {
         self.assistant.scope = Some(json!({"action":"new"}));
         self.go(Assistant);
@@ -676,6 +874,11 @@ impl App {
         if self.assistant.poll() {
             if self.mode == Assistant && self.view.is_none() {
                 self.filtered = self.assistant.indices(&self.index);
+                if let Some(id) = self.assistant.state["focus"].as_str() {
+                    if let Some(j) = self.filtered.iter().position(|&i| self.photos[i].id == id) {
+                        self.open(j, true);
+                    }
+                }
             }
             if flag(&self.assistant.state["created"]) {
                 self.client.get("library");
@@ -684,12 +887,9 @@ impl App {
         let here = self.mode == Assistant && self.ready;
         if !here && self.assistant.was_here {
             self.assistant.switch(Scene::Chat);
-            if self
-                .assistant
-                .pending
-                .as_ref()
-                .is_some_and(|j| matches!(j.action.as_str(), "ask" | "exclude" | "approve"))
-            {
+            if self.assistant.pending.as_ref().is_some_and(|j| {
+                matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
+            }) {
                 self.assistant.stop(&self.preview_token);
             }
         }

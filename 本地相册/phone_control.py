@@ -63,6 +63,9 @@ class Hub:
 
     def stop(self):
         if self.state:
+            if getattr(self.state,'assistant',None):
+                import assistant_mobile
+                assistant_mobile.revoke(self.state)
             self.state.sessions.stop()
             if self.state.sessions.jobs or self.state.audit.running:self.retired.append(self.state)
             self.state.tokens=[];self.state.code=''
@@ -177,6 +180,14 @@ class Hub:
                         self.state.received=0
                     self.state.upload_until=time.monotonic()+1800
                 else:self.state.books_allowed=True
+            elif action in ('assistant-on','assistant-off','assistant-remote'):
+                import assistant_mobile
+                if not self.state or self.usb_port or not standby.lan(self.host):
+                    raise ValueError('请先开启局域网无线连接')
+                assistant_mobile.revoke(self.state)
+                if action!='assistant-off':
+                    self.state.assistant=assistant_mobile.Access(b.app,self.state,body.get('device',''),
+                                                              action=='assistant-remote')
             elif action=='pause':
                 if self.state:
                     self.state.upload_until=0
@@ -207,7 +218,19 @@ class Hub:
             pending=catalog.pending_count(b.app.DATA,b.app.INDEX)
             choices=options()
             remote=next((addr for addr,_ in choices if b.overlay_ip(addr)),'')
-            return dict(wake=standby.panel(st.sessions if st else None),temporary=self.temporary,receive=max(0,int(getattr(st,'upload_until',0)-time.monotonic()+.99)),
+            access=getattr(st,'assistant',None)
+            assistant={}
+            if access:
+                if access.valid(st):
+                    assistant=dict(device=access.device,seconds=max(0,int(access.until-time.monotonic())),
+                                   remote=bool(access.config))
+                else:
+                    import assistant_mobile
+                    assistant_mobile.revoke(st)
+            owner=getattr(b.app,'_assistant',None)
+            chosen=next((r for r in owner.store.summaries() if r['active']),None) if owner else None
+            return dict(assistant=assistant,assistantModel=(chosen['url']+' · '+chosen['model'] if chosen else ''),
+                        wake=standby.panel(st.sessions if st else None),temporary=self.temporary,receive=max(0,int(getattr(st,'upload_until',0)-time.monotonic()+.99)),
                         receiving=getattr(st,'progress',''),albumSync=getattr(st,'books_allowed',False),
                         bookTime=getattr(st,'book_time',''),usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),
                         pin=st.code if seconds else '',seconds=seconds,last=st.last if st and st.last_seen else '',

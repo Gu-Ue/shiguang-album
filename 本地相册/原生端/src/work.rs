@@ -431,6 +431,7 @@ impl App {
                 if self.page_visible("AI 助手") && u.button("一句话成册").clicked() {
                     self.assistant_all();
                 }
+                if self.page_visible("AI 助手") {self.assistant_idea(u);}
                 if u.button("新建智能相册").clicked() {
                     self.dialog("保存智能相册");
                 }

@@ -52,6 +52,7 @@
 !/本地相册/手机端/src/Cleanup.java
 !/本地相册/手机端/src/KeepSelection.java
 !/本地相册/手机端/src/Main.java
+!/本地相册/手机端/src/AlbumAssistant.java
 !/本地相册/手机端/src/Appearance.java
 !/本地相册/手机端/AppearanceTest.java
 !/本地相册/手机端/src/MonthRail.java
@@ -114,6 +115,7 @@ devices.json
 !/本地相册/手机端/src/PromptCard.java
 !/本地相册/手机端/tests/
 !/本地相册/手机端/tests/PromptTest.java
+!/本地相册/手机端/tests/AssistantUiTest.java
 
 !/本地相册/部署/
 !/本地相册/部署/Setup.cmd

@@ -15,7 +15,7 @@ from assistant_connections import Connection, Connections, _protect, save_privat
 from assistant_selection import Candidate, Selection, TOPICS
 
 _INIT = Lock()
-MAX_CALLS = 3
+MAX_CALLS = 12
 
 
 def check(stop):
@@ -83,6 +83,13 @@ def calendar_filter(text, previous):
     return m, d, bool(months or days)
 
 
+def quality_stats(app,items):
+    with catalog.connect(app.DATA) as db:
+        stats = {h: json.loads(raw) for h, raw in db.execute("SELECT digest,body FROM analysis")}
+    stats = {k: stats[r['sha256']] for k, r in items.items() if r.get('sha256') in stats}
+    return stats
+
+
 def find(app, chat, stop):
     filters = chat['filters']
     topics = filters['topics']
@@ -102,11 +109,14 @@ def find(app, chat, stop):
              and (not filters['skip'] or not screenshot(r))
              and (not filters.get('month') or r.get('date', '')[5:7] == f"{filters['month']:02}")
              and (not filters.get('day') or r.get('date', '')[8:10] == f"{filters['day']:02}")}
-    visual = visual_hits(app, topics, items, stop) if items else {}
+    if filters.get('favorites'):
+        items={k:r for k,r in items.items() if k in favorites}
+    if filters.get('album') and not chat.get('resolved'):
+        keys=set(chat.get('album_members',[]))
+        items={k:r for k,r in items.items() if k in keys}
+    visual = visual_hits(app, topics or ([filters['keyword']] if filters.get('keyword') else []), items, stop) if items else {}
     check(stop)
-    with catalog.connect(app.DATA) as db:
-        stats = {h: json.loads(raw) for h, raw in db.execute("SELECT digest,body FROM analysis")}
-    stats = {k: stats[r['sha256']] for k, r in items.items() if r.get('sha256') in stats}
+    stats = quality_stats(app,items)
     groups = {}
     if filters['unique']:
         for i, group in enumerate(insights.clusters(items, stats, favorites)):
@@ -121,8 +131,11 @@ def find(app, chat, stop):
             check(stop)
         notes = r.get('notes', {})
         text = ' '.join([r.get('name', ''), r.get('album', ''), *notes.get('tags', []), *notes.get('albums', [])])
+        keyword = filters.get('keyword','').strip()
+        if keyword and keyword.casefold() not in text.casefold() and key not in visual:
+            continue
         tags = {t for t in TOPICS if t in text}
-        exact = set(topics) <= tags
+        exact = set(topics) <= tags and (not keyword or keyword.casefold() in text.casefold())
         if key in visual:
             tags.update(topics)
         elif not exact:
@@ -139,7 +152,7 @@ def find(app, chat, stop):
 
 
 def describe(f):
-    return ' · '.join([*f['topics'], *([str(f['year']) + ' 年'] if f['year'] else []),
+    return ' · '.join([*f['topics'], *([f['keyword']] if f.get('keyword') else []), *(['只看收藏'] if f.get('favorites') else []), *([f['album']] if f.get('album') else []), *([str(f['year']) + ' 年'] if f['year'] else []),
                        *([str(f['month']) + ' 月'] if f.get('month') else []),
                        *([str(f['day']) + ' 日'] if f.get('day') else []),
                        *(['排除截图'] if f['skip'] else []), *(['相似留一张'] if f['unique'] else []),
@@ -152,12 +165,21 @@ def fresh(label='全库', ids=None, provider=None):
 
 
 class Desk:
-    def __init__(self, app):
+    def __init__(self, app, mobile=''):
         self.app = app
+        self.guard=lambda:True
+        self.can_write=self.guard
+        self.mobile = mobile
+        self.turn = self.grant = None
         root = app.DATA / '助手'
         if root.resolve() != root:
             raise ValueError('请检查助手数据目录')
         root.mkdir(exist_ok=True)
+        if mobile:
+            root = root / ('phone-'+mobile)
+            if root.resolve()!=root:
+                raise ValueError('请检查手机助手目录')
+            root.mkdir(exist_ok=True)
         self.store = Connections(root / 'connections.bin')
         self.path = root / 'sessions.bin'
         self.chats = json.loads(_protect(self.path.read_bytes(), True)) if self.path.exists() else []
@@ -167,19 +189,58 @@ class Desk:
         self.stop = Event()
         self.review = None
 
+    def ideas(self, dismiss=None):
+        # Cached on the current index revision. Reuse event picks and existing
+        # quality scores, never start inference or a network request here.
+        import hashlib
+        app=self.app
+        path=self.path.with_name('ignored.bin')
+        if getattr(self,'_ideas_revision',None)!=app.REVISION or not hasattr(self,'_ideas'):
+            with app.LOCK:
+                if app.SCANNING or not app.READY:
+                    return []
+                rev=app.REVISION
+                docs=set(app.document_ids())
+                items={k:r for k,r in app.INDEX.items() if permitted(r,docs) and shareable(r) and r.get('date')}
+                stars=set(app.favorite_ids())
+            existing=[set(ids) for ids in books.snapshot(app).values()]
+            out=[]
+            for event in insights.events(app.DATA,items,quality_stats(app,items),stars):
+                ids=event['picks']
+                if len(ids)<3 or any(set(ids)<=s for s in existing):
+                    continue
+                title=event['name'][:48]
+                topics=[t for t in sorted(TOPICS) if sum(t in (items[k]['name']+' '+items[k]['album']+
+                        ' '.join(items[k].get('notes',{}).get('tags',[]))) for k in ids)>=2]
+                if topics:
+                    title+=' · '+'、'.join(topics[:2])
+                versions=sorted((k,items[k]['version']) for k in ids)
+                code=hashlib.sha256(json.dumps(versions).encode()).hexdigest()
+                out.append(dict(code=code,title=title,ids=ids))
+            self._ideas=out
+            self._ideas_revision=rev
+        hidden=json.loads(_protect(path.read_bytes(),True)) if path.exists() else []
+        if dismiss and any(x['code']==dismiss for x in self._ideas) and dismiss not in hidden:
+            save_private(path,hidden+[dismiss])
+            hidden.append(dismiss)
+        return [v for v in self._ideas if v['code'] not in hidden][:1]
+
     def view(self, **extra):
         chat = self.chats[0]
         summary = [{k: r[k] for k in ('sid', 'label', 'saved')} | dict(
             name=r['title'] or r['draft'][:32] or '新对话') for r in self.chats]
-        visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters')}
+        visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters','album_members')}
         visible['omitted'] = sorted(set(chat['omitted']) & {r['id'] for r in chat['rows']})
-        return dict(chat=visible,
+        import assistant_local
+        return dict(chat=visible,localModel=assistant_local.available(),
                     conditions=describe(chat['filters']) if chat['filters'] else '',
                     connections=self.store.summaries(), sessions=summary, maxCalls=MAX_CALLS, **extra)
 
     def commit(self, chats, **extra):
         if len(chats) > 40:
             raise ValueError('已有 40 个对话，请先删除不需要的对话')
+        if not self.guard():
+            raise ValueError("临时权限已失效")
         save_private(self.path, chats)
         self.chats = chats
         return self.view(**extra)
@@ -221,7 +282,22 @@ class Desk:
         review = self.store.prepare(selection.batch())
         self.review = (review, test, rows)
         return self.view(review=dict(url=review.url, text=review.text, ticket=review.ticket,
-                                     count=review.count, test=test, cost=review.cost))
+                                     count=review.count, test=test, cost=review.cost, model=self.store.current().model))
+
+    def charge(self,body):
+        chats=deepcopy(self.chats)
+        chat=chats[0]
+        if chat['calls']>=MAX_CALLS:
+            raise ValueError('本对话已达调用上限')
+        # The user supplies a provider-enforced upper bound in cents. Never infer prices.
+        budget, cap = body.get('budget'), body.get('cap')
+        if (type(budget) is not int or type(cap) is not int or not 0 <= cap <= budget <= 1_000_000
+                or chat['budget'] not in (None, budget) or chat['reserved'] + cap > budget):
+            raise ValueError('请核对单次费用上限和对话剩余预算')
+        chat['budget'] = budget
+        chat['reserved'] += cap
+        chat['calls'] += 1
+        self.commit(chats)  # Count even a timeout, never replay on restart.
 
     def approve(self, body, chats):
         chat = chats[0]
@@ -232,15 +308,7 @@ class Desk:
         if not test and self.candidates(chat, True) != rows:
             raise ValueError('候选变化，请重新预览')
         check(self.stop)
-        # The user supplies a provider-enforced upper bound in cents. Never infer prices.
-        budget, cap = body.get('budget'), body.get('cap')
-        if (type(budget) is not int or type(cap) is not int or not 0 <= cap <= budget <= 1_000_000
-                or chat['budget'] not in (None, budget) or chat['reserved'] + cap > budget):
-            raise ValueError('请核对单次费用上限和对话剩余预算')
-        chat['budget'] = budget
-        chat['reserved'] += cap
-        chat['calls'] += 1
-        self.commit(chats)  # Count even a timeout, never replay on restart.
+        self.charge(body)
         check(self.stop)
         proposal = self.store.approve(review, accept_unknown_cost=True)
         check(self.stop)
@@ -255,7 +323,7 @@ class Desk:
     def run(self, b):
         action = b['action']
         if action == 'stop':
-            self.review = None
+            self.review = self.turn = None
             self.stop.set()
             self.store.cancel()
             return dict(stopped=True)
@@ -268,24 +336,80 @@ class Desk:
             self.lock.release()
 
     def command(self, action, b):
+        if action in ('ideas','ignore'):
+            return self.view(ideas=self.ideas(b.get('code') if action=='ignore' else None))
         if action in ('open','cancel_review'):
-            self.review = None
+            self.review = self.turn = None
             self.store.cancel()
             return self.view()
         chats = deepcopy(self.chats)
         chat = chats[0]
         if b.get('sid') != chat['sid']:
             raise ValueError('对话已切换，请重新载入')
+        if action=='keep_results' and self.turn:
+            turn,self.turn=self.turn,None
+            return turn.keep(self,b)
         if action == 'approve':
+            if self.turn:
+                turn,self.turn=self.turn,None
+                return turn.approve(self,b)
             return self.approve(b, chats)
         self.store.cancel()
-        self.review = None
+        self.review = self.turn = None
+        if action in ('chat','confirm_favorites') and self.grant:
+            self.grant.server.stop.set()
+            self.grant=None
+        if action=='probe' and not self.mobile:
+            import assistant_chat
+            return assistant_chat.probe(self,b)
+        if action=='chat':
+            import assistant_chat
+            return assistant_chat.begin(self,b)
+        if action in ('grant','revoke','import_proposal') and not self.mobile:
+            from assistant_mcp import Grant
+            if action=='import_proposal':
+                session=self.grant
+                if not session or session.sid!=chat['sid'] or session.until<=__import__('time').monotonic():
+                    raise ValueError('临时连接已过期')
+                with session.lock:
+                    if not session.server.trace:
+                        raise ValueError('暂无工具结果')
+                    draft=session.server.chat
+                    for k in ('rows','filters','title','proposal','album_members'):
+                        chat[k]=deepcopy(draft.get(k,'')) if k=='proposal' else deepcopy(draft.get(k,[]))
+                    self.candidates(chat)
+                    chat['turns'].append(dict(text='接收本次 MCP 选片',reply='请核对本机候选，尚未写入。'))
+                self.grant=None
+                return self.commit(chats,focus=session.server.focus)
+            if action=='grant' and chat['saved']:
+                raise ValueError('已成册，请新建对话')
+            if self.grant:self.grant.server.stop.set()
+            self.grant=Grant(self) if action=='grant' else None
+            return self.view(grant=self.grant.token if self.grant else '')
+        if action=='confirm_favorites' and not self.mobile:
+            if chat.get('proposal')!='favorites':
+                raise ValueError('尚无收藏建议')
+            rows=[r for r in self.candidates(chat) if r.key not in chat['omitted']]
+            if not rows or [r.key for r in rows]!=b['ids']:
+                raise ValueError('请核对收藏列表')
+            self.app.set_favorites(dict(ids=b['ids'],versions={r.key:r.version for r in rows},value=True))
+            chat['proposal']=''
+            return self.commit(chats,created=True,note='已确认收藏')
+        if action in ('new','select','save','disable','remove','erase','resume','confirm','ask','exclude','omit') and self.grant:
+            self.grant.server.stop.set()
+            self.grant=None
         if action == 'draft':
             if not isinstance(b['text'], str) or len(b['text']) > 1000:
                 raise ValueError('草稿最多 1000 字')
             chat['draft'] = b['text']
             return self.commit(chats)
         if action == 'new':
+            idea=None
+            if 'idea' in b:
+                idea=next((v for v in self.ideas() if v['code']==b['idea']),None)
+                if not idea:
+                    raise ValueError('建议已变化，请刷新')
+                b=dict(b,kind='selected',ids=idea['ids'])
             kind = b.get('kind', 'all')
             label = {'all': '全库', 'selected': '已选照片', 'album': '当前相册'}[kind]
             ids = None
@@ -300,6 +424,15 @@ class Desk:
             if not chat['turns'] and not chat['draft'] and not chat['calls']:
                 chats.pop(0)
             chats.insert(0, fresh(label, ids, self.store.active))
+            if idea:
+                c=chats[0]
+                c['title']=idea['title']
+                c['filters']=Selection([]).filters()
+                c['rows']=find(self.app,c,self.stop)
+                c['turns']=[dict(text='查看成册建议',reply='按拍摄时间、清晰度与相似度在电脑本地选片。可继续筛选，尚未成册。')]
+                self.commit(chats)
+                self.ideas(idea['code'])
+                return self.view()
         elif action in ('resume', 'erase'):
             other = next((x for x in chats if x['sid'] == b['id']), None)
             if not other:
@@ -319,7 +452,7 @@ class Desk:
             if action == 'save':
                 data = b['config']
                 conf = Connection(data['name'].strip(), data['base'].strip(), data['model'].strip(),
-                                  data['protocol'], data['key'], data['anonymous'])
+                                  data['protocol'], data['key'], data['anonymous'], actor=data.get('actor',''))
                 self.store.save(conf, key, confirm_same_key=b.get('confirmKey') is True)
             elif action == 'select':
                 self.store.select(key)
@@ -341,6 +474,7 @@ class Desk:
         elif action in ('ask', 'exclude'):
             if chat['saved']:
                 raise ValueError('已成册，请新建对话')
+            chat['proposal']=''
             s = Selection.resume([], chat['filters'])
             if action == 'ask':
                 text = b['text']
@@ -362,7 +496,7 @@ class Desk:
                 month, day = chat['filters'].get('month'), chat['filters'].get('day')
                 s.exclude(b['id'])
                 text = '排除这张照片'
-            chat['filters'] = dict(s.filters(), month=month, day=day)
+            chat['filters'] = dict(chat['filters'], **s.filters(), month=month, day=day)
             before = {r['id'] for r in chat['rows']}
             chat['rows'] = find(self.app, chat, self.stop)
             check(self.stop)
@@ -394,7 +528,7 @@ class Desk:
             p = s.review(name=b['title'])
             with self.app.LOCK:
                 docs = set(self.app.document_ids())
-                s.confirm(self.app, p, lambda k: permitted(self.app.INDEX[k], docs), approved=True)
+                s.confirm(self.app, p, lambda k: self.can_write() and permitted(self.app.INDEX[k], docs), approved=True)
             chat['saved'] = chat['title'] = p.name
             return self.commit(chats, created=True)
         else:

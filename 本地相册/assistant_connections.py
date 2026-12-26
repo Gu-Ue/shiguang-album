@@ -1,4 +1,4 @@
-"""PC-only text selection. No auto-discovery, retries, redirects or photo uploads."""
+"""PC connection store and single-request transport. No auto-discovery, retries or redirects."""
 import ctypes
 from dataclasses import dataclass, field, replace
 import http.client
@@ -79,9 +79,12 @@ class Connection:
     key: str = field(default="", repr=False)
     anonymous: bool = False
     enabled: bool = True
+    actor: str = field(default="", repr=False)
 
     def __post_init__(self):
         endpoint(self.base, self.protocol)
+        if not isinstance(self.actor,str) or not re.fullmatch(r"[A-Za-z0-9._:-]{0,128}",self.actor):
+            raise ValueError("请检查扩展请求头的值")
         if (not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 80
                 or not self.name.isprintable() or not isinstance(self.model, str)
                 or not re.fullmatch(r"[A-Za-z0-9_./:+@-]{1,160}", self.model)):
@@ -147,10 +150,23 @@ class Connections:
         save_private(self._path, doc)
         self._items, self.active = items, active
 
+    def borrow(self, identity, config):
+        """Use one owner-approved connection for this in-memory session."""
+        with self._lock:
+            self._items={identity:config}
+            self.active=identity
+
+    def current(self):
+        with self._lock:
+            item=self._items.get(self.active)
+            if not item or not item.enabled:
+                raise ValueError('请选择可用的连接')
+            return item
+
     def summaries(self):
         with self._lock:
             return [dict(id=k, name=v.name, model=v.model, protocol=v.protocol, base=v.base,
-                         url=v.url, enabled=v.enabled, anonymous=v.anonymous, active=k == self.active)
+                         url=v.url, hasActor=bool(v.actor), enabled=v.enabled, anonymous=v.anonymous, active=k == self.active)
                     for k, v in self._items.items()]
 
     def save(self, config, identity=None, *, confirm_same_key=False):
@@ -264,11 +280,13 @@ class Connections:
             return batch.parse(result[0])
 
 
-def _send(item, text, connected=None):
+def request_json(item, text, connected=None, timeout=30):
     url = urlsplit(item.url)
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    conn = cls(url.hostname, url.port, timeout=15)
+    conn = cls(url.hostname, url.port, timeout=timeout)
     headers = {"Content-Type": "application/json; charset=utf-8"}
+    if item.actor:
+        headers["x-openai-actor-authorization"]=item.actor
     if item.key:
         headers["Authorization"] = "Bearer " + item.key
     try:
@@ -286,20 +304,30 @@ def _send(item, text, connected=None):
             raise ValueError("返回内容过大")
         try:
             value = json.loads(raw)
-            if item.protocol == "responses":
-                parts = [c["text"] for m in value["output"] if m["type"] == "message"
-                         for c in m["content"] if c["type"] == "output_text"]
-                if len(parts) != 1:
-                    raise ValueError
-                answer = parts[0]
-            else:
-                answer = value["choices"][0]["message"]["content"]
-            if not isinstance(answer, str) or (item.key and item.key in answer):
+            if not isinstance(value,dict):
                 raise ValueError
-            return answer
-        except (KeyError, IndexError, ValueError, TypeError, RecursionError):
+            return value
+        except (TypeError,ValueError,RecursionError):
             raise ValueError("返回格式不兼容") from None
     except (OSError, http.client.HTTPException):
         raise ValueError("连接失败，未重试，请保留草稿") from None
     finally:
         conn.close()
+
+
+def _send(item, text, connected=None):
+    value=request_json(item,text,connected)
+    try:
+        if item.protocol == "responses":
+            parts = [c["text"] for m in value["output"] if m["type"] == "message"
+                     for c in m["content"] if c["type"] == "output_text"]
+            if len(parts) != 1:
+                raise ValueError
+            answer = parts[0]
+        else:
+            answer = value["choices"][0]["message"]["content"]
+        if not isinstance(answer, str) or (item.key and item.key in answer):
+            raise ValueError
+        return answer
+    except (KeyError, IndexError, ValueError, TypeError, RecursionError):
+        raise ValueError("返回格式不兼容") from None

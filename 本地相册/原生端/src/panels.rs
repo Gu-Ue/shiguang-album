@@ -1032,6 +1032,32 @@ impl App {
                 u.separator();
                 let mut enabled=can_sync;
                 if u.add_enabled(paired && !self.host.is_empty(),Checkbox::new(&mut enabled,"允许手机同步虚拟相册")).changed(){command=if enabled{"albums"}else{"noalbums"};}
+                if active && paired {
+                    u.separator();
+                    u.strong("手机 AI 助手 · 单台设备 30 分钟");
+                    u.label("仅限局域网。成册还需上面的同步权限。");
+                    let model=st(&h["assistantModel"]);
+                    if !model.is_empty(){u.label(format!("外部连接 · {model}。允许后手机可逐次确认最多 3 次请求，可能计费。"));}
+                    let mut device=String::new();
+                    for entry in arr(&h["wake"]["devices"]){
+                        let id=st(&entry["id"]);
+                        u.horizontal_wrapped(|u|{
+                            u.monospace(&id);
+                            if h["assistant"]["device"]==id{
+                                u.label(format!("{} · 余 {} 分钟",if flag(&h["assistant"]["remote"]){"含外部模型"}else{"本机"},(n(&h["assistant"]["seconds"])+59)/60));
+                                if u.button("撤销助手").clicked(){device=id.clone();command="assistant-off";}
+                            }else{
+                                if u.button("允许本机助手").clicked(){device=id.clone();command="assistant-on";}
+                                if !model.is_empty() && u.button("授权此模型").clicked(){device=id.clone();command="assistant-remote";}
+                            }
+                        });
+                    }
+                    if !device.is_empty(){
+                        self.phone_at=Instant::now();
+                        self.post("phone",json!({"action":command,"device":device}));
+                        return;
+                    }
+                }
                 let stamp=st(&h["bookTime"]);
                 u.colored_label(muted(u),if stamp.is_empty(){"重连或点「同步相册」时更新。断开后权限关闭。".to_string()}else{format!("上次收到手机相册  {stamp}")});
                 if active && u.button("停止连接").clicked(){command="stop";}

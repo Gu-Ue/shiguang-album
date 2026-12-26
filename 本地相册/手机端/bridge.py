@@ -154,6 +154,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_POST(self):
+        if self.path=='/assistant':
+            import assistant_mobile
+            return assistant_mobile.post(self,app)
         if self.path.startswith('/wake/'):
             return self.wake_control()
         if self.path=='/books' or self.path.startswith('/upload/') or self.path.startswith('/sync/') and self.path.endswith(('/marks','/books')):

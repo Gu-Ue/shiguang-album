@@ -702,7 +702,34 @@ class Handler(BaseHTTPRequestHandler):
         global REVISION
         try:
             if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}': raise ValueError('无效来源')
-            if self.headers.get('X-Album-Token') != TOKEN: raise ValueError('请刷新页面后重试')
+            if self.path=='/api/assistant-mcp':
+                if self.headers.get('Origin') or self.headers.get('Transfer-Encoding') or self.client_address[0]!='127.0.0.1':
+                    return self.send_json({},403)
+                size=int(self.headers.get('Content-Length',0))
+                if not 0<size<=65536:return self.send_json({},400)
+                try:
+                    grant=sys.modules[__name__]._assistant.grant
+                    answer=grant.exchange(json.loads(self.rfile.read(size)))
+                except Exception:
+                    return self.send_json({},403)
+                return self.send_json(answer)
+            if self.headers.get('X-Album-Token') != TOKEN:
+                # Windows can reset a socket closed with an unread request body.
+                # Reject first. Discard only a small, bounded body, without parsing it.
+                self.close_connection=True
+                self.send_json({'error':'请刷新页面后重试'},400)
+                try:
+                    size=int(self.headers.get('Content-Length',0))
+                    if 0<size<=65536 and not self.headers.get('Transfer-Encoding'):
+                        end=time.monotonic()+.25
+                        while size and (left:=end-time.monotonic())>0:
+                            self.connection.settimeout(left)
+                            chunk=self.rfile.read1(size)
+                            if not chunk:break
+                            size-=len(chunk)
+                except (OSError,ValueError):
+                    pass
+                return
             if self.headers.get('Origin') not in (None, f'http://127.0.0.1:{self.server.server_port}'): raise ValueError('无效来源')
             length=int(self.headers.get('Content-Length',0))
             if length>8_000_000: raise ValueError('请求过大')
