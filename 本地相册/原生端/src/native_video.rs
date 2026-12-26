@@ -186,7 +186,7 @@ fn run(
         return Ok(());
     }
     if !control.compatible.load(Ordering::Acquire) {
-        match play_file(&path, &com, &host, &rx, tx, volume) {
+        match play_file(&path, &com, &host, &rx, tx, volume, &control.cancel) {
             Err(Decoder) => {}
             result => return result,
         }
@@ -211,7 +211,7 @@ fn run(
     if control.cancel.load(Ordering::Acquire) {
         return Ok(());
     }
-    play_file(clip.path(), &com, &host, &rx, tx, volume)
+    play_file(clip.path(), &com, &host, &rx, tx, volume, &control.cancel)
 }
 
 fn play_file(
@@ -221,15 +221,18 @@ fn play_file(
     rx: &Receiver<Command>,
     tx: &mpsc::SyncSender<Outcome>,
     volume: f32,
+    cancel: &AtomicBool,
 ) -> Result<(), Failure> {
     use Failure::Decoder;
     let p = Player::open(com, path, host.handle()).ok_or(Decoder)?;
     let start = Instant::now();
     while p.state() == Some(0) {
         com.pump();
-        if let Err(RecvTimeoutError::Disconnected) = rx.recv_timeout(Duration::from_millis(3)) {
+        // Leave commands queued until the first frame, including across decoder fallback.
+        if cancel.load(Ordering::Acquire) {
             return Ok(());
         }
+        thread::sleep(Duration::from_millis(3));
         if start.elapsed() > Duration::from_millis(1800) {
             return Err(Decoder);
         }
@@ -279,9 +282,14 @@ fn play_file(
             }
         }
         previous = position;
-        match rx.recv_timeout(Duration::from_millis(if first {
-            3
-        } else if state == 2 {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if first {
+            thread::sleep(Duration::from_millis(3));
+            continue;
+        }
+        match rx.recv_timeout(Duration::from_millis(if state == 2 {
             24
         } else {
             65

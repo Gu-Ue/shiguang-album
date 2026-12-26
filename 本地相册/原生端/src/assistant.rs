@@ -1,5 +1,7 @@
 //! Local conversations and single-use, visible text approvals.
 use super::*;
+#[path = "assistant_markdown.rs"]
+mod markdown;
 use crate::panels::primary;
 use crate::ui::{accent, muted, thumb};
 use std::sync::mpsc;
@@ -163,6 +165,13 @@ pub(super) struct Desk {
     loaded: bool,
     jump: bool,
     was_here: bool,
+    streaming: bool,
+    partial: String,
+    partial_rx: Option<mpsc::Receiver<Value>>,
+    partial_at: Option<Instant>,
+    composing: bool,
+    follow: bool,
+    below: bool,
 }
 
 fn call(body: &Value, token: &str) -> Result<Value, String> {
@@ -207,6 +216,19 @@ impl Desk {
         let action = st(&body["action"]);
         let sid = st(&self.state["chat"]["sid"]);
         body["sid"] = json!(sid);
+        if action == "chat" && !flag(&body["offline"]) {
+            body["stream"] = json!(true);
+        }
+        self.streaming = action == "approve" && flag(&self.state["review"]["stream"]);
+        if self.streaming {
+            self.scene = Scene::Chat;
+            self.chat_tab = true;
+            self.follow = true;
+            self.jump = true;
+            self.quick = false;
+            self.partial.clear();
+            self.partial_at = None;
+        }
         let text = self.draft.clone();
         let prior = (!sid.is_empty()
             && !matches!(
@@ -262,6 +284,11 @@ impl Desk {
             Err(_) => Err("操作中断，请重试".into()),
         };
         let job = self.pending.take().unwrap();
+        let streamed = self.streaming;
+        self.streaming = false;
+        self.partial.clear();
+        self.partial_rx = None;
+        self.partial_at = None;
         if job.stopped {
             self.state["review"] = Value::Null;
             self.switch(Scene::Chat);
@@ -402,6 +429,9 @@ impl Desk {
                         | "open"
                         | "select"
                 );
+                if streamed && !self.follow {
+                    self.jump = false;
+                }
                 if action == "cancel_review" {
                     self.state = value;
                     return true;
@@ -431,6 +461,38 @@ impl Desk {
             }
         }
         false
+    }
+    fn poll_stream(&mut self, ctx: &Context, token: &str) {
+        if !self.streaming || self.pending.as_ref().is_none_or(|j| j.stopped) {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(65));
+        if let Some(rx) = &self.partial_rx {
+            match rx.try_recv() {
+                Ok(v) => {
+                    let text = st(&v["partial"]);
+                    if !text.is_empty() {
+                        self.partial = text;
+                    }
+                    self.partial_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.partial_rx = None,
+            }
+        }
+        if self.partial_at.is_some_and(|t| t.elapsed() < Duration::from_millis(90)) {
+            return;
+        }
+        self.partial_at = Some(Instant::now());
+        let body = json!({"action":"stream_state","sid":self.state["chat"]["sid"],"ticket":self.state["review"]["ticket"]});
+        let token = token.to_owned();
+        let (tx,rx) = mpsc::channel();
+        self.partial_rx = Some(rx);
+        thread::spawn(move || {
+            if let Ok(v) = io::api("assistant",Some(&body),&token) {
+                let _ = tx.send(v);
+            }
+        });
     }
     fn stop(&mut self, token: &str) {
         if let Some(job) = &mut self.pending {
@@ -559,7 +621,7 @@ impl Desk {
                     }else{u.label(format!("{} 项  ·  仅发下方文字，不含图片或对话记录",n(&r["count"])));}
                     u.add_space(6.);
                     u.label(RichText::new("本次请求全文    主题可能透露隐私，服务商可能保留请求").color(muted(u)).size(14.));
-                    Frame::new().fill(surface(u)).inner_margin(12).corner_radius(12).show(u,|u|{
+                    Frame::new().fill(layer(u,Layer::Code)).stroke(outline(u,layer(u,Layer::Code),false)).inner_margin(12).corner_radius(12).show(u,|u|{
                         ScrollArea::vertical().id_salt(("request",st(&r["ticket"]))).max_height(90.).show(u,|u|{
                             u.add(Label::new(RichText::new(st(&r["text"])).color(muted(u)).size(13.)).wrap().selectable(true));
                         });
@@ -567,32 +629,36 @@ impl Desk {
                     u.add_space(9.);
                     if flag(&r["probe"]){u.weak("测试只需一次请求，不会读取图库内容或携带对话。");}
                     u.strong(st(&r["cost"]));
+                    if flag(&r["stream"]) { u.weak("流式回复 · 完整接收后才执行工具"); }
                     let chat=&data["chat"];
                     let mut changed=false;
-                    if !flag(&r["local"]){u.label(format!("本对话已调用 {} / {} 次，已预留 {} 分。输出上限 512 tokens。",n(&chat["calls"]),n(&data["maxCalls"]),n(&chat["reserved"])));
-                    u.label(RichText::new("按服务端上限填写人民币分。超时也会预留，实际收费以服务商为准。").size(14.).color(muted(u)));
-                    u.horizontal_wrapped(|u|{
-                        if u.button("我已确认接口免费").clicked(){
-                            if chat["budget"].is_null(){self.budget="0".into();}
-                            self.cap="0".into();
-                            changed=true;
-                        }
-                        u.label("对话预算");
-                        changed|=u.add_enabled(chat["budget"].is_null(),TextEdit::singleline(&mut self.budget).desired_width(72.).char_limit(7)).changed();
-                        u.label("单次上限");
-                        changed|=u.add(TextEdit::singleline(&mut self.cap).desired_width(72.).char_limit(7)).changed();
-                    });
+                    if !flag(&r["local"]){
+                        u.label(format!("本对话已调用 {} / {} 次。每次最多输出 512 tokens。",n(&chat["calls"]),n(&data["maxCalls"])));
+                        let fixed = !chat["budget"].is_null();
+                        egui::CollapsingHeader::new("金额预算（选填）")
+                            .id_salt(("budget", st(&chat["sid"])))
+                            .default_open(fixed)
+                            .show(u, |u| {
+                                u.label(RichText::new(format!("按服务端上限填写人民币分，已预留 {} 分。超时也会预留。",n(&chat["reserved"]))).size(14.).color(muted(u)));
+                                u.horizontal_wrapped(|u|{
+                                    u.label("对话预算");
+                                    changed|=u.add_enabled(!fixed,TextEdit::singleline(&mut self.budget).desired_width(72.).char_limit(7)).changed();
+                                    u.label("单次上限");
+                                    changed|=u.add(TextEdit::singleline(&mut self.cap).desired_width(72.).char_limit(7)).changed();
+                                });
+                            });
                     }
                     if changed{self.agreed=false;}
                     let budget=if flag(&r["local"]){Some(0)}else{self.budget.parse::<u32>().ok()};
                     let cap=if flag(&r["local"]){Some(0)}else{self.cap.parse::<u32>().ok()};
-                    let fits=budget.zip(cap).is_some_and(|(b,v)|b<=1_000_000 && v as usize+n(&chat["reserved"])<=b as usize);
-                    if !fits && (!self.cap.is_empty() || !self.budget.is_empty()) {u.label("请核对金额，单次上限不能超过剩余预算。");}
+                    let unbounded=!flag(&r["local"]) && chat["budget"].is_null() && self.budget.is_empty() && self.cap.is_empty();
+                    let fits=unbounded || budget.zip(cap).is_some_and(|(b,v)|b<=1_000_000 && v as usize+n(&chat["reserved"])<=b as usize);
+                    if !fits {u.label("请核对金额，单次上限不能超过剩余预算。");}
                     u.add_space(7.);
-                    u.checkbox(&mut self.agreed,if flag(&r["local"]){"我已核对本次内容"}else{"我已核对目的地、内容和服务端的费用上限"});
+                    u.checkbox(&mut self.agreed,if flag(&r["local"]){"我已核对本次内容"}else if unbounded{"我已核对目的地和内容，本次不设金额上限，可能扣费"}else{"我已核对目的地、内容和服务端的费用上限"});
                     u.horizontal_wrapped(|u|{
                         if u.add_enabled(self.agreed && fits && (pics.is_empty() || self.consent && pics.len()==self.previews.len()),primary(u,"仅发送这一次",false)).clicked(){
-                            cmd=Some(json!({"action":"approve","ticket":r["ticket"],"agree":true,"imageConsent":self.consent,"cap":cap,"budget":budget}));
+                            cmd=Some(json!({"action":"approve","ticket":r["ticket"],"agree":true,"imageConsent":self.consent,"cap":cap,"budget":budget,"noBudget":unbounded}));
                             self.agreed=false;
                         }
                         if u.button("取消").clicked(){self.switch(Scene::Chat);}
@@ -644,7 +710,7 @@ impl Desk {
             u.label(RichText::new("时光助手").font(crate::ui::heading(20.)));
             if busy {
                 u.spinner();
-                if self.pending.as_ref().is_some_and(|j| {
+                if !self.streaming && self.pending.as_ref().is_some_and(|j| {
                     matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
                         && !j.stopped
                 }) && u.button("停止").clicked()
@@ -690,13 +756,12 @@ impl Desk {
         let mut cmd = None;
         let label = st(&data["chat"]["label"]);
         let model = self.model_label(data);
-        let ink = u.visuals().text_color();
         let hint = muted(u);
         let r = u.max_rect();
         let compact = r.height() < 90.;
         let narrow = r.width() < 510.;
         let radius = if home { 25 } else { 19 };
-        let edge = ink.gamma_multiply(if u.visuals().dark_mode { 0.19 } else { 0.15 });
+        let edge = outline(u, surface(u), true).color;
         let p = u.painter().clone();
         let shadow = p.with_clip_rect(r.expand(18.).intersect(u.ctx().screen_rect()));
         shadow.add(
@@ -714,24 +779,31 @@ impl Desk {
             r.right_bottom() - vec2(18., if compact { 40. } else { 53. }),
         );
         let mut text = region(u, "input", input);
-        let edit = text.add(
-            TextEdit::singleline(&mut self.draft)
-                .id_salt("assistant-message")
-                .min_size(input.size())
-                .font(FontId::proportional(if home { 17. } else { 16. }))
-                .frame(false)
-                .char_limit(1000)
-                .vertical_align(Align::Center)
-                .desired_width(input.width())
-                .hint_text(
-                    RichText::new(if home {
+        let send_key = text.input(|i| {
+            i.key_pressed(Key::Enter) && i.modifiers.is_none() && !self.composing
+                && !i.events.iter().any(|e|matches!(e, Event::Ime(_)))
+        });
+        for event in text.input(|i|i.events.clone()) {
+            if let Event::Ime(ime) = event {
+                self.composing = matches!(ime, egui::ImeEvent::Preedit(ref t) if !t.is_empty());
+            }
+        }
+        let edit = ScrollArea::vertical().id_salt("draft-scroll").max_height(input.height())
+            .auto_shrink([false, false]).show(&mut text, |u| {
+                u.add(TextEdit::multiline(&mut self.draft)
+                    .id_salt("assistant-message")
+                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT,Key::Enter))
+                    .desired_rows(1)
+                    .min_size(vec2(input.width()-10.,input.height()))
+                    .font(FontId::proportional(if home { 17. } else { 16. }))
+                    .frame(false).char_limit(1000)
+                    .desired_width(u.available_width())
+                    .hint_text(RichText::new(if home {
                         "描述照片，或问我一个问题"
                     } else {
                         "继续调整，或输入新要求"
-                    })
-                    .color(hint),
-                ),
-        );
+                    }).color(hint)))
+            }).inner;
         if self.focus_input {
             edit.request_focus();
             self.focus_input = false;
@@ -739,7 +811,8 @@ impl Desk {
         if edit.changed() {
             self.saving = Some(Instant::now());
         }
-        let enter = edit.lost_focus() && u.input(|i| i.key_pressed(Key::Enter));
+        let enter = edit.has_focus() && send_key;
+        if !edit.has_focus() { self.composing = false; }
         p.rect_stroke(
             r,
             radius,
@@ -773,7 +846,7 @@ impl Desk {
                     Vec2::splat(if compact { 33. } else { 38. }),
                     Sense::click(),
                 );
-                let fill = if !home || ready { accent(u) } else { ink };
+                let fill = if ready { accent(u) } else { hint.gamma_multiply(0.55) };
                 p.circle_filled(
                     circle.center(),
                     circle.width() / 2.,
@@ -785,7 +858,7 @@ impl Desk {
                 );
                 glyph(&p, circle.center(), "up", u.visuals().panel_fill, 21.);
                 let send = send
-                    .on_hover_text("发送 · 回车发送")
+                    .on_hover_text("Enter 发送 · Shift+Enter 换行")
                     .on_hover_cursor(CursorIcon::PointingHand);
                 if ready && (send.clicked() || enter) {
                     cmd = Some(json!({"action":"chat","text":self.draft,"pictures":self.pictures}));
@@ -869,9 +942,7 @@ impl Desk {
                 .on_hover_text(sample);
             let hot = chip.hovered() || chip.has_focus();
             let p = u.painter();
-            if hot {
-                p.rect_filled(r, 22, u.visuals().widgets.hovered.weak_bg_fill);
-            }
+            p.rect_filled(r, 22, layer(u, if hot {Layer::Message} else {Layer::Panel}));
             p.rect_stroke(
                 r,
                 22,
@@ -954,7 +1025,9 @@ impl Desk {
         let omitted = arr(&chat["omitted"]);
         let saved = !st(&chat["saved"]).is_empty();
         let mut cmd = None;
-        ScrollArea::vertical()
+        let rect = u.available_rect_before_wrap();
+        let scroll = ScrollArea::vertical()
+            .stick_to_bottom(!self.quick)
             .id_salt(("conversation", st(&chat["sid"]), self.quick))
             .auto_shrink([false, false])
             .show(u, |u| {
@@ -1045,61 +1118,66 @@ impl Desk {
 
                     return;
                 }
-                for turn in arr(&chat["turns"]) {
-                    u.add_space(26.);
+                for (turn_index, turn) in arr(&chat["turns"]).iter().enumerate() {
+                    u.add_space(if turn_index == 0 {12.} else {26.});
                     u.with_layout(Layout::right_to_left(Align::TOP), |u| {
                         Frame::new()
-                            .inner_margin(Margin::symmetric(16, 12))
+                            .inner_margin(Margin::symmetric(16, 11))
                             .corner_radius(18)
-                            .fill(u.visuals().widgets.inactive.weak_bg_fill)
+                            .fill(layer(u, Layer::Message))
+                            .stroke(outline(u, layer(u, Layer::Message), false))
                             .show(u, |u| {
-                                u.set_max_width(u.available_width() * 0.88);
-                                u.add(
-                                    Label::new(RichText::new(st(&turn["text"])).size(16.))
-                                        .wrap()
-                                        .selectable(true),
-                                );
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(&st(&turn["text"]), 0., TextFormat {
+                                    font_id: FontId::proportional(16.),
+                                    line_height: Some(23.),
+                                    color: u.visuals().text_color(),
+                                    ..Default::default()
+                                });
+                                job.wrap.max_width = u.available_width() * 0.86;
+                                let width = u.fonts(|fonts| fonts.layout_job(job.clone()).size().x);
+                                u.allocate_ui_with_layout(vec2(width.ceil()+1., 0.), Layout::top_down(Align::Min), |u|{
+                                    u.add(Label::new(job).wrap().selectable(true));
+                                });
                             });
                     });
-                    u.add_space(17.);
-                    u.horizontal(|u| {
-                        let (circle, _) = u.allocate_exact_size(Vec2::splat(34.), Sense::hover());
-                        u.painter().circle_filled(circle.center(), 17., accent(u));
-                        glyph(
-                            u.painter(),
-                            circle.center(),
-                            "star",
-                            u.visuals().panel_fill,
-                            20.,
-                        );
-                        u.label(RichText::new("时光助手").font(crate::ui::heading(16.)));
-                    });
-                    u.add_space(5.);
-                    u.add(
-                        Label::new(RichText::new(st(&turn["reply"])).size(17.))
-                            .wrap()
-                            .selectable(true),
-                    );
+                    u.add_space(16.);
+                    if !st(&turn["reply"]).is_empty() {
+                        markdown::show(u, &st(&turn["reply"]));
+                    } else if flag(&turn["pending"]) {
+                        u.horizontal(|u|{u.spinner();u.weak("正在思考…");});
+                    }
                     if !st(&turn["delta"]).is_empty() {
                         u.label(RichText::new(st(&turn["delta"])).size(14.).color(muted(u)));
                     }
-                    if !arr(&turn["tools"]).is_empty() {
-                        u.add_space(10.);
+                    let tools = arr(&turn["tools"]);
+                    if !tools.is_empty() {
+                        egui::CollapsingHeader::new(RichText::new(format!("已调用 {} 个相册工具",tools.len())).color(muted(u)).size(14.))
+                            .id_salt(("tools", turn_index)).show(u, |u| {
+                                for tool in tools {
+                                    u.horizontal(|u|{
+                                        let (r,_)=u.allocate_exact_size(Vec2::splat(18.),Sense::hover());
+                                        glyph(u.painter(),r.center(),"check",accent(u),13.);
+                                        u.label(RichText::new(st(tool)).size(14.));
+                                    });
+                                }
+                            });
                     }
-                    for tool in arr(&turn["tools"]) {
-                        u.horizontal(|u| {
-                            let (r, _) = u.allocate_exact_size(Vec2::splat(20.), Sense::hover());
-                            u.painter().circle_filled(
-                                r.center(),
-                                9.,
-                                accent(u).gamma_multiply(0.12),
-                            );
-                            glyph(u.painter(), r.center(), "check", accent(u), 13.);
-                            u.label(RichText::new(st(tool)).size(14.).color(muted(u)));
+                    if !flag(&turn["pending"]) {
+                        u.horizontal_wrapped(|u|{
+                            u.spacing_mut().button_padding=vec2(5.,3.);
+                            markdown::copy(u,"复制回复",&st(&turn["reply"]));
+                            if !saved && !self.streaming && u.add(Button::new(RichText::new("修改后重发").size(13.).color(muted(u))).frame(false))
+                                .on_hover_text("仅填回文字，图片需重新选择").clicked(){
+                                self.draft=st(&turn["text"]);
+                                self.pictures.clear();
+                                self.focus_input=true;
+                                self.saving=Some(Instant::now());
+                            }
+                            if !st(&turn["usage"]).is_empty() {
+                                u.label(RichText::new(st(&turn["usage"])).size(12.).color(muted(u)));
+                            }
                         });
-                    }
-                    if !st(&turn["usage"]).is_empty() {
-                        u.label(RichText::new(st(&turn["usage"])).size(13.).color(muted(u)));
                     }
                 }
                 if !st(&data["conditions"]).is_empty() {
@@ -1178,11 +1256,21 @@ impl Desk {
                         self.focus_input = true;
                     }
                 }
+                u.add_space(13.);
                 if self.jump {
                     u.scroll_to_cursor(Some(Align::BOTTOM));
                     self.jump = false;
                 }
             });
+        self.below = scroll.content_size.y - scroll.inner_rect.height() - scroll.state.offset.y > 25.;
+        self.follow = !self.below;
+        if self.below && !self.quick {
+            let r=Rect::from_center_size(rect.center_bottom()-vec2(0.,21.),vec2(104.,32.));
+            if u.put(r,Button::new("↓ 回到最新").corner_radius(16).fill(surface(u))).clicked(){
+                self.jump=true;
+                self.follow=true;
+            }
+        }
         cmd
     }
 
@@ -1236,11 +1324,9 @@ impl Desk {
         let x = area.left() + pad;
         let width = area.width() - pad * 2.;
         if !compact {
-            let fill = u
-                .visuals()
-                .extreme_bg_color
-                .lerp_to_gamma(u.visuals().panel_fill, 0.23);
+            let fill = layer(u, Layer::Panel);
             u.painter().rect_filled(area, 18, fill);
+            u.painter().rect_stroke(area, 18, outline(u,fill,false), StrokeKind::Inside);
         }
         let header = Rect::from_min_size(
             pos2(x, area.top() + if compact { 0. } else { 12. }),
@@ -1393,6 +1479,28 @@ impl Desk {
                                 FontId::proportional(13.),
                                 Color32::WHITE,
                             );
+                            if valid && checked {
+                                let last = arr(&chat["turns"]).last();
+                                let tag = if let Some(i) = self.pictures.iter().position(|k| k == &id) {
+                                    format!("待发图 {}", i + 1)
+                                } else if let Some((turn, i)) = last.and_then(|turn| {
+                                    arr(&turn["pictureOrder"]).iter().position(|k| k == &id).map(|i| (turn, i))
+                                }) {
+                                    if turn["suggested"] == id {
+                                        format!("图 {} 推荐", i + 1)
+                                    } else {
+                                        format!("看图 {}", i + 1)
+                                    }
+                                } else {
+                                    String::new()
+                                };
+                                if !tag.is_empty() && tile.width() >= 120. {
+                                    let pos = tile.left_bottom() + vec2(40., -21.);
+                                    p.rect_filled(Rect::from_center_size(pos, vec2(66., 24.)), 12,
+                                                  Color32::from_black_alpha(180));
+                                    p.text(pos, Align2::CENTER_CENTER, tag, FontId::proportional(13.), Color32::WHITE);
+                                }
+                            }
                             if editable && valid {
                                 let mark = u
                                     .interact(hit(tick), key.with("chosen"), Sense::click())
@@ -1681,8 +1789,17 @@ impl Desk {
     fn draw(&mut self, u: &mut Ui, images: &mut Images, token: &str) -> Option<String> {
         u.spacing_mut().button_padding = vec2(10., 7.);
         u.spacing_mut().item_spacing = vec2(7., 6.);
+        let field_color = layer(u, Layer::Input);
+        u.visuals_mut().extreme_bg_color = field_color;
         let was_review = self.scene == Scene::Review;
-        let data = self.state.clone();
+        let mut data = self.state.clone();
+        if self.streaming {
+            let question = st(&data["review"]["question"]);
+            let text = if self.draft.trim().is_empty() {question} else {self.draft.clone()};
+            if let Some(turns) = data["chat"]["turns"].as_array_mut() {
+                turns.push(json!({"text":text,"reply":self.partial,"pending":true}));
+            }
+        }
         let chat = &data["chat"];
         let busy = self
             .pending
@@ -1711,11 +1828,10 @@ impl Desk {
         let head = Rect::from_min_max(area.min + vec2(pad, 0.), pos2(x - pad, area.top() + 55.));
         // The Aurora light field can place a bright stripe directly under a control.
         if u.visuals().widgets.inactive.weak_bg_fill.a() < 255 {
-            u.painter().rect_filled(
-                head.shrink2(vec2(-6., 5.)),
-                15,
-                u.visuals().widgets.inactive.weak_bg_fill,
-            );
+            let bar = head.shrink2(vec2(-6., 5.));
+            let fill = layer(u, Layer::Panel);
+            u.painter().rect_filled(bar, 15, fill);
+            u.painter().rect_stroke(bar, 15, outline(u,fill,false), StrokeKind::Inside);
         }
         let mut cmd = self.header(&mut region(u, "header", head), &data, home, busy, token);
         if !self.loaded {
@@ -1747,7 +1863,10 @@ impl Desk {
                 .height();
             top += height + 6.;
         }
-        let left = Rect::from_min_max(pos2(area.left() + pad, top), pos2(x - pad, area.bottom()));
+        let inset = if !results && !home && self.scene == Scene::Chat {
+            ((x - area.left() - 800.) / 2.).max(pad)
+        } else {pad};
+        let left = Rect::from_min_max(pos2(area.left() + inset, top), pos2(x - inset, area.bottom()));
         if !home {
             u.painter().hline(
                 head.x_range(),
@@ -1757,7 +1876,7 @@ impl Desk {
         }
         if self.scene == Scene::Chat {
             let mut body = region(u, "main", left);
-            if busy {
+            if busy && !self.streaming {
                 body.disable();
             }
             if home {
@@ -1772,7 +1891,8 @@ impl Desk {
                 } else if tiny {
                     82.
                 } else {
-                    108.
+                    let lines = self.draft.lines().count().max(self.draft.chars().count() / 32 + 1);
+                    112. + (lines.saturating_sub(2).min(3) as f32 * 20.).min((left.height()-370.).max(0.))
                 };
                 let compose = Rect::from_min_size(
                     pos2(left.left(), left.bottom() - compose_height - 7.),
@@ -1826,7 +1946,17 @@ impl Desk {
                     }
                     open = id;
                 }
-                if !saved {
+                if self.streaming {
+                    let mut bar = region(&mut body, "generating", compose);
+                    bar.horizontal_centered(|u| {
+                        u.spinner();
+                        u.weak(if self.partial.is_empty() {"正在等待模型回复…"} else {"正在生成…"});
+                        u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                            let stopped = self.pending.as_ref().is_some_and(|j|j.stopped);
+                            if u.add_enabled(!stopped,Button::new(if stopped {"正在停止"}else{"停止生成"})).clicked() { self.stop(token); }
+                        });
+                    });
+                } else if !saved {
                     let mut field = region(&mut body, "compose", compose);
                     if let Some(v) = self.composer(&mut field, &data, false) {
                         cmd = Some(v);
@@ -1836,7 +1966,10 @@ impl Desk {
         } else {
             let w = left.width().min(752.);
             let rect = Rect::from_center_size(left.center(), vec2(w, left.height()));
-            let mut page = region(u, "assistant details", rect);
+            let fill = layer(u,Layer::Panel);
+            u.painter().rect_filled(rect, 16, fill);
+            u.painter().rect_stroke(rect, 16, outline(u,fill,false),StrokeKind::Inside);
+            let mut page = region(u, "assistant details", rect.shrink(if w<500. {8.} else {15.}));
             if busy {
                 page.disable();
             }
@@ -1899,11 +2032,11 @@ impl App {
         }
         let code = idea["code"].clone();
         let label = format!(
-            "本机建议 · {} · {} 张",
+            "成册建议 · {} · {} 张",
             st(&idea["title"]),
             arr(&idea["ids"]).len()
         );
-        if u.button(label).clicked() {
+        if u.button(label).on_hover_text(format!("依据{}，仅在电脑本地分析。点击查看并调整选片。", st(&idea["source"]))).clicked() {
             self.assistant.scope = Some(json!({"action":"new","idea":code}));
             self.assistant.idea = Value::Null;
             self.go(Assistant);
@@ -1927,6 +2060,7 @@ impl App {
         self.go(Assistant);
     }
     pub(super) fn assistant_tick(&mut self, c: &Context) {
+        self.assistant.poll_stream(c, &self.preview_token);
         if self.assistant.poll(c) {
             if self.mode == Assistant && self.view.is_none() {
                 self.filtered = self.assistant.indices(&self.index);
@@ -2010,13 +2144,41 @@ impl App {
     }
 }
 
-fn surface(u: &Ui) -> Color32 {
-    if u.visuals().dark_mode {
-        u.visuals().panel_fill.lerp_to_gamma(Color32::WHITE, 0.07)
-    } else {
-        u.visuals().panel_fill
-    }
+// Opaque tints keep the same hierarchy even over the Aurora light field.
+#[derive(Clone, Copy)]
+enum Layer { Panel, Message, Input, Code }
+
+fn layer(u: &Ui, kind: Layer) -> Color32 {
+    let dark = u.visuals().dark_mode;
+    let base = u.visuals().panel_fill;
+    let tint = accent(u);
+    let mix = match (kind, dark) {
+        (Layer::Message, true) => 0.135,
+        (Layer::Message, false) => 0.115,
+        (Layer::Panel, true) => 0.042,
+        (Layer::Panel, false) => 0.065,
+        (Layer::Code, true) => 0.078,
+        (Layer::Code, false) => 0.084,
+        (Layer::Input, true) => 0.098,
+        (Layer::Input, false) => 0.025,
+    };
+    base.lerp_to_gamma(tint, mix)
 }
+
+fn outline(u: &Ui, color: Color32, strong: bool) -> Stroke {
+    let amount = match (strong, u.visuals().dark_mode) {
+        (true, true) => 0.24,
+        (true, false) => 0.23,
+        (false, true) => 0.11,
+        (false, false) => 0.105,
+    };
+    Stroke::new(1_f32, color.lerp_to_gamma(u.visuals().text_color(), amount))
+}
+
+fn surface(u: &Ui) -> Color32 {
+    layer(u, Layer::Input)
+}
+
 fn decode_preview(c: &Context, s: &str) -> Option<TextureHandle> {
     if s.len() > 6_000_000 || !s.is_ascii() {
         return None;
@@ -2478,6 +2640,66 @@ mod tests {
                 assert!(!d.chat_tab && d.pictures.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn layers_have_readable_text_and_subtle_separation() {
+        fn luminance(c: Color32) -> f32 {
+            let rgb = Rgba::from(c);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        }
+        fn ratio(a:Color32,b:Color32) -> f32 {
+            let (x,y)=(luminance(a)+0.05,luminance(b)+0.05);
+            x.max(y)/x.min(y)
+        }
+        for aurora in [true,false] {
+            for theme in [1,2] {
+                let ctx=Context::default();
+                App::palette(&ctx,aurora,theme);
+                let _ = ctx.run(RawInput::default(),|c|{
+                    CentralPanel::default().show(c,|u|{
+                        let dark=u.visuals().dark_mode;
+                        let base=if aurora {aurora::colors(dark).0} else if dark {
+                            Color32::from_rgb(18,23,27)
+                        } else {Color32::from_rgb(250,251,250)};
+                        for kind in [Layer::Panel,Layer::Input,Layer::Message,Layer::Code] {
+                            let fill=layer(u,kind);
+                            assert!(ratio(fill,u.visuals().text_color())>=4.5);
+                            assert!(ratio(base,fill)<2.0);
+                            let edge=outline(u,fill,matches!(kind,Layer::Input)).color;
+                            assert!(ratio(edge,fill)>1.12 && ratio(edge,fill)<3.);
+                            assert!(ratio(edge,base)>1.15);
+                        }
+                    });
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_composer_distinguishes_send_newline_and_ime() {
+        let ctx = Context::default();
+        let mut desk = Desk { focus_input: true, draft: "draft".into(), ..Default::default() };
+        let data = json!({"chat":{"label":"selected","provider":"local"}});
+        let mut frame = |key: Option<Modifiers>, ime: bool| {
+            let mut result = None;
+            let mut events = vec![];
+            if ime { events.push(Event::Ime(egui::ImeEvent::Preedit("z".into()))); }
+            if let Some(modifiers)=key {
+                events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers });
+                events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers });
+            }
+            let _=ctx.run(RawInput{events,modifiers:key.unwrap_or_default(),
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(500.,140.))),..Default::default()},|ctx|{
+                CentralPanel::default().show(ctx,|u|{result=desk.composer(u,&data,false);});
+            });
+            (result,desk.draft.clone())
+        };
+        frame(None,false);
+        let (none,draft)=frame(Some(Modifiers::SHIFT),false);
+        assert!(none.is_none() && draft.contains('\n'));
+        assert_eq!(frame(Some(Modifiers::NONE),false).0.unwrap()["action"],"chat");
+        assert!(frame(Some(Modifiers::NONE),true).0.is_none());
     }
 
     #[test]

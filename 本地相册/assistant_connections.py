@@ -280,7 +280,87 @@ class Connections:
             return batch.parse(result[0])
 
 
-def request_json(item, text, connected=None, timeout=30):
+def stream_json(res, item, update):
+    """Parse complete SSE events. Never expose pending tool calls or execute partial JSON."""
+    text, calls, fields = "", {}, []
+    size = 0
+    finish = False
+    model, usage = item.model, {}
+    while True:
+        line = res.readline(131073)
+        size += len(line)
+        if size > 2_097_152 or len(line) > 131072:
+            raise ValueError("流式回复过大")
+        if not line:
+            raise ValueError("流式回复中断，未执行未完成的指令")
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"data:"):
+            fields.append(line[5:].lstrip())
+        if line or not fields:
+            continue
+        raw, fields = b"\n".join(fields), []
+        if raw == b"[DONE]":
+            if item.protocol == "responses" or not finish:
+                raise ValueError("流式回复不完整")
+            msg = dict(content=text, tool_calls=[calls[i] for i in sorted(calls)])
+            return dict(model=model, usage=usage, choices=[dict(message=msg)])
+        try:
+            event = json.loads(raw)
+            delta = ""
+            if "error" in event:
+                raise ValueError
+            if item.protocol == "responses":
+                kind = event["type"]
+                if kind == "response.completed":
+                    result = event["response"]
+                    if result.get("status", "completed") != "completed":
+                        raise ValueError
+                    return result
+                if kind in ("error", "response.failed", "response.incomplete"):
+                    raise ValueError
+                if kind == "response.output_text.delta":
+                    delta = event["delta"]
+            else:
+                model = event.get("model") or model
+                usage = event.get("usage") or usage
+                for part in event.get("choices", []):
+                    if part.get("index", 0) != 0:
+                        continue
+                    if part.get("finish_reason") in ("stop", "tool_calls"):
+                        finish = True
+                    d = part.get("delta") or {}
+                    delta += d.get("content") or ""
+                    for call in d.get("tool_calls") or []:
+                        i = call["index"]
+                        if type(i) is not int or not 0 <= i < 4:
+                            raise ValueError
+                        cur = calls.setdefault(i, dict(id="", type="function", function=dict(name="", arguments="")))
+                        cur["id"] += call.get("id") or ""
+                        for k in ("name", "arguments"):
+                            cur["function"][k] += call.get("function", {}).get(k) or ""
+                            if len(cur["function"][k]) > 2048:
+                                raise ValueError
+            if delta:
+                text += delta
+                if len(text) > 4000:
+                    raise ValueError
+                # Withhold a suffix that might be a credential split over events.
+                end = len(text)
+                for secret in (item.key, item.actor):
+                    if not secret:
+                        continue
+                    if secret in text:
+                        raise ValueError
+                    for n in range(min(len(text), len(secret)-1), 0, -1):
+                        if text.endswith(secret[:n]):
+                            end = min(end, len(text)-n)
+                            break
+                update(text[:end])
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            raise ValueError("流式回复异常，已停止处理") from None
+
+
+def request_json(item, text, connected=None, timeout=30, *, update=None):
     url = urlsplit(item.url)
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = cls(url.hostname, url.port, timeout=timeout)
@@ -313,6 +393,8 @@ def request_json(item, text, connected=None, timeout=30):
                 except (ValueError, AttributeError, OSError, http.client.HTTPException, RecursionError):
                     pass
             raise ValueError(f"HTTP {status}，{hint}，未自动重试")
+        if update and res.headers.get_content_type() == "text/event-stream":
+            return stream_json(res,item,update)
         raw = res.read(131073)
         if len(raw) > 131072:
             raise ValueError("返回内容过大")

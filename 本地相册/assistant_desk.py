@@ -85,7 +85,13 @@ def calendar_filter(text, previous):
 
 def quality_stats(app,items):
     with catalog.connect(app.DATA) as db:
-        stats = {h: json.loads(raw) for h, raw in db.execute("SELECT digest,body FROM analysis")}
+        hashes = list({r['sha256'] for r in items.values() if r.get('sha256')})
+        stats = {}
+        for start in range(0,len(hashes),400):
+            batch=hashes[start:start+400]
+            fields=','.join('?' for _ in batch)
+            stats.update((h,json.loads(raw)) for h,raw in db.execute(
+                "SELECT digest,body FROM analysis WHERE digest IN ("+fields+")",batch))
     stats = {k: stats[r['sha256']] for k, r in items.items() if r.get('sha256') in stats}
     return stats
 
@@ -197,35 +203,20 @@ class Desk:
         self.review = None
 
     def ideas(self, dismiss=None):
-        # Cached on the current index revision. Reuse event picks and existing
-        # quality scores, never start inference or a network request here.
-        import hashlib
+        import assistant_ideas
         app=self.app
         path=self.path.with_name('ignored.bin')
-        if getattr(self,'_ideas_revision',None)!=app.REVISION or not hasattr(self,'_ideas'):
+        status=getattr(getattr(app,'ENGINE',None),'status',{})
+        stamp=(app.REVISION,status.get('done',0))
+        if app.SCANNING or not app.READY:
+            return []
+        if getattr(self,'_ideas_revision',None)!=stamp:
             with app.LOCK:
-                if app.SCANNING or not app.READY:
-                    return []
-                rev=app.REVISION
                 docs=set(app.document_ids())
                 items={k:r for k,r in app.INDEX.items() if permitted(r,docs) and shareable(r) and r.get('date')}
                 stars=set(app.favorite_ids())
-            existing=[set(ids) for ids in books.snapshot(app).values()]
-            out=[]
-            for event in insights.events(app.DATA,items,quality_stats(app,items),stars):
-                ids=event['picks']
-                if len(ids)<3 or any(set(ids)<=s for s in existing):
-                    continue
-                title=event['name'][:48]
-                topics=[t for t in sorted(TOPICS) if sum(t in (items[k]['name']+' '+items[k]['album']+
-                        ' '.join(items[k].get('notes',{}).get('tags',[]))) for k in ids)>=2]
-                if topics:
-                    title+=' · '+'、'.join(topics[:2])
-                versions=sorted((k,items[k]['version']) for k in ids)
-                code=hashlib.sha256(json.dumps(versions).encode()).hexdigest()
-                out.append(dict(code=code,title=title,ids=ids))
-            self._ideas=out
-            self._ideas_revision=rev
+            self._ideas=assistant_ideas.discover(self,items,stars,stamp[0])
+            self._ideas_revision=stamp
         hidden=json.loads(_protect(path.read_bytes(),True)) if path.exists() else []
         if dismiss and any(x['code']==dismiss for x in self._ideas) and dismiss not in hidden:
             save_private(path,hidden+[dismiss])
@@ -298,6 +289,11 @@ class Desk:
             raise ValueError('本对话已达调用上限')
         # The user supplies a provider-enforced upper bound in cents. Never infer prices.
         budget, cap = body.get('budget'), body.get('cap')
+        if (not self.mobile and body.get('noBudget') is True and chat['budget'] is None
+                and budget is None and cap is None):
+            chat['calls'] += 1
+            self.commit(chats)
+            return
         if (type(budget) is not int or type(cap) is not int or not 0 <= cap <= budget <= 1_000_000
                 or chat['budget'] not in (None, budget) or chat['reserved'] + cap > budget):
             raise ValueError('请核对单次费用上限和对话剩余预算')
@@ -329,6 +325,10 @@ class Desk:
 
     def run(self, b):
         action = b['action']
+        if action == 'stream_state' and not self.mobile:
+            sid,ticket,text=getattr(self,'partial',(None,None,''))
+            visible=bool(ticket and b.get('ticket')==ticket and b.get('sid')==sid and not self.stop.is_set())
+            return dict(partial=text if visible else '')
         if action == 'stop':
             self.review = self.turn = None
             self.stop.set()
@@ -340,6 +340,7 @@ class Desk:
             self.stop = Event()
             return self.command(action, b)
         finally:
+            self.partial=(None,None,"")
             self.lock.release()
 
     def command(self, action, b):
@@ -452,7 +453,7 @@ class Desk:
                 c['title']=idea['title']
                 c['filters']=Selection([]).filters()
                 c['rows']=find(self.app,c,self.stop)
-                c['turns']=[dict(text='查看成册建议',reply='按拍摄时间、清晰度与相似度在电脑本地选片。可继续筛选，尚未成册。')]
+                c['turns']=[dict(text='查看成册建议',reply='依据'+idea['source']+'在电脑本地选出 '+str(len(c['rows']))+' 张，可继续筛选，尚未成册。')]
                 self.commit(chats)
                 self.ideas(idea['code'])
                 return self.view()
@@ -507,8 +508,19 @@ class Desk:
                 text = b['text']
                 if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1000:
                     raise ValueError('请输入 1 到 1000 字的选片条件')
+                if re.search('重新搜索|重新找|重新查|从头找',text):
+                    keep=chat['filters'].get('excluded',[])
+                    chat.pop('subset',None)
+                    chat['filters']=dict(Selection([]).filters(),excluded=keep)
+                elif re.search('改成|改为|换成|换为',text) and any(t in text for t in TOPICS):
+                    chat['filters'].update(topics=[],keyword='')
+                if re.search('所有年份|不限年份|跨年',text) and chat['filters']:
+                    chat['filters'].update(year=None,month=None,day=None)
+                s=Selection.resume([],chat['filters'])
                 month, day, dated = calendar_filter(text, chat['filters'])
                 normalized = re.sub(r'(\d)\s+年', r'\1年', text.strip())
+                if re.search('相似|类似|近似|连拍',text) and re.search('留一|留1|每组一',text):
+                    normalized+=' 相似的留一张'
                 if dated and not re.search(r'\d+\s*张', normalized):
                     normalized += f" 最多 {s.filters()['limit']} 张"
                 s.refine(normalized, date.today().year)

@@ -91,6 +91,104 @@ def outbound(text):
     return text
 
 
+def calendar_day(text):
+    """A single explicit calendar day can be bound locally even after redaction."""
+    from datetime import date
+    def number(s):
+        if s.isascii():
+            return int(s)
+        digits = '零一二三四五六七八九'
+        if '十' not in s:
+            return digits.index(s)
+        a, b = s.split('十')
+        return (digits.index(a) if a else 1) * 10 + (digits.index(b) if b else 0)
+
+    part = r'(\d{1,2}|[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])'
+    hits = re.findall(r'(?<!\d)(\d{4})[-/年.]'+part+r'[-/月.]'+part+r'(?!\d)[日号]?', text)
+    if len(hits) == 1:
+        y, m, d = hits[0]
+        return date(int(y), number(m), number(d)).isoformat()
+
+
+def refinement(text, previous):
+    """Resolve explicit corrections locally, including turns with no transmitted history."""
+    from datetime import date
+    clean = text.replace('排除截图','')
+    if re.search('不要|除了|不含|排除|或者|还是|不想|仅调用一次', clean):
+        return {}
+    result = {}
+    if re.search('重新搜索|重新找|重新查|从头找', text):
+        result['reset'] = True
+    if re.search('所有年份|不限年份|跨年', text):
+        result['all_years'] = True
+    years = {int(x) for x in re.findall(r'(?<!\d)((?:19|20)\d{2})\s*年', text)}
+    if '去年' in text:
+        years.add(date.today().year - 1)
+    if '今年' in text:
+        years.add(date.today().year)
+    if len(years) == 1 and not re.search(r'之前|之后|以前|以后|截至|以来|除外|至今|不是', text):
+        result['year'] = years.pop()
+    if re.search('相似|类似|近似|连拍',text) and re.search('留一|留1|每组一',text):
+        result['deduplicate'] = True
+    if '排除截图' in text:
+        result['exclude_screenshots'] = True
+    if previous and not result.get('reset') and re.fullmatch(
+            r'(?:再|只|就|仅|继续|请|帮我|保留|只留|缩到|看|要|选|选出|留|最多|限制为|改成|改为|去年|今年|[0-9]+年|[0-9]+张|的|照片|[。！ ，])+', text):
+        result['retain_topic'] = True
+    return result
+
+
+def combination(server, text, *, found=False):
+    """Explicit search followed by a small set of display or proposal actions."""
+    from assistant_selection import TOPICS
+    if not re.match(r'^(?:帮我|请)?(?:重新搜索|重新找|找|查找|搜索|选)', text):
+        return None
+    parts = re.split('[，,；;]',text.strip('。 '))
+    if len(parts) < 2 or not any(t in text for t in ('网格','瀑布流','拼贴','等高','排序','拟定相册','建册')):
+        return None
+    query = []
+    ops = []
+    for part in parts:
+        part = part.strip()
+        if re.fullmatch(r'(?:并|再|然后)?(?:切换为|切换到|用|改成)?(?:规则网格|瀑布流|大小拼贴|等高变宽|按文件名|从新到旧|从旧到新)(?:排序)?', part):
+            ops.append(actions.local_intent(part))
+        elif m := re.fullmatch(r'(?:并|再|然后)?(?:拟定相册|建册)\s*[「《]([^」》]{1,64})[」》]', part):
+            ops.append(('propose_album',dict(title=m[1])))
+        elif part != '只做草稿':
+            if ops:
+                raise ValueError("请分开说明搜索条件和后续操作")
+            query.append(part)
+    q = ''.join(query)
+    terms = [t for t in sorted(TOPICS) if t in q]
+    residue = re.sub(r'帮我|请|重新搜索|重新找|查找|搜索|选出|找|选|拍的|的|所有年份|不限年份|跨年|所有|全部|照片|排除截图|去年|今年|最多|[0-9]{4}年|[0-9]+张|\s','',q)
+    for word in terms:
+        residue = residue.replace(word,'')
+    limits = re.findall(r'([0-9]+)张', q)
+    if (residue or not terms or not 1 <= len(ops) <= 3 or len(limits)>1
+            or len(re.findall(r'[0-9]{4}年|去年|今年',q))>1
+            or len({op[0] for op in ops}) != len(ops)):
+        raise ValueError("请明确选片主题、数量和后续操作")
+    args = refinement(q,{})
+    if args.pop('all_years', False):
+        args['reset'] = True
+    if limits:
+        args['limit'] = int(limits[0])
+    if found:
+        filters = server.chat['filters']
+        if set(filters.get('topics', [])) != set(terms) or any(n not in server.tools for n, _ in ops):
+            return None
+        if limits and len(server.chat['rows']) > int(limits[0]):
+            return None
+        result = {'候选数量': len(server.chat['rows'])}
+    else:
+        result = server.tool('search_photos',dict(args,query=' '.join(terms)))
+    if not result['候选数量']:
+        return '没有找到匹配的照片，未执行后续操作。'
+    for op in ops:
+        server.tool(*op)
+    return f"找到 {result['候选数量']} 张照片。"+'、'.join(NAMES[op[0]] for op in ops)+'。尚未写入。'
+
+
 class Turn:
     def __init__(self, desk, chat, item, text, image_ids, local=False):
         self.desk=desk
@@ -107,11 +205,13 @@ class Turn:
         self.approved=False
         self.responses=item.protocol=='responses'
         self.created=monotonic()
+        self.stream=False
         self.steps=0
         self.start_rows=deepcopy(chat['rows'])
         self.ticket=None
         self.seen_calls=set()
         self.summary=""
+        self.details=[]
         self.probe=None
         self.usage=[]
         self.messages=[dict(role='system',content=SYSTEM+f" 当前年份为 {__import__('datetime').date.today().year}。")]
@@ -121,6 +221,7 @@ class Turn:
                                       dict(role='assistant',content=t['reply'])])
         self.sent=self.text if local else outbound(self.text)
         self.constraints={}
+        self.refine=refinement(self.text,chat['filters']) if not local else {}
         if not local:
             exact=re.findall(r'(?<!\d)(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?',self.text)
             if len(set(exact))>1:
@@ -153,6 +254,8 @@ class Turn:
 
     def payload(self):
         data=dict(model=self.item.model)
+        if self.stream:
+            data['stream']=True
         specs=[dict(name=t['name'],description=t['description'],parameters=t['inputSchema']) for t in self.tools]
         if self.responses:
             data.update(input=self.messages,store=False,max_output_tokens=512)
@@ -173,7 +276,7 @@ class Turn:
         for i,image in enumerate(self.images):
             preview=preview.replace('data:image/jpeg;base64,'+image,f'【小图 {i+1}】',1)
         return desk.view(review=dict(chat=True,local=self.local,url=self.item.url,model=self.item.model,
-            text=preview,question=self.sent,history=sum(1 for m in self.messages if m.get('role')=='user')-1,
+            text=preview,stream=self.stream,question=self.sent,history=sum(1 for m in self.messages if m.get('role')=='user')-1,
             toolCount=len(self.tools) if not self.images and self.steps<MAX_TOOL_ROUNDS else 0,ticket=self.ticket,probe=bool(self.probe),hasResults=bool(self.steps),summary=self.summary,pictures=[base64.b64decode(x).hex() for x in self.images],count=len(self.images),
             purpose='测试看图' if self.probe=='image' else '测试工具调用' if self.probe else '查看已选小图' if self.images else '回传工具结果' if self.steps else '对话与相册工具',
             cost='本机运行，无接口费用' if self.local else '费用由提供商收取，每次确认只请求一次'))
@@ -182,6 +285,7 @@ class Turn:
         if (not self.ticket or self.ticket!=b.get('ticket') or b.get('agree') is not True
                 or monotonic()-self.created>600 or self.wire!=self.payload()):
             raise ValueError('审批已失效，请重新发起')
+        self.active_ticket=self.ticket
         self.ticket=None
         if self.stop.is_set() or desk.stop.is_set():
             raise ValueError('已停止')
@@ -213,7 +317,12 @@ class Turn:
                 raise ValueError('已停止')
         def send():
             try:
-                result.append(api.request_json(self.item,self.wire,connected))
+                def publish(partial):
+                    if self.stop.is_set() or not self.desk.guard():
+                        raise ValueError("已停止")
+                    self.desk.partial=(self.chat['sid'],self.active_ticket,partial)
+                opts={'update':publish} if self.stream else {}
+                result.append(api.request_json(self.item,self.wire,connected,**opts))
             except Exception as exc:
                 result.append(exc if type(exc) is ValueError else ValueError("服务暂不可用"))
             finally:
@@ -245,9 +354,33 @@ class Turn:
             self.seen_calls.add(cid)
             try:args=json.loads(raw)
             except ValueError:raise ValueError('模型工具参数无效') from None
+            if name=='propose_date_fix' and isinstance(args,dict) and not self.local:
+                day=calendar_day(self.text)
+                if day:
+                    args['day']=day
             if name=='search_photos' and isinstance(args,dict):
+                rules=dict(self.refine)
+                if rules.pop('retain_topic',False):
+                    for key in ('query','album','reset','favorites_only'):
+                        args.pop(key,None)
+                if rules.pop('all_years',False):
+                    for key in ('year','month','day'):
+                        args.pop(key,None)
+                        self.chat['filters'].pop(key,None)
+                    if self.chat['filters']:
+                        self.chat['filters']['year']=None
+                args.update(rules)
+                if self.constraints.get("day") and isinstance(args.get("query"), str):
+                    # A masked date is never a keyword. Keep any actual subject.
+                    args["query"]=args["query"].replace("[已隐藏]", "").strip(" 的")
+                    if not args["query"]:
+                        args.pop("query")
                 args.update(self.constraints)
             answer=self.server.tool(name,args)
+            if name in ('device_status','backup_status','pending_backup','album_storage',
+                        'duplicate_storage','check_media','recent_actions','enhancement_status',
+                        'assess_quality','recommend_enhancement'):
+                self.details.append(actions.describe(self.chat,name,answer))
             answers.append(json.dumps(answer,ensure_ascii=False))
         self.summary=' · '.join(NAMES[k] for k in self.server.trace)
         for raw in answers:
@@ -299,7 +432,22 @@ class Turn:
         if (not self.steps or self.ticket!=b.get('ticket') or self.stop.is_set() or
                 monotonic()-self.created>600 or desk.app.REVISION!=self.revision):
             raise ValueError('结果已过期，请重试')
-        return self.finish(desk,self.summary+'。结果仅在本机查看。',private=True)
+        summary=self.summary
+        if self.details:
+            summary+='。'+'\n\n'+'\n\n'.join(self.details).rstrip('。')
+        if self.server.trace == ['search_photos'] and not desk.mobile:
+            # If the owner keeps results private, finish only explicitly named
+            # display actions and a reviewable draft. No inferred write or send.
+            try:
+                extra=combination(self.server,self.text,found=True)
+            except ValueError:
+                # A failed composite operation must never commit partial UI commands.
+                self.server.ui.clear()
+                self.server.trace[:]=['search_photos']
+                extra=None
+            if extra:
+                summary='模型检索，本机继续处理。'+extra.rstrip('。')
+        return self.finish(desk,summary+'。结果仅在本机查看。',private=True)
 
     def finish(self,desk,text,private=False):
         if self.stop.is_set() or desk.stop.is_set():
@@ -310,6 +458,15 @@ class Turn:
         delta=f"增加 {len(now-before)} 张，移出 {len(before-now)} 张" if before!=now else ''
         self.chat['turns']=(self.chat['turns']+[dict(text=self.text,reply=text,sent=self.sent,delta=delta,usage=" / ".join(self.usage),
             channel=None if private else 'local' if self.local else self.item.url,tools=trace,images=len(self.images))])[-40:]
+        if self.images:
+            self.chat['turns'][-1]['pictureOrder'] = list(self.ids)
+            # Interpret only an explicit single choice, in upload order, never as a write.
+            choice = re.match(r'^\s*\**推荐第\s*([123一二三])\s*张(?!\s*[、和及或])',text)
+            if choice:
+                index = '123一二三'.index(choice[1]) % 3
+                if index < len(self.ids):
+                    key = self.ids[index]
+                    self.chat['turns'][-1]['suggested'] = key
         self.chat['draft']=''
         for k in ('calls','budget','reserved'):
             self.chat[k]=desk.chats[0][k]
@@ -355,7 +512,10 @@ def local_command(desk,chat,text):
     if re.search('删除|移走|移动|覆盖|发给|上传|授权|取消收藏',text):
         raise ValueError('助手不能执行此操作，照片没有改变')
     intent=actions.local_intent(text)
-    if intent:
+    combined=combination(server,text)
+    if combined:
+        reply=combined
+    elif intent:
         value=server.tool(*intent)
         reply=actions.describe(c,intent[0],value)
     elif re.search('统计|多少张|几张照片',text) and not re.search('去年|今年|[0-9]年|日落|海边',text):
@@ -418,6 +578,7 @@ def begin(desk,body):
     if not local and chat['calls']>=__import__('assistant_desk').MAX_CALLS:
         raise ValueError('本次对话预算次数已用完，请新建对话')
     turn=Turn(desk,chat,item,text,body.get('pictures',[]),local)
+    turn.stream=body.get('stream') is True and not (local or desk.mobile)
     if local and not turn.images:
         return turn.execute(desk)
     desk.turn=turn

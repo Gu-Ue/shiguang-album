@@ -158,8 +158,8 @@ def face_counts(data,items):
                 if k in items and (s,t)==(items[k]['size'],items[k]['mtime'])}
 
 
-def events(data,items,stats,stars):
-    faces=face_counts(data,items)
+def events(data,items,stats,stars,faces=None):
+    if faces is None:faces=face_counts(data,items)
     blocks=[]
     last=None
     for x in sorted(items.values(),key=lambda x:x['date']):

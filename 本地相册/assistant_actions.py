@@ -209,7 +209,7 @@ register(
 
 
 def route(tools, text):
-    names = {k for k, v in ROUTES.items() if re.search(v, text, re.I)}
+    names = {k for k, v in ROUTES.items() if re.search(v, text, re.I) or re.search(r"\b" + re.escape(k) + r"\b", text)}
     if names & {"seek_video", "play_video"}:
         names.add("search_video")
     return [t for t in tools if t["name"] not in ROUTES or t["name"] in names]
