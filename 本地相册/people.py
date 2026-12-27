@@ -9,6 +9,7 @@ LABELS=D/'名字.json'
 lock=threading.RLock()
 proc=None
 cache=None
+_pairs=None
 version=None
 pending=None
 
@@ -27,23 +28,47 @@ def refresh(items):
         proc=subprocess.Popen([sys.executable,str(BASE/'face_worker.py')],creationflags=0x08000000)
         pending=photos
 
-def labels():
-    return json.loads(LABELS.read_text(encoding='utf8')) if LABELS.exists() else {}
+def labels(edits=None):
+    names=json.loads(LABELS.read_text(encoding='utf8')) if LABELS.exists() else {}
+    for e in history() if edits is None else edits:
+        if 'rename' in e:
+            for key in e['anchors']:
+                names[key]=e['rename']
+    return names
+
+
+def record(title, count):
+    from datetime import datetime
+    return dict(summary=title,count=count,when=datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+
+def recent(edits):
+    out=[]
+    for e in reversed(edits[-40:]):
+        if "sample" in e:
+            title="新建人物 · "+e["sample"]["name"]
+            count=1
+        elif "add" in e:
+            title="添加到人物"
+            count=len({k for a in e["add"] for k in a["ids"]})
+        else:
+            title="改归人物" if e.get("to") else "移出人物"
+            count=len({v[0] for v in e.get("bindings",{}).values()})
+        out.append(dict(title=e.get("summary",title),count=e.get("count",count),when=e.get("when","")))
+    return out
+
 
 def rename(group,name):
-    global version
+    import secrets
     with lock:
         g=next((g for g in (cache or {}).get('groups',[]) if g['id']==group),None)
         if not g:raise ValueError('人物分组已更新，请重新打开人物相册')
-        names=labels()
-        samples={e['action'] for e in history() if 'sample' in e}
-        for key in g['anchors']:
-            if name or key in samples:names[key]=name
-            else:names.pop(key,None)
-        tmp=LABELS.with_suffix('.tmp')
-        tmp.write_text(json.dumps(names,ensure_ascii=False),encoding='utf8')
-        os.replace(tmp,LABELS)
-        version=None
+        if g['name']==name:return
+        edits=history()
+        title="改名 · "+(g['name'] or '未命名')+" → "+(name or '未命名')
+        edits.append(dict(action=secrets.token_hex(12),rename=name,anchors=g['anchors'],faces=[],to=[],
+                          **record(title,len(g['ids']))))
+        save_edits(edits)
 
 EDITS=D/'人物修正.json'
 
@@ -74,7 +99,7 @@ def add_sample(items,body,p):
         if (stat.st_size,stat.st_mtime)!=(it['size'],it['mtime']):raise ValueError('照片已变化，请刷新后重试')
         edits=history()
         anchor=secrets.token_hex(12)
-        edits.append(dict(action=anchor,sample=dict(id=k,name=name,box=box,version=it.get('version'),size=it['size'],mtime=it['mtime'],**result)))
+        edits.append(dict(action=anchor,**record("添加人物样本 · "+name,1),sample=dict(id=k,name=name,box=box,version=it.get('version'),size=it['size'],mtime=it['mtime'],**result)))
         save_edits(edits)
         data=list_groups(items)
         g=next(g for g in data['groups'] if g['name']==name)
@@ -198,6 +223,28 @@ def correct(items,body):
         if body.get('undo'):
             if not edits:raise ValueError('没有可以撤销的修正')
             edits.pop()
+        elif 'sources' in body:
+            sources=body['sources']
+            if (not isinstance(sources,list) or not sources or
+                any(not isinstance(t,str) or t not in groups for t in sources) or
+                len(set(sources))!=len(sources)):
+                raise ValueError('请重新选择人物分组')
+            target=body.get('target')
+            removing=body.get('deleteGroup') is True
+            if (removing and target is not None) or (not removing and (target not in sources or len(sources)<2)):
+                raise ValueError('请核对合并目标或确认删除分组')
+            selected=[groups[t] for t in sources]
+            if set(body.get('ids',[]))!={k for g in selected for k in g['ids']}:
+                raise ValueError('分组内容已变化，请重新核对')
+            dst=groups.get(target)
+            moving=[g for g in selected if g is not dst]
+            members=[(k,f) for g in moving for k,f,_,_ in g['members']]
+            names='、'.join(g['name'] or '未命名' for g in moving)[:85]
+            title='删除分组 · '+names if removing else '合并分组 · '+names+' → '+(dst['name'] or '未命名')
+            edits.append(dict(action=secrets.token_hex(12),to=dst['anchors'] if dst else [],
+                **record(title,len({k for k,_ in members})),
+                bindings={face:[k,items[k]['version']] for k,face in members if items[k].get('version')},
+                faces=[face for _,face in members]))
         elif 'addTo' in body:
             ids=list(dict.fromkeys(body.get('ids',[])))
             targets=list(dict.fromkeys(body['addTo']))
@@ -212,7 +259,9 @@ def correct(items,body):
                 missing=[k for k in ids if k not in existing]
                 if missing:additions.append(dict(anchors=g['anchors'],ids=missing))
             if not additions:return current
+            names="、".join(groups[t]["name"] or "未命名" for t in targets)
             edits.append(dict(action=secrets.token_hex(12),add=additions,
+                              **record("添加到人物 · "+names[:100],len({k for a in additions for k in a["ids"]})),
                               versions={k:items[k].get('version') for k in ids},
                               photos={k:[items[k]['size'],items[k]['mtime']] for k in ids}))
         else:
@@ -224,7 +273,17 @@ def correct(items,body):
                 raise ValueError('所选照片不属于当前人物')
             if target is not None and (not dst or dst is src):
                 raise ValueError('请选择其他人物')
+            label=src["name"] or "未命名"
+            if body.get("deleteGroup"):
+                if dst or ids!=set(src["ids"]):
+                    raise ValueError("分组内容已变化，请重新核对")
+                title="删除分组 · "+label
+            elif dst:
+                title=("合并分组 · " if ids==set(src["ids"]) else "改归人物 · ")+label+" → "+(dst["name"] or "未命名")
+            else:
+                title="从人物移出 · "+label
             edits.append(dict(action=secrets.token_hex(12),to=dst['anchors'] if dst else [],
+                              **record(title,len(ids)),
                               bindings={face:[k,items[k]['version']] for k,face,_,_ in src['members']
                                         if k in ids and items[k].get('version')},
                               faces=[face for k,face,_,_ in src['members'] if k in ids]))
@@ -250,7 +309,7 @@ def closest_group(groups,sim,used,name):
     return best
 
 def list_groups(items):
-    global cache,version
+    global cache,version,_pairs
     import numpy as np
     photos={k:(x['size'],x['mtime']) for k,x in items.items() if not x['video']}
     with lock:
@@ -258,7 +317,8 @@ def list_groups(items):
         stamp=(DB.stat().st_mtime_ns,photos,{k:x.get('version') for k,x in items.items()},
                EDITS.stat().st_mtime_ns if EDITS.exists() else 0,LABELS.stat().st_mtime_ns if LABELS.exists() else 0)
         if stamp!=version:
-            names=labels()
+            edits=history()
+            names=labels(edits)
             faces=[]
             done=failed=0
             with closing(sqlite3.connect(DB,timeout=10)) as db:
@@ -301,7 +361,6 @@ def list_groups(items):
                 centers[best]=g['total']/np.linalg.norm(g['total'])
                 if f['score']>g['quality']:
                     g.update(cover=k,box=f['box'],quality=f['score'])
-            edits=history()
             add_templates(groups,edits,photos,names,faces,items)
             merged={}
             for g in groups:
@@ -315,40 +374,48 @@ def list_groups(items):
                     if g['quality']>other['quality']:
                         for prop in ('cover','box','quality'): other[prop]=g[prop]
             groups=sorted(apply_edits(list(merged.values()),edits,photos,items),key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
+            # Reuse the detections already decoded for this snapshot. Manual
+            # membership and sample-only rows have no detection to average.
+            vectors={k+':'+key:v for k,_,key,v in faces}
+            for g in groups:
+                if not g['name'] and len(g['ids'])<2:continue
+                vs=[vectors[ref] for _,ref,_,_ in g['members'] if ref in vectors]
+                if vs:
+                    center=np.mean(vs,axis=0)
+                    g['_center']=center/max(float(np.linalg.norm(center)),.00001)
             signature=[(g['id'],g['name'],[(k,items[k].get('version')) for k in g['ids']]) for g in groups]
             revision=hashlib.sha256(json.dumps([signature,edits[-1]['action'] if edits else None]).encode()).hexdigest()
-            cache=dict(groups=groups,revision=revision,canUndo=bool(edits),total=len(photos),done=done,failed=failed)
+            cache=dict(groups=groups,revision=revision,canUndo=bool(edits),recent=recent(edits),total=len(photos),done=done,failed=failed)
+            _pairs=None
             version=stamp
         return dict(cache,groups=[{k:g[k] for k in ('id','ids','name','cover','box','edited')} for g in cache['groups']])
 
-def suggestions(items):
+def _suggest_pairs(groups):
     import numpy as np
+    candidates=[(g,set(g['ids'])) for g in groups if '_center' in g]
+    if not candidates:return []
+    centers=np.stack([g['_center'] for g,_ in candidates])
+    pairs=[]
+    for i,(a,photos) in enumerate(candidates):
+        # Bound temporary storage to one row. Recheck the original dot
+        # product at the threshold, preserving scores and tie order.
+        scores=np.einsum('ij,j->i',centers[:i],centers[i])
+        for j in np.flatnonzero(scores>.3599):
+            b,other=candidates[j]
+            if (a['name'] and b['name']) or not photos.isdisjoint(other):continue
+            score=float(centers[i]@centers[j])
+            if score>.36:pairs.append(dict(a=a['id'],b=b['id'],score=round(score,3)))
+    return sorted(pairs,key=lambda t:-t['score'])[:30]
+
+
+def suggestions(items):
+    global _pairs
     with lock:
         current=list_groups(items)
-        if not DB.exists():return dict(groups=[],pairs=[])
-        # Compare named and multi-photo groups, excluding previously separated faces.
-        with closing(sqlite3.connect(DB)) as db:
-            vectors={}
-            for k,s,t,raw in db.execute('SELECT id,size,t,faces FROM files WHERE faces IS NOT NULL'):
-                if k not in items or (s,t)!=(items[k]['size'],items[k]['mtime']):continue
-                for f in json.loads(raw):
-                    v=np.array(f['vec'],dtype='f')
-                    vectors[k+':'+hashlib.sha256(v.tobytes()).hexdigest()[:24]]=v
-        candidates=[]
-        for g in cache['groups']:
-            if not g['name'] and len(g['ids'])<2:continue
-            vs=[vectors[ref] for k,ref,_,_ in g['members'] if ref in vectors]
-            if not vs:continue
-            center=np.mean(vs,axis=0)
-            candidates.append((g,center/max(float(np.linalg.norm(center)),.00001)))
-        pairs=[]
-        for i,(a,v) in enumerate(candidates):
-            for b,w in candidates[:i]:
-                if a['name'] and b['name'] or set(a['ids']).intersection(b['ids']):continue
-                score=float(v@w)
-                if score>.36:pairs.append(dict(a=a['id'],b=b['id'],score=round(score,3)))
+        if 'revision' not in current:return dict(groups=[],pairs=[])
+        if _pairs is None:_pairs=_suggest_pairs(cache['groups'])
         return dict(groups=[g for g in current['groups'] if g['name'] or len(g['ids'])>1],
-                    pairs=sorted(pairs,key=lambda t:-t['score'])[:30],revision=current.get('revision'))
+                    pairs=[p.copy() for p in _pairs],revision=current['revision'])
 
 
 def merge_suggestion(items,body):
@@ -360,6 +427,23 @@ def merge_suggestion(items,body):
         a,b=byid[body['a']],byid[body['b']]
         if a['name']:a,b=b,a
         return correct(items,dict(source=a['id'],target=b['id'],ids=a['ids'],revision=body['revision']))
+
+
+def desktop_groups(items):
+    # Keep the preview local to the desktop timeline. Never replay an edit.
+    with lock:
+        result = visible_groups(items)
+        rows = [dict(r) for r in result.get("recent", [])]
+        for row, edit in zip(rows, reversed(history()[-40:])):
+            versions = dict(edit.get("versions", {}))
+            for key, stamp in edit.get("bindings", {}).values():
+                versions[key] = stamp
+            if "sample" in edit:
+                sample = edit["sample"]
+                versions[sample["id"]] = sample.get("version")
+            row["previewIds"] = [k for k, stamp in versions.items()
+                                 if stamp and bound(items.get(k), stamp)][:4]
+        return dict(result, recent=rows)
 
 
 def visible_groups(items):

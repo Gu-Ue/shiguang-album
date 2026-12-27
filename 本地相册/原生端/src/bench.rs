@@ -30,6 +30,17 @@ impl Run {
         let _ = fs::write(base().join("原生端/bench-state.json"), self.log.to_string());
     }
     pub fn layout_input(&self, raw: &mut RawInput) {
+        if std::env::args().any(|s|s=="--keys-test") {
+            let (key,ctrl)=match self.stage/2 {
+                1=>(Key::A,true),2|4|6|9|11|13=>(Key::Escape,false),
+                3|10=>(Key::F2,false),5=>(Key::Delete,false),7=>(Key::Enter,false),
+                8=>(Key::I,true),12=>(Key::F,true),14=>(Key::N,true),
+                _=>return,
+            };
+            raw.modifiers=if ctrl {Modifiers::CTRL|Modifiers::COMMAND}else{Modifiers::NONE};
+            raw.events.push(Event::Key{key,physical_key:None,pressed:self.stage%2==0,repeat:false,modifiers:raw.modifiers});
+            return;
+        }
         if std::env::args().any(|s| s == "--select-test") {
             let k = self.stage;
             let pos = match k {
@@ -125,6 +136,34 @@ impl Run {
         }
     }
     pub fn step(&mut self, a: &mut App, c: &Context) {
+        if std::env::args().any(|s|s=="--keys-test") {
+            c.request_repaint();
+            if !a.ready || a.filtered.is_empty() {return;}
+            let pass=match self.stage {
+                3=>a.selection.len()==a.filtered.len(),
+                5=>{let empty=!a.selecting && a.selection.is_empty();
+                    a.selecting=true;a.selection.insert(a.photos[a.filtered[0]].id.clone());empty},
+                7=>a.dialog.kind=="重命名" && !a.dialog.text.is_empty(),
+                9|13=>a.dialog.kind.is_empty(),
+                11=>a.dialog.kind=="移入回收站",
+                15=>a.view.is_some(),
+                17=>a.details,
+                19=>!a.details,
+                21=>a.dialog.kind=="重命名",
+                23=>{let closed=a.dialog.kind.is_empty();a.close_view();a.finish_selection();closed},
+                25=>a.searching && c.wants_keyboard_input(),
+                27=>!a.searching,
+                29=>a.dialog.kind=="新建相册",
+                _=>true,
+            };
+            if !pass {self.log["failed"]=json!(self.stage);}
+            self.stage+=1;
+            if self.stage>=30 {
+                self.phase("keys");
+                c.send_viewport_cmd(ViewportCommand::Close);
+            }
+            return;
+        }
         c.request_repaint();
         if self.born.elapsed().as_secs() > 80 {
             self.log["timeout"] = json!(self.stage);
@@ -517,12 +556,15 @@ impl Run {
         }
         if std::env::args().any(|s| s == "--design") {
             if self.stage == 0 && a.ready {
+                if std::env::args().any(|s|s=="--reference-size") {
+                    c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1280.,819.)));
+                }
                 a.theme = 2;
                 a.appearance(c);
                 self.stage = 1;
                 self.at = Instant::now();
             }
-            if self.stage > 0 && self.at.elapsed().as_millis() > 700 {
+            if self.stage > 0 && self.at.elapsed().as_millis() > 700 && Instant::now()>=a.until {
                 c.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
                 self.at = Instant::now();
             }
@@ -577,7 +619,7 @@ impl Run {
                 } else if self.stage == 1 {
                     a.theme = 1;
                     a.appearance(c);
-                    c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(930., 620.)));
+                    if !std::env::args().any(|s|s=="--reference-size"){c.send_viewport_cmd(ViewportCommand::InnerSize(vec2(930., 620.)));}
                     self.stage = 2
                 } else {
                     c.send_viewport_cmd(ViewportCommand::Close)

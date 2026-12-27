@@ -1,6 +1,21 @@
 use super::*;
 use crate::ui::{accent, line_field, muted, thumb, title, toolbar};
-fn label(g: &Value) -> String {
+fn person_input(u:&mut Ui,text:&mut String,focused:&mut bool)->Response {
+    edit_name(u,text,focused,"输入人物名字",40)
+}
+fn edit_name(u:&mut Ui,text:&mut String,focused:&mut bool,hint:&str,limit:usize)->Response {
+    let mut edit=line_field(u,text,hint,u.available_width())
+        .id_salt("person-name-field").font(FontId::proportional(16.)).char_limit(limit).show(u);
+    if !*focused && u.is_enabled() {
+        *focused=true;
+        edit.response.request_focus();
+        let range=egui::text::CCursorRange::two(egui::text::CCursor::new(0),egui::text::CCursor::new(text.chars().count()));
+        edit.state.cursor.set_char_range(Some(range));
+        edit.state.store(u.ctx(),edit.response.id);
+    }
+    edit.response
+}
+pub(super) fn label(g: &Value) -> String {
     let name = st(&g["name"]);
     if name.is_empty() {
         "未命名".into()
@@ -27,30 +42,82 @@ pub(crate) fn primary(u: &Ui, label: &str, danger: bool) -> Button<'static> {
     Button::new(RichText::new(label.to_owned()).strong().color(ink)).fill(fill)
 }
 
-pub(crate) fn mark(u: &mut Ui, aurora: bool, danger: bool) {
-    let (bar, _) = u.allocate_exact_size(vec2(4., 21.), Sense::hover());
-    if aurora && !danger {
-        let (top, bottom) = if u.visuals().dark_mode {
-            (Color32::from_rgb(125,227,255), Color32::from_rgb(207,146,255))
-        } else {
-            (Color32::from_rgb(18,106,182), Color32::from_rgb(135,57,203))
-        };
-        u.painter().rect_filled(bar, 2, accent(u));
-        for i in 0..19 {
-            let y = bar.top() + 1. + i as f32;
-            let col = top.lerp_to_gamma(bottom, i as f32 / 18.);
-            u.painter().hline(bar.x_range(), y, Stroke::new(1.1_f32,col));
+fn trash_grid(width:f32,density:f32)->(usize,f32){
+    let width=width.max(1.);
+    let cols=(((width+10.)/(density.max(1.)+10.)).floor() as usize).max(1);
+    (cols,((width+10.)/cols as f32-10.).floor().max(1.))
+}
+#[test]
+fn recycle_grid_keeps_all_tiles_inside_the_viewport(){
+    for width in [1.,200.,520.,900.,1320.,2300.] {
+        for density in [115.,145.,320.] {
+            let (cols,size)=trash_grid(width,density);
+            assert!(cols>0 && size>=1.);
+            assert!((size+10.)*cols as f32-10.<=width);
+            if width>800. {assert!(cols>=2);}
         }
-    } else {
-        u.painter().rect_filled(bar, 2, if danger { warning_color(u) } else { accent(u) });
     }
+}
+fn trash_step(index:usize,len:usize,previous:bool,next:bool)->Option<usize>{
+    if previous {index.checked_sub(1)} else if next && index+1<len {Some(index+1)} else {None}
+}
+fn trash_resource(item:&Value,large:bool,mask:bool)->Option<String>{
+    if !large && mask && flag(&item["document"]) { return None; }
+    let prefix=if large {"/trash-preview/"}else{"/thumb/trash-"};
+    Some(format!("{prefix}{}?v={}",st(&item["trashId"]),st(&item["trashVersion"])))
+}
+fn trash_picture(u:&Ui,images:&mut Images,item:&Value,r:Rect,large:bool){
+    let Some(path)=trash_resource(item,large,images.mask_docs) else {
+        crate::ui::document_mask(u,r);
+        return;
+    };
+    if large {images.set_pair(&path,"");}
+    let p=u.painter_at(r);
+    let radius=if large{12}else{crate::ui::thumb_radius(r,false)};
+    if !large {p.rect_filled(r,radius,u.visuals().faint_bg_color);}
+    if let Some((id,size))=images.image(path.clone()) {
+        let scale=r.size()/size;
+        let frame=if large{Rect::from_center_size(r.center(),size*scale.min_elem())}else{r};
+        let uv=if large{Rect::from_min_max(Pos2::ZERO,pos2(1.,1.))}else{
+            Rect::from_center_size(pos2(0.5,0.5),Vec2::splat(size.min_elem())/size)
+        };
+        egui::Image::new((id,frame.size())).uv(uv).corner_radius(radius).paint_at(u,frame);
+        if flag(&item["video"]) {
+            let badge=Rect::from_min_size(frame.left_bottom()+vec2(7.,-27.),vec2(if large {66.}else{36.},20.));
+            p.rect_filled(badge,8,Color32::from_black_alpha(170));
+            p.text(badge.center(),Align2::CENTER_CENTER,if large {"视频封面"}else{"视频"},FontId::proportional(12.),Color32::WHITE);
+        }
+    } else if images.failed(&path) {
+        p.text(r.center(),Align2::CENTER_CENTER,if large {"暂时无法预览，请刷新回收站后再试"}else{"无预览"},
+               FontId::proportional(if large {15.}else{12.}),muted(u));
+    } else {
+        p.text(r.center(),Align2::CENTER_CENTER,"…",FontId::proportional(18.),muted(u));
+    }
+}
+
+#[test]
+fn trash_preview_respects_privacy_versions_and_list_edges(){
+    let mut row=json!({"trashId":"abc","trashVersion":"one","document":true});
+    assert_eq!(trash_resource(&row,false,true),None);
+    assert_eq!(trash_resource(&row,false,false).unwrap(),"/thumb/trash-abc?v=one");
+    assert_eq!(trash_resource(&row,true,true).unwrap(),"/trash-preview/abc?v=one");
+    row["document"]=json!(false);
+    row["trashVersion"]=json!("two");
+    assert_eq!(trash_resource(&row,false,true).unwrap(),"/thumb/trash-abc?v=two");
+    assert_eq!(trash_step(0,2,true,false),None);
+    assert_eq!(trash_step(0,2,false,true),Some(1));
+    assert_eq!(trash_step(1,2,false,true),None);
+    assert_eq!(trash_step(1,2,true,false),Some(0));
 }
 
 fn panel_width(kind: &str, screen: f32) -> f32 {
     let preferred: f32 = match kind {
+        "回收站预览" => (screen-84.).max(280.),
         "标签与备注" => 716.,
-        "页面显示" | "相册管理" | "跨设备删除同步" | "连接手机" | "备份与恢复" => 618.,
-        "索引与组件" | "导出" | "保存智能相册" | "照片信息" | "人物修正" => 562.,
+        "页面显示" => 516.,
+        "相册管理" | "连接手机" => 706.,
+        "备份与恢复" => 618.,
+        "成册建议" | "索引与组件" | "导出" | "保存智能相册" | "照片信息" | "人物修正" => 562.,
         _ => 480.,
     };
     preferred.min((screen - 84.).max(280.))
@@ -97,7 +164,9 @@ pub(crate) fn badge(u: &mut Ui, name: &str, aurora: bool, danger: bool) {
 pub(crate) fn section(u: &mut Ui, name: &str, body: impl FnOnce(&mut Ui)) {
     let tone = accent(u);
     let base = u.visuals().window_fill;
-    let fill = base.lerp_to_gamma(tone, if u.visuals().dark_mode {0.055} else {0.043});
+    let fill = if frost::active(u) {
+        if u.visuals().dark_mode{Color32::from_black_alpha(48)}else{Color32::from_white_alpha(102)}
+    }else{base.lerp_to_gamma(tone, if u.visuals().dark_mode {0.055} else {0.043})};
     Frame::new().fill(fill).stroke(Stroke::new(1_f32,base.lerp_to_gamma(tone,0.15)))
         .inner_margin(Margin::symmetric(13,9)).corner_radius(16).show(u, |u| {
         u.set_min_width(u.available_width());
@@ -166,7 +235,7 @@ pub(crate) fn scroll_edges(u: &Ui, r: Rect, offset: f32, height: f32) {
 pub(crate) fn action(u: &mut Ui, s: &str) -> bool {
     let response = u.add(primary(u,s,false));
     if response.hovered() {
-        crate::ui::glow(u, response.rect, 1., 10)
+        crate::ui::glow(u, response.rect, 1., u.visuals().widgets.hovered.corner_radius.nw)
     }
     response.clicked()
 }
@@ -231,11 +300,13 @@ fn person_choice(
     if focused {
         p.rect_stroke(rect, 12, Stroke::new(1.5_f32, color), StrokeKind::Inside);
     }
-    let center = rect.center_top() + vec2(0., 40.);
-    let photo = Rect::from_center_size(center, Vec2::splat(64.));
+    let lift=motion::value(u.ctx(),id.with("person-target"),selected as u8 as f32,0.2);
+    let expand=motion::appear(u.ctx(),id.with("spread"),0.2);
+    let center = rect.center_top() + vec2((1.-expand)*(u.clip_rect().center().x-rect.center().x)*0.76, 45.-5.*lift);
+    let photo = Rect::from_center_size(center, Vec2::splat(60.+8.*lift));
     thumb(u, images, &st(&g["cover"]), photo, Some(&g["box"]));
     if selected {
-        p.circle_stroke(center, 35., Stroke::new(2.0_f32, color));
+        p.circle_stroke(center, 32.+4.*lift, Stroke::new(2.0_f32, color));
         let badge = center + vec2(24., 23.);
         p.circle_filled(badge, 11., u.visuals().window_fill);
         p.circle_filled(badge, 9., color);
@@ -260,7 +331,7 @@ fn person_choice(
         TextStyle::Body,
     );
     let short = caption.elided;
-    let pos = Align2::CENTER_CENTER.anchor_size(center + vec2(0., 48.), caption.size());
+    let pos = Align2::CENTER_CENTER.anchor_size(center + vec2(0., 45.), caption.size());
     p.galley(
         pos.min,
         caption,
@@ -271,7 +342,7 @@ fn person_choice(
         },
     );
     p.text(
-        center + vec2(0., 68.),
+        center + vec2(0., 64.),
         Align2::CENTER_CENTER,
         count,
         FontId::proportional(13.),
@@ -295,7 +366,195 @@ impl Dialog {
     }
 }
 
+fn page_icon(label:&str)->&'static str {
+    if let Some((_,_,icon))=NAV.iter().find(|(_,name,_)|*name==label){return icon;}
+    match label{
+        "资料库"=>"\u{e8a5}", "重复与连拍"=>"\u{e8c8}", "日期修复"=>"\u{e787}",
+        "精选回忆"=>"\u{e823}", "文件夹"=>"\u{e838}", "连接手机"=>"\u{e8ea}",
+        "使用教程"=>"\u{e82d}", _=>"\u{e713}",
+    }
+}
+
+fn page_toggle(u:&mut Ui,id:&str,label:&str,width:f32,on:bool)->bool{
+    let (r,b)=u.allocate_exact_size(vec2(width,38.),Sense::click());
+    let b=b.on_hover_cursor(CursorIcon::PointingHand);
+    b.widget_info(||WidgetInfo::selected(WidgetType::Checkbox,u.is_enabled(),on,label));
+    let p=u.painter();
+    if b.hovered()||b.has_focus(){p.rect_filled(r,11,u.visuals().widgets.hovered.weak_bg_fill);}
+    let fg=u.visuals().text_color();
+    p.text(r.left_center()+vec2(18.,0.),Align2::CENTER_CENTER,page_icon(label),FontId::proportional(16.),fg);
+    p.text(r.left_center()+vec2(37.,0.),Align2::LEFT_CENTER,label,FontId::proportional(15.),fg);
+    crate::ui::switch_rail(u,r.right_center()-vec2(26.,0.),u.id().with(("visible",id)),on);
+    b.clicked()
+}
+
+#[test]
+fn optional_pages_have_distinct_icons(){
+    let icons=crate::navigation::OPTIONAL.map(|(_,name)|page_icon(name));
+    assert_eq!(icons.into_iter().collect::<HashSet<_>>().len(),icons.len());
+}
+
+impl App{
+    fn visibility_sheet(&mut self,u:&mut Ui)->bool{
+        use crate::navigation::OPTIONAL;
+        let w=u.available_width();
+        u.spacing_mut().item_spacing.y=7.;
+        toolbar(u,|u|{
+            u.label(RichText::new("\u{e9e9}").size(20.).color(accent(u)));
+            u.label(RichText::new("页面显示").font(crate::ui::heading(22.)));
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                u.label(RichText::new(format!("已显示 {} / {}",OPTIONAL.len().saturating_sub(self.dialog.targets.len()),OPTIONAL.len())).color(muted(u)).size(14.));
+            });
+        });
+        u.label(RichText::new("全部照片、我的相册、相册管理始终显示。").size(14.).color(muted(u)));
+        let enabled=self.busy.is_empty()&&self.selection.is_empty()&&self.view.is_none();
+        if !enabled {u.weak("请先完成多选或关闭预览。");}
+        let limit=(u.ctx().screen_rect().height()-if enabled{202.}else{242.}).max(90.);
+        ScrollArea::vertical().id_salt("visible pages").max_height(limit).auto_shrink([false,true]).show(u,|u|{
+            u.spacing_mut().item_spacing=vec2(14.,3.);
+            let cols=if w>=396.{2}else{1};
+            let width=((w-10.-14.*(cols-1) as f32)/cols as f32).floor();
+            for (group,range) in [("图库与探索",0..6),("整理与来源",6..12),("设备与帮助",12..14)]{
+                u.add_space(9.);
+                u.label(RichText::new(group).color(muted(u)).size(13.));
+                u.add_space(1.);
+                for row in OPTIONAL[range].chunks(cols){
+                    u.horizontal(|u|{
+                        for &(id,label) in row{
+                            let on=!self.dialog.targets.contains(id);
+                            if page_toggle(u,id,label,width,on){
+                                if on{self.dialog.targets.insert(id.into());}else{self.dialog.targets.remove(id);}
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        u.add_space(6.);
+        let mut close=false;
+        u.spacing_mut().button_padding=vec2(if w<395.{7.}else{14.},9.);
+        let small=w<395.;
+        if small && self.previous_pages.is_some() && u.button("撤销上次设置").clicked(){
+            self.dialog.targets=self.previous_pages.clone().unwrap_or_default();
+        }
+        toolbar(u,|u|{
+            let reset=u.add(Button::new("恢复默认").min_size(vec2(86.,36.)));
+            if reset.clicked(){self.dialog.targets=crate::navigation::read_hidden(&Value::Null);}
+            if !small{
+                if let Some(old)=&self.previous_pages{
+                    if u.button("撤销上次设置").clicked(){self.dialog.targets=old.clone();}
+                }
+            }
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                if u.add_enabled(enabled,primary(u,"保存",false).min_size(vec2(67.,36.))).clicked(){
+                    self.apply_pages(self.dialog.targets.clone());close=true;
+                }
+                if u.add(Button::new("取消").min_size(vec2(64.,36.))).clicked(){close=true;}
+            });
+        });
+        close
+    }
+}
+
 impl App {
+    pub fn people_sidebar(&mut self,c:&Context) {
+        let id=Id::new("people drawer motion");
+        let width=(c.available_rect().width()*0.34).clamp(264.,366.);
+        let pos=motion::value(c,id,if self.people_log{1.}else{0.},0.43);
+        // Keep both grids at their normal width. Slide the history layer only.
+        let amount=width*pos*pos*(3.-2.*pos);
+        if amount<0.1{return;}
+        let vis=c.style().visuals.clone();
+        let line=vis.text_color().gamma_multiply(0.12);
+        let view=c.available_rect();
+        let bounds=Rect::from_min_size(view.right_top()-vec2(amount,0.),vec2(width,view.height()));
+        Area::new(Id::new("people-log")).order(Order::Middle).movable(false)
+            .fixed_pos(bounds.min).default_size(bounds.size()).constrain(false)
+            .fade_in(false).sense(Sense::click()).show(c,|outer|{
+                outer.set_min_size(bounds.size());
+                let panel=Rect::from_min_size(bounds.min+vec2(4.,11.),vec2(width-19.,(bounds.height()-25.).max(50.)));
+                let body=panel.shrink(15.);
+                let mut content=outer.new_child(UiBuilder::new().id_salt("people-body").max_rect(body).layout(Layout::top_down(Align::Min)));
+                content.set_clip_rect(view.intersect(panel.expand(1.)));
+                let u=&mut content;
+                u.painter().rect_filled(panel,19,vis.window_fill.to_opaque());
+                frost::sheet(u,panel,19);
+                u.painter().rect_stroke(panel,19,Stroke::new(1_f32,line),StrokeKind::Inside);
+                let tint=accent(u);
+                u.horizontal(|u|{
+                    u.colored_label(tint,RichText::new(symbol("人物")).size(19.));
+                    u.label(RichText::new("人物操作记录").font(crate::ui::heading(17.)));
+                    u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                        if u.add(Button::new(RichText::new("×").size(20.)).frame(false)).on_hover_text("收起记录").clicked(){self.people_log=false;c.request_repaint();}
+                    });
+                });
+                u.add_space(12.);
+                let list=arr(&self.groups["recent"]);
+                if list.is_empty(){u.label(RichText::new("还没有可撤销的人物修正").color(muted(u)));return;}
+                let id=Id::new(("people record",self.groups["revision"].to_string()));
+                let which=c.data(|d|d.get_temp::<usize>(id).unwrap_or_default()).min(list.len()-1);
+                let surface=vis.text_color().gamma_multiply(0.055);
+                let mut undo=false;
+                let h=(u.available_height()-62.).max(70.);
+                ScrollArea::vertical().id_salt(id).max_height(h).auto_shrink([false,false]).show(u,|u|{
+                    let row=&list[which];
+                    Frame::new().corner_radius(16).fill(surface).stroke(Stroke::new(1_f32,line)).inner_margin(12).show(u,|u|{
+                        u.set_width(u.available_width());
+                        u.horizontal_wrapped(|u|{
+                            u.colored_label(tint,RichText::new(if which==0{"最新一次"}else{"较早记录"}).strong().size(13.));
+                            u.with_layout(Layout::right_to_left(Align::Center),|u|{u.label(RichText::new(record_time(row)).size(12.).color(muted(u)));});
+                        });
+                        u.add_space(6.);
+                        u.add(Label::new(RichText::new(st(&row["title"])).font(crate::ui::heading(17.))).wrap());
+                        let ids=arr(&row["previewIds"]);
+                        if !ids.is_empty(){
+                            u.add_space(9.);
+                            let side=((u.available_width()-15.)/4.).clamp(26.,76.);
+                            u.horizontal(|u|{
+                                u.spacing_mut().item_spacing.x=5.;
+                                for key in ids.iter().take(4) {
+                                    let (tile,_)=u.allocate_exact_size(Vec2::splat(side),Sense::hover());
+                                    if u.is_rect_visible(tile){thumb(u,&mut self.images,&st(key),tile,None);}
+                                }
+                            });
+                        }
+                        u.add_space(6.);
+                        let qty=n(&row["count"]);
+                        let mut info=if qty>0{format!("{} 张 · ",qty)}else{String::new()};
+                        info.push_str(if which!=0{"仅预览，需先撤销较新的操作"}else if st(&row["title"]).starts_with("删除分组"){"将恢复分组和照片归属，原图保留"}else{"撤销后恢复操作前的人物信息"});
+                        u.add(Label::new(RichText::new(info).size(13.).color(muted(u))).wrap());
+                    });
+                    u.add_space(10.);
+                    for (i,r) in list.iter().enumerate().filter(|(i,_)|*i!=which) {
+                        let (slot,hit)=u.allocate_exact_size(vec2(u.available_width(),59.),Sense::click());
+                        if !u.is_rect_visible(slot){continue;}
+                        let hit=hit.on_hover_cursor(CursorIcon::PointingHand);
+                        if hit.hovered()||hit.has_focus(){u.painter().rect_filled(slot,11,surface);}
+                        let tile=Rect::from_min_size(slot.left_top()+vec2(5.,9.),Vec2::splat(41.));
+                        if let Some(key)=arr(&r["previewIds"]).first(){thumb(u,&mut self.images,&st(key),tile,None);}
+                        else {u.painter().rect_filled(tile,10,surface);u.painter().text(tile.center(),Align2::CENTER_CENTER,"↶",FontId::proportional(18.),tint);}
+                        let mut sub=u.new_child(UiBuilder::new().max_rect(Rect::from_min_max(slot.min+vec2(55.,9.),slot.max-vec2(4.,3.))).layout(Layout::top_down(Align::Min)));
+                        let title=st(&r["title"]);
+                        sub.add(Label::new(RichText::new(&title).strong().size(14.)).truncate());
+                        let mut meta=record_time(r);
+                        if n(&r["count"])>0{meta.push_str(&format!("  ·  {} 张",n(&r["count"])));}
+                        sub.add(Label::new(RichText::new(meta).size(12.).color(muted(u))).truncate());
+                        if hit.clicked(){c.data_mut(|d|d.insert_temp(id,i));u.scroll_to_rect(Rect::from_min_size(u.min_rect().min,Vec2::splat(1.)),Some(Align::TOP));}
+                        hit.on_hover_text(title);
+                    }
+                });
+                u.add_space(9.);
+                u.horizontal(|u|{
+                    if which!=0 {
+                        if u.button("返回最新一次").clicked(){c.data_mut(|d|d.insert_temp(id,0usize));}
+                    } else {u.label(RichText::new("按时间倒序撤销").size(12.).color(muted(u)));}
+                    u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                        undo=u.add_enabled(self.people_log&&pos>0.98&&which==0&&self.busy.is_empty()&&flag(&self.groups["canUndo"]),primary(u,"撤销本次",false)).clicked();
+                    });
+                });
+                if undo {self.post("person-correct",json!({"revision":self.groups["revision"],"undo":true}));}
+            });
+    }
     pub fn cards(&mut self, u: &mut Ui) {
         let people = self.mode == People;
         let gap = if people { 18. } else { 23. };
@@ -307,9 +566,9 @@ impl App {
                 self.wheel(u, true);
             }
         }
-        let cols = ((width + gap) / if people { 178. } else { self.album_width + gap })
-            .floor()
-            .max(1.) as usize;
+        let cols=if people {
+            ((width+gap)/178.).floor().max(1.) as usize
+        }else{((width+gap)/(self.album_width+gap)).floor().max(1.) as usize};
         let w = ((width + gap) / cols as f32).floor() - gap;
         let h = if people { w } else { (w / 1.22).round() };
         let mut cards = vec![];
@@ -317,9 +576,7 @@ impl App {
         if people {
             for g in arr(&self.groups["groups"]) {
                 let count = arr(&g["ids"]).len();
-                if (self.singles || count > 1 || flag(&g["edited"]) || !st(&g["name"]).is_empty())
-                    && label(g).to_lowercase().contains(&q)
-                {
+                if self.visible_person(g,&q) {
                     cards.push((
                         label(g),
                         st(&g["cover"]),
@@ -333,6 +590,7 @@ impl App {
         }
         let cards = if people { &cards } else { &self.album_cards };
         let mut chosen = None;
+        let mut rename=None;
         let mut picked = HashSet::new();
         if !people && self.selecting {
             for id in &self.selection {
@@ -357,11 +615,13 @@ impl App {
             sc = sc.vertical_scroll_offset(y)
         }
         u.spacing_mut().item_spacing = vec2(gap, 16.);
-        let can_clear = !people && self.can_deselect(u);
+        let can_clear = if people {self.picking_people && self.dialog.kind.is_empty() && self.tour==0
+            && self.busy.is_empty() && !u.ctx().memory(|m|m.any_popup_open())}else{self.can_deselect(u)};
         let viewport = u.available_rect_before_wrap();
         let cards_area = sc.auto_shrink([false, false]).show_rows(u, h + 74., cards.len().div_ceil(cols), |u, range| {
             Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
             let clear = can_clear && crate::ui::blank_clicked(u, viewport);
+            let range_end=range.end;
             for row in range {
                 u.horizontal(|u| {
                     for (name, key, count, gid, b, videos) in
@@ -377,42 +637,43 @@ impl App {
                             }
                             Rect::from_min_max(cover.min+vec2(0.,10.+t*4.),cover.max+vec2(0.,t*4.))
                         }else{cover};
-                        if t > 0. {
-                            u.painter().rect_filled(
-                                r.expand(5.),
-                                18,
-                                accent(u).gamma_multiply(0.105 * t),
-                            );
-                        }
-                        if !people
-                            && (self.docs.contains(key)
-                                || ["卡证", "证件", "卡包", "钱包"]
-                                    .iter()
-                                    .any(|x| crate::ui::album_label(name).contains(x)))
-                        {
-                            u.painter()
-                                .rect_filled(cover, 18, accent(u).gamma_multiply(0.10));
-                            u.painter().text(
-                                cover.center(),
-                                Align2::CENTER_CENTER,
-                                "\u{e8d4}",
-                                FontId::proportional(50.),
-                                accent(u),
-                            );
+                        let full_cover=cover;
+                        let selected=people && self.picked_people.contains(gid);
+                        let pick_id=u.id().with(("person selection",gid));
+                        let cover=if people {crate::ui::pick_rect(u,pick_id,cover,selected)}else{cover};
+                        let corner=crate::ui::thumb_radius(cover,b.is_some());
+                        if self.images.mask_docs && !people && ["卡证","证件","卡包","钱包"].iter()
+                            .any(|x|crate::ui::album_label(name).contains(x)){
+                            crate::ui::document_mask(u,cover);
                         } else {
                             thumb(u, &mut self.images, key, cover, b.as_ref());
+                            if let Some((dest,id,born))=&self.returning_photo{
+                                let t=born.elapsed().as_secs_f32()/0.32;
+                                if t<1. && people && dest==gid && !self.people_log && u.is_rect_visible(cover){
+                                    let k=motion::out(t);
+                                    let source=viewport.center_bottom()-vec2(0.,34.);
+                                    let point=source.lerp(cover.center(),k)-vec2(0.,46.*(t*std::f32::consts::PI).sin());
+                                    let tile=Rect::from_center_size(point,Vec2::splat(62.-31.*k));
+                                    let paint=u.painter().clone().with_layer_id(LayerId::new(Order::Foreground,Id::new("undo return")));
+                                    paint.rect_filled(tile.expand(2.),14,accent(u));
+                                    let mut icon=u.new_child(UiBuilder::new().max_rect(tile).layer_id(paint.layer_id()));
+                                    icon.set_clip_rect(viewport);
+                                    thumb(&icon,&mut self.images,id,tile,None);
+                                    u.ctx().request_repaint();
+                                }
+                            }
                         }
                         if t > 0. {
-                            if self.aurora && res.hovered(){aurora::beam(u.painter(),cover,t);}
-                            crate::ui::glow(u, cover, t, if people { 32 } else { 18 });
+                            if self.aurora && res.hovered(){aurora::beam(u.painter(),cover,t,corner);}
+                            crate::ui::glow(u, cover, t, corner);
                         }
                         let painter = u.painter_at(r);
                         let caption = if people {
                             name.as_str()
                         } else {
-                            crate::ui::album_label(name)
+                            self.album_aliases.get(name).map(String::as_str).unwrap_or_else(||crate::ui::album_label(name))
                         };
-                        let origin = cover.left_bottom() + vec2(4., 12.);
+                        let origin = full_cover.left_bottom() + vec2(4., 12.);
                         // Clip both lines within their own column, including large video counts.
                         let draw = |pos, text, font, color| {
                             let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
@@ -434,7 +695,12 @@ impl App {
                         };
                         draw(origin + vec2(0., 26.), meta, FontId::proportional(14.), muted(u));
                         if self.dialog.kind.is_empty() && self.tour == 0 {
-                            res.clone().on_hover_text(name);
+                            if !self.picking_people {res.clone().on_hover_text(if people {format!("{name}  点名字或按 F2 改名，右键多选")}else{format!("{name}  F2 改显示名")});}
+                            if res.hovered() && !u.ctx().wants_keyboard_input() && self.busy.is_empty()
+                                && !u.ctx().memory(|m|m.any_popup_open()) && self.selection.is_empty() && self.picked_people.is_empty()
+                                && crate::ui::shortcut(u.ctx(),Key::F2,Modifiers::NONE) {
+                                rename=Some(if people {gid.clone()}else{name.clone()});
+                            }
                         }
                         if !people && self.selecting {
                             let active = picked.contains(name);
@@ -456,7 +722,7 @@ impl App {
                             if active {
                                 painter.rect_stroke(
                                     cover,
-                                    18,
+                                    corner,
                                     Stroke::new(3_f32, accent(u)),
                                     StrokeKind::Inside,
                                 );
@@ -470,7 +736,16 @@ impl App {
                             }
                         }
                         let res = res.on_hover_cursor(CursorIcon::PointingHand);
-                        if !people
+                        if people && self.dialog.kind.is_empty() && self.tour==0 {
+                            crate::ui::pick_mark(u,pick_id,cover,corner,selected,self.picking_people,self.frost,self.aurora);
+                            if res.secondary_clicked() || res.clicked() && (self.picking_people || u.input(|i|i.modifiers.ctrl)) {
+                                self.picking_people=true;
+                                if let Some(i)=self.picked_people.iter().position(|g|g==gid){self.picked_people.remove(i);}
+                                else {self.picked_people.push(gid.clone());}
+                            }else if res.clicked() && res.interact_pointer_pos().is_some_and(|p|p.y>full_cover.bottom()){
+                                rename=Some(gid.clone());
+                            }else if res.clicked(){chosen=Some((name.clone(),gid.clone()));}
+                        }else if !people
                             && (res.secondary_clicked()
                                 || (res.clicked()
                                     && (self.selecting || u.input(|i| i.modifiers.ctrl))))
@@ -512,13 +787,18 @@ impl App {
                     }
                 });
             }
+            if people && self.picking_people && range_end==cards.len().div_ceil(cols) { u.add_space(76.); }
             clear
         });
         if cards_area.inner {
-            self.finish_selection();
+            if people {self.picking_people=false;self.picked_people.clear();}
+            else {self.finish_selection();}
         }
         self.layout.top = cards_area.state.offset.y;
-        if let Some((name, gid)) = chosen {
+        if let Some(key)=rename {
+            motion::key_hint(u.ctx(),"F2");
+            if people {self.rename_group(&key);}else{self.album_rename("folder",&key);}
+        }else if let Some((name, gid)) = chosen {
             self.searching = false;
             self.search.clear();
             if people {
@@ -531,41 +811,115 @@ impl App {
         }
     }
     pub fn trash_ui(&mut self, u: &mut Ui) {
-        if arr(&self.trash).is_empty() {
+        let width=(u.available_width()-6.).max(1.);
+        self.layout.width=width;
+        if self.dialog.kind.is_empty() && !u.ctx().memory(|m|m.any_popup_open()) {
+            self.wheel(u,true);
+        }
+        let rows = arr(&self.trash);
+        if rows.is_empty() {
             self.empty_state(u);
             return;
         }
-        u.label(RichText::new("移入满 30 天后自动永久删除，请及时恢复。").color(muted(u)));
-        u.add_space(4.);
-        let mut restore = None;
-        ScrollArea::vertical().auto_shrink([false, true]).show(u, |u| {
-            Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
-            for item in arr(&self.trash) {
-                let width = u.available_width() - 112.;
-                u.horizontal(|u| {
-                    u.vertical(|u| {
-                        u.set_width(width);
-                        u.spacing_mut().item_spacing.y = 4.;
-                        let name = st(&item["name"]);
-                        u.add(Label::new(RichText::new(&name).font(crate::ui::heading(16.))).truncate())
-                            .on_hover_text(name);
-                        let meta = format!("{}    {}", st(&item["deletedAt"]), st(&item["path"]));
-                        u.add(Label::new(RichText::new(&meta).size(14.).color(muted(u))).truncate())
-                            .on_hover_text(meta);
-                    });
-                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                        if u.button(RichText::new("恢复原位置").color(accent(u))).clicked() {
-                            restore = Some(st(&item["trashId"]));
+        u.label(RichText::new("移入满 30 天后自动永久删除，请及时恢复。").size(14.).color(muted(u)));
+        u.add_space(6.);
+        let mut open=None;
+        let (cols,size)=trash_grid(width,self.density);
+        u.spacing_mut().item_spacing.y=10.;
+        ScrollArea::vertical().id_salt("trash grid").auto_shrink([false,true])
+            .show_rows(u,size,rows.len().div_ceil(cols),|u,visible|{
+                Self::scroll_keys(u,self.tour==0 && self.dialog.kind.is_empty());
+                for row in visible {
+                    let (area,_)=u.allocate_exact_size(vec2(u.available_width(),size),Sense::hover());
+                    for (col,item) in rows[row*cols..].iter().take(cols).enumerate(){
+                        let tile=Rect::from_min_size(area.min+vec2(col as f32*(size+10.),0.),Vec2::splat(size));
+                        if !u.is_rect_visible(tile){continue;}
+                        let id=Id::new(("trash tile",item["trashId"].as_str()));
+                        let hit=u.interact(tile,id,Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        trash_picture(u,&mut self.images,item,tile,false);
+                        if self.dialog.kind.is_empty(){
+                            if hit.hovered()||hit.has_focus(){
+                                u.painter().rect_stroke(tile,crate::ui::thumb_radius(tile,false),Stroke::new(2_f32,accent(u)),StrokeKind::Inside);
+                            }
+                            if hit.clicked(){open=Some(st(&item["trashId"]));}
+                            if !self.images.mask_docs || !flag(&item["document"]) {
+                                hit.on_hover_text(st(&item["name"]));
+                            }
                         }
-                    });
-                });
-                u.separator();
-            }
-        });
-        if let Some(id) = restore {
-            self.dialog("恢复文件");
-            self.dialog.ids = vec![id];
+                    }
+                }
+            });
+        if let Some(id)=open {
+            self.dialog("回收站预览");
+            self.dialog.ids=vec![id];
+            self.dialog.confirm=true; // Show the file inspector by default.
         }
+    }
+
+    fn trash_preview_ui(&mut self,u:&mut Ui)->bool {
+        crate::viewer::cinema_style(u);
+        let rows=arr(&self.trash);
+        let Some(index)=rows.iter().position(|r|r["trashId"].as_str()==self.dialog.ids.first().map(String::as_str)) else {
+            u.label("此项目已不在回收站。");
+            return u.button("返回回收站").clicked();
+        };
+        let item=&rows[index];
+        let name=st(&item["name"]);
+        let path=st(&item["path"]);
+        let mut close=false;
+        let mut restore=false;
+        toolbar(u,|u|{
+            close=u.add_sized([36.,36.],crate::viewer::tool(u,"\u{e72b}",18.,false)).on_hover_text("返回回收站").clicked();
+            u.add_sized([(u.available_width()-285.).max(60.),36.],Label::new(RichText::new(&name).size(16.)).truncate().halign(Align::Min)).on_hover_text(&name);
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                restore=u.add(primary(u,"恢复原位置",false)).clicked();
+                if u.add(crate::viewer::tool(u,"\u{e946}",17.,self.dialog.confirm)).on_hover_text("文件详情  Ctrl + I").clicked()
+                    || u.input(|i|i.modifiers.ctrl&&i.key_pressed(Key::I)) {
+                    self.dialog.confirm=!self.dialog.confirm;
+                }
+                u.label(format!("{} / {}",index+1,rows.len()));
+            });
+        });
+        u.add_space(10.);
+        let (area,_)=u.allocate_exact_size(vec2(u.available_width(),(u.ctx().screen_rect().height()-160.).max(175.)),Sense::hover());
+        let mut stage=area;
+        if self.dialog.confirm {
+            let width=(area.width()*0.31).clamp(257.,342.);
+            let panel=Rect::from_min_max(pos2(area.right()-width,area.top()),area.max);
+            stage.max.x=panel.left()-8.;
+            u.painter().rect_filled(panel,17,u.visuals().text_color().gamma_multiply(0.065));
+            let mut info=u.new_child(UiBuilder::new().max_rect(panel.shrink(17.)));
+            info.spacing_mut().item_spacing.y=6.;
+            ScrollArea::vertical().id_salt(("deleted info",index)).auto_shrink([false,false]).show(&mut info,|u|{
+                u.label(RichText::new("文件详情").font(crate::ui::heading(19.)));
+                let dimensions=if n(&item["width"])>0&&n(&item["height"])>0{
+                    format!("{} × {}",n(&item["width"]),n(&item["height"]))
+                }else{String::new()};
+                for (label,value) in [("文件名",name),("移入时间",st(&item["deletedAt"])),("拍摄日期",st(&item["date"])),
+                    ("尺寸",dimensions),("大小",fmt_size(n(&item["size"]))),("原位置",path)]{
+                    if value.is_empty(){continue;}
+                    u.add_space(6.);
+                    u.label(RichText::new(label).size(13.).color(muted(u)));
+                    let mut job=egui::text::LayoutJob::simple(value,FontId::proportional(15.),u.visuals().text_color(),u.available_width().max(1.));
+                    job.wrap.break_anywhere=true;
+                    u.add(Label::new(job).wrap().selectable(true));
+                }
+            });
+        }
+        trash_picture(u,&mut self.images,item,stage.shrink2(vec2(43.,2.)),true);
+        let mut previous=u.input(|i|i.key_pressed(Key::ArrowLeft));
+        let mut next=u.input(|i|i.key_pressed(Key::ArrowRight));
+        for (x,label,enabled,clicked) in [(stage.left()+18.,"‹",index>0,&mut previous),(stage.right()-18.,"›",index+1<rows.len(),&mut next)] {
+            if enabled && u.put(Rect::from_center_size(pos2(x,stage.center().y),vec2(36.,42.)),crate::viewer::tool(u,label,24.,false)).clicked(){*clicked=true;}
+        }
+        if restore {
+            self.images.clear_large();
+            self.dialog.kind="恢复文件".into();
+            self.dialog.confirm=false;
+        }else if let Some(to)=trash_step(index,rows.len(),previous,next) {
+            self.dialog.ids=vec![st(&rows[to]["trashId"])];
+        }
+        close
     }
     pub fn tools(&mut self, u: &mut Ui, menu: bool) {
         let can_add = if let Some(j) = self.view {
@@ -575,6 +929,10 @@ impl App {
                 .iter()
                 .any(|id| self.index.get(id).is_some_and(|&i| !self.photos[i].video))
         };
+        if (self.view.is_some() || self.selection.len()==1) && u.button("重命名    F2").clicked() {
+            if menu { u.close_menu() }
+            self.dialog("重命名");
+        }
         let names = if self.person.is_empty() {
             vec!["添加到人物", "移动到文件夹", "移入回收站"]
         } else {
@@ -614,6 +972,15 @@ impl App {
             extra: if k=="保存智能相册" {self.search.clone()} else {String::new()},
             ..Default::default()
         };
+        if k=="重命名" {
+            if let [id]=self.dialog.ids.as_slice() {
+                if let Some(&i)=self.index.get(id) {
+                    let path=std::path::Path::new(&self.photos[i].name);
+                    self.dialog.text=path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    self.dialog.extra=path.extension().unwrap_or_default().to_string_lossy().into_owned();
+                }
+            }
+        }
         if k=="页面显示" {self.dialog.targets=self.hidden.clone();}
         if k=="标签与备注" {self.init_editor();}
     }
@@ -654,6 +1021,27 @@ impl App {
                     .clicked();
             });
         });
+        let source_h=if screen.height()>=640. && !self.dialog.ids.is_empty() {99.}else{0.};
+        if source_h>0. {
+            let (line,_)=u.allocate_exact_size(vec2(width,source_h-12.),Sense::hover());
+            u.painter().rect_filled(line,15,color.gamma_multiply(0.075));
+            let count=self.dialog.ids.len();
+            let show=count.min(3);
+            for (i,id) in self.dialog.ids.iter().take(show).enumerate(){
+                let tile=Rect::from_center_size(line.left_center()+vec2(46.+i as f32*26.,0.),Vec2::splat(68.));
+                u.painter().rect_filled(tile.expand(2.),13,u.visuals().window_fill);
+                thumb(u,&mut self.images,id,tile,None);
+            }
+            let info=line.left_center()+vec2(70.+show as f32*26.,0.);
+            u.painter().text(info-vec2(0.,12.),Align2::LEFT_CENTER,format!("待核对 · {count} 张"),crate::ui::heading(16.),color);
+            let note=if self.dialog.targets.is_empty() {"请选择下方人物".to_string()}else{
+                let first=people.iter().find(|v|self.dialog.targets.contains(&st(&v["id"]))).map(label).unwrap_or_default();
+                let name=first.chars().take(8).collect::<String>();
+                if multiple{format!("添加至 {name} 等 {} 人",self.dialog.targets.len())}else{format!("改归 {name}")}
+            };
+            let hint=u.painter().layout_no_wrap(note,FontId::proportional(14.),muted);
+            u.painter().with_clip_rect(line.shrink(6.)).galley(info+vec2(0.,3.),hint,muted);
+        }
         u.add_enabled_ui(self.busy.is_empty(), |u| {
             let search = u.add(
                 TextEdit::singleline(&mut self.dialog.filter)
@@ -701,7 +1089,7 @@ impl App {
                     g["id"] != self.person && (q.is_empty() || label(g).to_lowercase().contains(&q))
                 })
                 .collect();
-            let (cols, rows) = people_grid(width, screen.height(), people.len());
+            let (cols, rows) = people_grid(width, screen.height()-source_h, people.len());
             let height = rows as f32 * (PERSON_HEIGHT + PERSON_GAP) - PERSON_GAP;
             if groups.is_empty() {
                 let msg = if self.groups.is_null() {
@@ -764,7 +1152,7 @@ impl App {
                     });
                 });
             }
-            u.separator();
+            u.add_space(6.);
             u.spacing_mut().interact_size.y = 38.;
             u.horizontal(|u| {
                 let n = self.dialog.targets.len();
@@ -858,53 +1246,13 @@ impl App {
             "开启无线连接后，用手机输入配对码"
         };
         let color = accent(u);
-        Frame::new()
-            .inner_margin(13)
-            .corner_radius(14)
-            .fill(color.gamma_multiply(0.08))
-            .show(u, |u| {
-                u.set_min_width(u.available_width());
-                u.horizontal(|u| {
-                    let (r, _) = u.allocate_exact_size(vec2(122., 62.), Sense::hover());
-                    let paint = u.painter();
-                    let pt = |x, y| r.min + vec2(x, y);
-                    let line = Stroke::new(2_f32, color);
-                    for (x, y, w, h) in [(3., 7., 58., 39.), (92., 9., 25., 44.)] {
-                        paint.rect_stroke(
-                            Rect::from_min_size(pt(x, y), vec2(w, h)),
-                            5,
-                            line,
-                            StrokeKind::Inside,
-                        );
-                    }
-                    for (x, y, xx, yy) in [
-                        (4., 37., 60., 37.),
-                        (32., 45., 32., 54.),
-                        (18., 54., 46., 54.),
-                        (102., 47., 107., 47.),
-                        (23., 22., 30., 28.),
-                        (30., 28., 41., 16.),
-                    ] {
-                        paint.line_segment([pt(x, y), pt(xx, yy)], line);
-                    }
-                    for x in [69., 77., 85.] {
-                        paint.circle_filled(pt(x, 29.), 1.9, Color32::from_rgb(197, 166, 91));
-                    }
-                    u.vertical(|u| {
-                        u.spacing_mut().item_spacing.y = 5.;
-                        u.label(RichText::new(status).font(crate::ui::heading(19.)));
-                        u.colored_label(crate::ui::muted(u), RichText::new(hint).size(14.));
-                    });
-                });
-            });
-        if let Some(tab) = crate::ui::segments(
-            u,
-            &["无线看原图", "Wi-Fi 备份", "数据线同步", "手机唤起"],
-            self.dialog.phone_tab,
-        ) {
-            self.dialog.phone_tab = tab;
-            self.dialog.confirm = false;
-        }
+        toolbar(u,|u|{
+            u.label(RichText::new(status).size(18.));
+            if self.dialog.phone_tab==3 && paired && matches!(wake_mode.as_str(),"ready"|"waiting"){
+                u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("暂停待命").clicked(){command="pause-wake";}});
+            }
+        });
+        u.colored_label(muted(u),RichText::new(hint).size(14.));
         let primary = |u: &mut Ui, label: &str, enabled: bool| {
             let text = if u.visuals().dark_mode {
                 u.visuals().extreme_bg_color
@@ -920,7 +1268,7 @@ impl App {
                 })
                 .inner;
             if res.hovered() {
-                crate::ui::glow(u, res.rect, 1., 10)
+                crate::ui::glow(u, res.rect, 1., u.visuals().widgets.hovered.corner_radius.nw)
             }
             res.clicked()
         };
@@ -931,7 +1279,7 @@ impl App {
             let enabled=ready || mode=="waiting";
             let mut device=String::new();
             u.spacing_mut().item_spacing.y=9.;
-            u.label("已配对手机查看原图时启动后台，空闲 5 分钟后断开。");
+
             if !paired {
                 u.colored_label(muted(u),"请先在「无线看原图」中完成配对。");
             } else {
@@ -945,45 +1293,35 @@ impl App {
                                 u.selectable_value(&mut self.host,st(&x[0]),format!("{}   {}",st(&x[1]),st(&x[0])));
                             }
                         });
-                } else if !st(&wake["host"]).is_empty(){
-                    u.label(format!("局域网   {}",st(&wake["host"])));
                 }
+                let host=st(&wake["host"]);
                 let remote=if enabled{st(&wake["remote"])}else{st(&h["tailscale"])};
-                if !remote.is_empty(){
-                    u.horizontal_wrapped(|u|{
-                        u.label(format!("Tailscale 只读唤起   {remote}"));
-                        if u.small_button("复制地址").clicked(){u.ctx().copy_text(remote.clone());}
-                    });
-                    u.colored_label(muted(u),"使用流量时，手机先连接 Tailscale，在「连接电脑」中保存上方地址。");
-                }
-                if enabled{
-                    u.horizontal_wrapped(|u|{
-                        if u.button("暂停待命").clicked(){command="pause-wake";}
-                        if u.button("关闭并清除备份授权").clicked(){command="disable";}
-                    });
+                let addresses=[("局域网",if enabled{host.as_str()}else{""}),("Tailscale 只读",remote.as_str())];
+                if enabled && !host.is_empty() && !remote.is_empty() && u.available_width()>405.{
+                    u.columns(2,|cols|{for (col,(label,ip)) in cols.iter_mut().zip(addresses){stat_card(col,label,ip,true);}});
                 }else{
+                    for (label,ip) in addresses {if !ip.is_empty(){stat_card(u,label,ip,true);}}
+                }
+                if !enabled {
                     if primary(u,if mode=="paused"{"恢复待命"}else{"开启手机唤起"},!self.host.is_empty()){
                         command="enable";
-                    }
-                    if mode=="paused"||mode=="stopped"{
-                        if u.button("关闭并清除备份授权").clicked(){command="disable";}
                     }
                 }
                 if mode!="off" && !mode.is_empty(){
                     let mut login=flag(&wake["login"]);
-                    if u.checkbox(&mut login,"登录 Windows 后自动待命（暂停时不启动）").changed(){
+                    if u.add(crate::ui::option_switch(&mut login,"登录 Windows 后自动待命",false)).changed(){
                         command=if login{"login"}else{"nologin"};
                     }
-                    u.separator();
-                    u.strong("允许指定手机发起备份");
-                    u.label("仅限局域网，每次 30 分钟。请在手机「管理 → 连接电脑」核对编号。");
+                    u.add_space(6.);
+                    u.label("允许指定手机发起备份");
+                    u.colored_label(muted(u),"仅限局域网，每次 30 分钟。在手机「连接电脑」核对编号。");
                     for entry in arr(&wake["devices"]){
                         let id=st(&entry["id"]);
                         let allowed=flag(&entry["allowed"]);
                         u.horizontal_wrapped(|u|{
                             u.monospace(&id);
                             let left=n(&entry["remaining"]);
-                            if left>0{u.colored_label(color,format!("接收中 · {} 分钟",(left+59)/60));}
+                            if left>0{u.colored_label(color,format!("接收中  {} 分钟",(left+59)/60));}
                             if u.add_enabled(allowed || ready && !st(&wake["host"]).is_empty(),
                                 Button::new(if allowed{"撤销备份授权"}else{"允许发起备份"})).clicked(){
                                 device=id;command=if allowed{"revoke"}else{"grant"};
@@ -991,6 +1329,14 @@ impl App {
                         });
                     }
                 }
+            }
+            if paired {
+                disclose(u,"待命规则与权限",|u|{
+                    prose(u,"已配对手机查看原图时才启动后台，空闲 5 分钟后断开。暂停时不会随登录启动。异地只读需手机先连接 Tailscale 并保存地址。");
+                    if enabled || matches!(mode.as_str(),"paused"|"stopped"){
+                        if u.button(warning_text(u,"关闭并清除备份授权")).clicked(){command="disable";}
+                    }
+                });
             }
             if !device.is_empty(){
                 self.phone_at=Instant::now();
@@ -1014,7 +1360,7 @@ impl App {
                         }
                     });
                 } else {
-                    u.label(format!("局域网  {}  ·  {}",self.host,if flag(&h["recent"]){"手机已连接"}else{"等待连接"}));
+                    stat_card(u,"局域网",&self.host,true);
                 }
                 if !paired {u.label("请先到「无线看原图」开启连接，用手机输入配对码。");}
                 if scoped && remaining==0 {
@@ -1025,16 +1371,16 @@ impl App {
                     u.strong(format!("剩余 {:02}:{:02}   {}",remaining/60,remaining%60,st(&h["receiving"])));
                     if primary(u,"暂停接收",true){command="pause";}
                 } else {
-                    if primary(u,"开启 Wi-Fi 接收 · 30 分钟",paired && !self.host.is_empty()){command="receive";}
+                    if primary(u,"开启 Wi-Fi 接收（30 分钟）",paired && !self.host.is_empty()){command="receive";}
                     if !st(&h["receiving"]).is_empty(){u.weak(st(&h["receiving"]));}
                 }
                 prose(u,"手机「管理 → Wi-Fi 增量备份 → 立即上传」。中断后可续传。");
-                u.separator();
+                u.add_space(6.);
                 let mut enabled=can_sync;
-                if u.add_enabled(paired && !self.host.is_empty(),Checkbox::new(&mut enabled,"允许手机同步虚拟相册")).changed(){command=if enabled{"albums"}else{"noalbums"};}
+                if u.add_enabled(paired && !self.host.is_empty(),crate::ui::option_switch(&mut enabled,"允许手机同步虚拟相册",false)).changed(){command=if enabled{"albums"}else{"noalbums"};}
                 if active && paired {
-                    u.separator();
-                    u.strong("手机 AI 助手 · 单台设备 30 分钟");
+                    u.add_space(6.);
+                    u.strong("手机 AI 助手（单台设备 30 分钟）");
                     u.label("仅限局域网。授权同时允许手机发起本机画质增强并确认另存，原件不变。成册需另开同步。");
                     let model=st(&h["assistantModel"]);
                     if !model.is_empty(){u.label(format!("外部连接 · {model}。授权后手机点发送即可发文字，最多 3 次请求，可能计费。分享工具结果仍需确认。"));}
@@ -1081,7 +1427,7 @@ impl App {
             }
             let dual = st(&h["dual"]);
             if !dual.is_empty() {
-                u.label(format!("局域网  {}    ·    Tailscale  {}", self.host, dual));
+                stat_card(u,"局域网",&self.host,true);stat_card(u,"Tailscale 只读",&dual,true);
             } else if !active && !remote && !tailscale.is_empty() && local.is_some() {
                 if primary(u, "同时开启局域网和 Tailscale", true) {
                     command = "dual";
@@ -1092,7 +1438,7 @@ impl App {
                 u.horizontal(|u| {
                     u.strong("Tailscale");
                     u.monospace(&self.host);
-                    if u.small_button("复制地址").clicked() {
+                    if u.button("复制地址").clicked() {
                         u.ctx().copy_text(self.host.clone());
                     }
                 });
@@ -1145,10 +1491,10 @@ impl App {
                     u.label(format!("剩余 {} 秒", n(&h["seconds"])));
                 });
             }
-            u.collapsing("配对与网络设置", |u| {
+            disclose(u,"配对与网络设置", |u| {
                 if !active {
                     ComboBox::from_id_salt("ip")
-                        .width(360.)
+                        .width(u.available_width())
                         .selected_text(if self.host.is_empty() {
                             "选择电脑网络"
                         } else {
@@ -1218,7 +1564,11 @@ impl App {
                 command = if usb { "stop" } else { "usb" }
             }
             if running {
-                u.label(st(&h["progress"]));
+                let progress=st(&h["progress"]);
+                let k=motion::appear(u.ctx(),Id::new("transfer detail"),0.28);
+                Frame::new().inner_margin(9).corner_radius(18).fill(accent(u).gamma_multiply(0.07+0.08*k)).show(u,|u|{
+                    u.horizontal_wrapped(|u|{u.strong("传输中");u.label(progress);});
+                });
             }
             for line in arr(&h["result"]["lines"]) {
                 u.label(st(line));
@@ -1227,7 +1577,7 @@ impl App {
             u.colored_label(
                 crate::ui::muted(u),
                 format!(
-                    "{}    ·    {} 项待备份",
+                    "{}    {} 项待备份",
                     if updated.is_empty() {
                         "暂无同步记录".into()
                     } else {
@@ -1249,10 +1599,11 @@ impl App {
         if self.dialog.kind.is_empty() {
             return;
         }
+        if self.dialog.kind=="标签与备注"{self.inspector(c);return;}
         let k = self.dialog.kind.clone();
         let mut close = false;
         let alpha=motion::enter(c,Id::new(("panel entrance",&k)));
-        let danger = matches!(k.as_str(),"移入回收站" | "移出人物")
+        let danger = matches!(k.as_str(),"移入回收站" | "移出人物" | "删除人物分组" | "删除所选分组")
             || (self.dialog.confirm && matches!(k.as_str(),"跨设备删除同步" | "修改名字" | "新建人物"));
         let style = c.style();
         let dim = if style.visuals.dark_mode { 132 } else { 87 };
@@ -1260,7 +1611,7 @@ impl App {
             .stroke(Stroke::new(1_f32,style.visuals.window_fill.lerp_to_gamma(style.visuals.hyperlink_color,0.19)))
             .multiply_with_opacity(alpha);
         let result=Modal::new(Id::new(("panel",&k))).frame(frame)
-            .backdrop_color(Color32::from_black_alpha((dim as f32*alpha) as u8)).show(c,|u|{
+            .backdrop_color(Color32::from_black_alpha((dim as f32*alpha) as u8)).show(c,|u|crate::frost::lined(u,22.,23,|u|{
             panel_style(u);
             u.multiply_opacity(alpha);
  if matches!(k.as_str(),"添加到人物"|"归到其他人物") {
@@ -1269,7 +1620,10 @@ impl App {
  }
  let width=panel_width(&k,c.screen_rect().width());
  u.set_width(width);u.spacing_mut().item_spacing.y=12.;
- if self.aurora && !danger && width>=400. {
+ if k=="页面显示" {close=self.visibility_sheet(u);return;}
+ if k=="回收站预览" {close=self.trash_preview_ui(u);return;}
+        let simple=matches!(k.as_str(),"相册管理"|"连接手机"|"保存智能相册"|"人物修正"|"成册建议"|"回忆设置");
+        if self.aurora && !danger && !simple && width>=400. {
      let x=u.cursor().min;
      let band=Rect::from_min_size(x+vec2(width*0.34,-10.),vec2(width*0.62,61.));
      // Feather both ends so the artwork blends into the dialog in either theme.
@@ -1290,138 +1644,26 @@ impl App {
      }
      u.painter().add(mesh);
  }
- toolbar(u,|u|{panel_title(u,&k,self.aurora,danger);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}
-     if k=="页面显示" {
-         if u.add_enabled(self.busy.is_empty()&&self.selection.is_empty()&&self.view.is_none(),primary(u,"保存显示",false)).clicked(){
-             self.apply_pages(self.dialog.targets.clone());close=true;
-         }
-     }
- });});
- u.separator();
- let scroll = crate::work::panel(&k) || matches!(k.as_str(),"连接手机"|"照片信息"|"页面显示"|"相册管理"|"跨设备删除同步");
+ if simple {
+            toolbar(u,|u|{
+                u.label(RichText::new(&k).font(crate::ui::heading(21.)));
+                u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                    if u.add_sized([34.,34.],Button::new(RichText::new("×").size(22.)).frame(false)).on_hover_text("关闭").clicked(){close=true;}
+                });
+            });
+        }else{toolbar(u,|u|{panel_title(u,&k,self.aurora,danger);u.with_layout(Layout::right_to_left(Align::Center),|u|{if u.button("关闭").clicked(){close=true}});});}
+ u.add_space(6.);
+ if matches!(k.as_str(),"相册管理"|"连接手机"){
+     u.add_enabled_ui(self.busy.is_empty(),|u|self.settings_panel(u,k=="连接手机",&mut close));
+     return;
+ }
+ let scroll = !matches!(k.as_str(),"人物修正"|"回忆设置") && (k!="保存智能相册" || c.screen_rect().height()<430.) && crate::work::panel(&k) || k=="照片信息";
  u.add_enabled_ui(self.busy.is_empty(),|u|{let usb_tab=self.dialog.phone_tab;let history_key=self.history.page_key.clone();let mut body=|u:&mut Ui|{
  u.set_width(if scroll {width-13.} else {width});
  let count=self.dialog.ids.len();
  match k.as_str(){
+ "成册建议"=>self.idea_preview(u),
  name if crate::work::panel(name)=>{self.work_panel(u,name);},
- "跨设备删除同步"=>{
- toolbar(u, |ui| {
-     ui.label(RichText::new("手机原件").font(crate::ui::heading(17.)));
-     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-         if ui.button("在手机上核对").clicked() {
-             self.dialog.confirm=false;
-             self.dialog.targets.clear();
-             self.post("cross-review",json!({"action":"phone"}));
-         }
-     });
- });
- u.label("连接 USB 并解锁手机，在手机上勾选。保留、收藏和未核实的文件会跳过。");
- if !self.dialog.cross["phone"].is_null(){u.label(st(&self.dialog.cross["phone"]));}
- u.separator();
- toolbar(u, |ui| {
-     ui.label(RichText::new("U 盘备份").font(crate::ui::heading(17.)));
-     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-         if ui.button("重新核对").clicked() {
-             self.dialog.confirm=false;
-             self.dialog.targets.clear();
-             self.post("cross-review",json!({"action":"scan"}));
-         }
-     });
- });
- prose(u,"仅列出登记备份中内容一致的文件。删除后无法从 U 盘恢复。");
- let data=&self.dialog.cross;
- if !data["count"].is_null(){u.label(format!("电脑删除记录 {} 项",n(&data["count"])));}
- let message = st(&data["message"]);
- if !message.is_empty() { u.label(message); }
- let chosen=self.dialog.targets.len();
- if !arr(&data["items"]).is_empty(){
- if self.dialog.confirm {
- u.label(warning_text(u,format!("永久删除勾选的 {chosen} 个 U 盘文件？")).strong());
- u.horizontal(|ui|{if ui.button("返回核对").clicked(){self.dialog.confirm=false;}
- if ui.add(primary(ui,"确认永久删除",true)).clicked(){self.post("cross-review",json!({"action":"remove","confirm":"USB_PERMANENT","keys":self.dialog.targets}));self.dialog.confirm=false;}});
- }else{
- if u.add_enabled(chosen>0,Button::new(warning_text(u, format!("删除所选（{chosen}）")))).clicked(){self.dialog.confirm=true;}
- }
- let review=&mut self.dialog;
- for row in arr(&review.cross["items"]){
- let key=st(&row["key"]);
- let mut checked=review.targets.contains(&key);
- if review.confirm&&!checked{continue}
- u.horizontal(|ui|{
- if flag(&row["thumb"]) && !st(&row["version"]).is_empty() {
-     let (r,_) = ui.allocate_exact_size(vec2(54.,54.),Sense::hover());
-     if ui.is_rect_visible(r) {
-         thumb(ui,&mut self.images,&format!("review-{key}?v={}",st(&row["version"])),r,None);
-     }
- } else {ui.weak("无预览");}
- // A horizontal Ui defaults to no wrapping. A long file name must
- // never widen the modal and push the confirmation controls offscreen.
- ui.style_mut().wrap_mode=Some(TextWrapMode::Wrap);
- if ui.add_enabled(!review.confirm,Checkbox::new(&mut checked,st(&row["path"]))).changed(){
- if checked{review.targets.insert(key);}else{review.targets.remove(&key);}
- }
- });
- }
- }
- if self.busy=="cross-review"{u.spinner();u.label("正在核对，请勿拔出设备…");}
- },
- "页面显示"=>{
-     use crate::navigation::OPTIONAL;
-     u.strong("全部照片、我的相册和相册管理始终显示");
-     u.weak("只更改本机侧栏。收藏、证件保护和现有连接仍然有效。");
-     for (group,range) in [("图库",0..6),("整理与来源",6..11),("设备与帮助",11..13)] {
-         section(u,group,|u|{
-             u.horizontal_wrapped(|u|{
-                 let width=((u.available_width()-18.)/2.).max(121.);
-                 for &(id,label) in &OPTIONAL[range] {
-                     let mut on=!self.dialog.targets.contains(id);
-                     if u.add_sized([width,34.],Checkbox::new(&mut on,label)).changed(){
-                         if on {self.dialog.targets.remove(id);} else {self.dialog.targets.insert(id.into());}
-                     }
-                 }
-             });
-         });
-     }
-     u.weak(format!("侧栏将显示 {} 项。回收站与连接控制也可在管理中找到。",16-self.dialog.targets.len()));
-     u.horizontal_wrapped(|u|{
-         if u.button("恢复默认").clicked(){self.dialog.targets=crate::navigation::read_hidden(&Value::Null);}
-         if let Some(old)=&self.previous_pages{
-             if u.button("撤销上次设置").clicked(){self.dialog.targets=old.clone();}
-         }
-
-     });
-     if !self.selection.is_empty()||self.view.is_some(){u.weak("请先完成多选或关闭预览，原选择会保留。");}
- },
- "相册管理"=>{
- u.horizontal(|u|{
-     if u.button("页面显示  ›").clicked(){self.dialog("页面显示");}
-     u.strong(format!("{} 项", self.photos.len()));
-     u.colored_label(muted(u),fmt_size(self.photos.iter().map(|p|p.size).sum()));
- });
- section(u,"图库管理",|u|{
-     u.horizontal_wrapped(|u|{
-         let size=vec2(((u.available_width()-31.)/4.).floor().max(129.),40.);
-         if u.add_sized(size,Button::new("最近操作")).clicked(){self.history_open("",0);}
-         if u.add_sized(size,primary(u,"扫描新增文件",false)).clicked(){self.post("rescan",json!({}));close=true}
-         if u.add_sized(size,Button::new("相册回收站")).clicked(){self.go(Trash);close=true}
-         if u.add_sized(size,Button::new("跨设备删除同步  ›")).clicked(){self.dialog("跨设备删除同步");self.post("cross-review",json!({"action":"scan"}));}
-     });
-     u.horizontal_wrapped(|u|{
-         let size=vec2(((u.available_width()-21.)/3.).floor().max(126.),40.);
-         if !self.page_visible("连接手机") && u.button("连接与停止接收").clicked(){self.dialog("连接手机");self.phone_cmd("status");}
-         for label in ["备份与恢复","索引与组件","日期修复"]{
-             if !self.page_visible(label){continue;}
-             if u.add_sized(size,Button::new(label)).clicked(){self.work_open(label);}
-         }
-     });
- });
- section(u,"U 盘备份",|u|{
- let b=&self.backup;
- if b.is_null(){u.horizontal(|ui| {ui.spinner();ui.label("正在读取备份记录…");});}else if n(&b["total"])>0{u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
- u.label(format!("{} / {} 项   {}    {}",n(&b["count"]),n(&b["files"]),fmt_size(n(&b["bytes"])),st(&b["updated"])));if n(&b["pending"])>0{u.label(format!("{} 项待备份，请插入指定 U 盘后运行同步。",n(&b["pending"])));}}else{u.label("暂无备份记录");}
- });
- },
- "连接手机"=>self.hub(u),
  "照片信息"=>{if let Some(j)=self.view{
  let p=&self.photos[self.filtered[j]];
  let id=p.id.clone();
@@ -1454,21 +1696,120 @@ impl App {
  });
  }},
  "移入回收站"=>{self.selection_preview(u,&format!("已选 {count} 项"));prose(u,format!("将把电脑上选中的 {count} 项移入本地回收站，保留 30 天后自动永久删除。手机和 U 盘保留原件。同步时跳过相同内容，恢复后取消对应记录。"));if u.add(primary(u,"确认移入回收站",true)).clicked(){self.post("delete",json!({"ids":self.dialog.ids}))}},
- "恢复文件"=>{u.label("恢复到原始目录，已有同名文件时不覆盖。");if action(u,"确认恢复"){self.post("restore",json!({"ids":self.dialog.ids}))}},
+ "恢复文件"=>{
+ if let Some(item)=arr(&self.trash).iter().find(|r|r["trashId"].as_str()==self.dialog.ids.first().map(String::as_str)){
+    u.add(Label::new(RichText::new(st(&item["name"])).strong()).wrap());
+    u.add(Label::new(RichText::new(st(&item["path"])).color(muted(u))).wrap());
+ }
+ u.label("恢复到原始目录，已有同名文件时不覆盖。");if action(u,"确认恢复"){self.post("restore",json!({"ids":self.dialog.ids}))}},
+ "重命名"=>{
+ u.horizontal(|u|{
+    if let Some(id)=self.dialog.ids.first(){
+        let (r,_)=u.allocate_exact_size(Vec2::splat(54.),Sense::hover());
+        thumb(u,&mut self.images,id,r,None);
+    }
+    u.vertical(|u|{
+        u.label("只修改名称部分，保留原扩展名");
+        u.weak(format!(".{}   ·   不覆盖同名文件",self.dialog.extra));
+    });
+ });
+ let suffix=format!(".{}",self.dialog.extra);
+    let response=u.horizontal(|u|{
+        let suffix_width=(u.painter().layout_no_wrap(suffix.clone(),FontId::proportional(15.),muted(u)).size().x+22.).clamp(58.,106.);
+        let width=(u.available_width()-suffix_width-u.spacing().item_spacing.x).max(96.);
+        let field=u.allocate_ui_with_layout(vec2(width,40.),Layout::top_down(Align::Min),|u|{
+            u.set_width(width);
+            edit_name(u,&mut self.dialog.text,&mut self.dialog.field_focused,"输入新文件名",255)
+        }).inner;
+        u.add_sized([suffix_width,36.],Button::new(RichText::new(&suffix).color(muted(u))).sense(Sense::hover()).corner_radius(10).truncate()).on_hover_text("保留原扩展名");
+        field
+    }).inner;
+ let name=self.dialog.text.trim().to_owned();
+ let changed=self.dialog.ids.first().and_then(|id|self.index.get(id)).is_some_and(|&i|
+     !self.photos[i].name.eq_ignore_ascii_case(&format!("{name}.{}",self.dialog.extra)));
+ let valid=!name.is_empty() && changed;
+    let save=u.horizontal(|u|{
+        u.weak("Enter 保存    Esc 取消");
+        u.with_layout(Layout::right_to_left(Align::Center),|u|{
+            u.add_enabled(valid,primary(u,"保存名称",false)).clicked()
+        }).inner
+    }).inner;
+    if valid && (save || crate::ui::entered(&response)){
+     self.post("rename",json!({"ids":self.dialog.ids,"stem":name}))
+ }
+ },
  "移动到文件夹"=>{u.label(format!("移动 {count} 个电脑原文件，同名文件不会覆盖。"));
  ComboBox::from_id_salt("dest").width(u.available_width()).height(210.).truncate().selected_text(if self.dialog.text.is_empty(){"选择已有目录"}else{&self.dialog.text}).show_ui(u,|u|{for a in self.albums.keys(){if u.add_sized([426.,34.],crate::ui::toggle_button(u, a, self.dialog.text == *a).truncate()).on_hover_text(a).clicked(){self.dialog.text=a.clone();u.close_menu();}}});
  u.add(line_field(u, &mut self.dialog.text, "或输入新目录，例如 杭州/旅行", u.available_width()));
  if u.add_enabled_ui(!self.dialog.text.trim().is_empty(),|u|action(u,"确认移动")).inner{self.post("move",json!({"ids":self.dialog.ids,"album":self.dialog.text.trim()}))}
  },
  "移出人物"=>{u.label(format!("仅从该人物移出 {count} 项，不移动或删除文件。"));if u.add(primary(u,"确认移出",true)).clicked(){self.post("person-correct",json!({"revision":self.groups["revision"],"source":self.person,"target":null,"ids":self.dialog.ids}))}},
+ "删除人物分组"=>{
+ let name=if self.dialog.text.is_empty(){"未命名"}else{&self.dialog.text};
+ u.label(format!("删除「{name}」分组并移出全部 {count} 张照片？"));
+ u.label("保留所有原图及其他人物的归属。可从「人物操作记录」撤销。");
+ if self.dialog.extra!=st(&self.groups["revision"]) {
+     u.colored_label(warning_color(u),"分组已变化，请关闭后重新核对。");
+ } else if u.add(primary(u,"确认删除分组",true)).clicked(){
+     self.post("person-correct",json!({"revision":self.dialog.extra,"source":self.person,"target":null,"ids":self.dialog.ids,"deleteGroup":true}));
+ }
+ },
+ "相册改名"=>{
+    let folder=self.dialog.choice=="folder";
+    let old=self.dialog.extra.clone();
+    if folder {u.label("只修改这台电脑上的显示名，文件夹和原件保持不变。");}
+    let response=edit_name(u,&mut self.dialog.text,&mut self.dialog.field_focused,"相册名称",64);
+    let name=self.dialog.text.trim().to_owned();
+    let previous=if folder {self.album_alias(&old)}else{&old};
+    let valid=!name.is_empty() && name!=previous && !name.chars().any(char::is_control);
+    if u.add_enabled(valid,primary(u,"保存名称",false)).clicked() || valid && crate::ui::entered(&response) {
+        if folder {
+            if name==crate::ui::album_label(&old){self.album_aliases.remove(&old);}
+            else{self.album_aliases.insert(old,name);}
+            self.save_settings();
+            self.dialog=Default::default();
+            self.say("相册显示名已更新");
+        } else {
+            self.work_call(json!({"action":"renameAlbum","kind":self.dialog.choice,"old":old,"name":name}));
+        }
+    }
+ },
+ "合并人物分组"|"删除所选分组"=>{
+    let merge=k=="合并人物分组";
+    let rows:Vec<_>=arr(&self.groups["groups"]).iter().filter(|g|self.dialog.targets.contains(&st(&g["id"])))
+        .enumerate().map(|(i,g)|(st(&g["id"]),format!("{} · {} 张",if st(&g["name"]).is_empty(){format!("未命名 {}",i+1)}else{label(g)},arr(&g["ids"]).len()),st(&g["cover"]),g["box"].clone())).collect();
+    u.label(format!("{} 个人物分组  ·  共 {} 张照片",rows.len(),self.dialog.ids.len()));
+    u.label(if merge{"选择要保留的人物，其余分组将并入其中。"}else{"只移除这些人物分组，原照片和其他人物的归属不变。"});
+    ScrollArea::vertical().id_salt("picked groups").max_height(246.).show(u,|u|{
+        for (gid,name,cover,face) in &rows {
+            u.horizontal(|u|{
+                let (r,_)=u.allocate_exact_size(vec2(42.,42.),Sense::hover());
+                thumb(u,&mut self.images,cover,r,Some(face));
+                if merge {u.selectable_value(&mut self.dialog.choice,gid.clone(),name);}
+                else{u.label(name);}
+            });
+        }
+    });
+    if self.dialog.extra!=st(&self.groups["revision"]) || rows.len()!=self.dialog.targets.len(){
+        u.colored_label(warning_color(u),"分组已变化，请关闭后重新选择。");
+    }else{
+        u.weak("可在人物操作记录中整批撤销。");
+        if u.add(primary(u,if merge{"确认合并"}else{"确认删除分组"},!merge)).clicked(){
+            self.post("person-correct",json!({"revision":self.dialog.extra,"sources":self.dialog.targets,
+                "target":if merge {Some(&self.dialog.choice)}else{None},"deleteGroup":!merge,"ids":self.dialog.ids}));
+        }
+    }
+ },
  "修改名字"|"新建人物"=>{
- if u.add(line_field(u, &mut self.dialog.text, "输入人物名字", u.available_width()).char_limit(40)).changed(){self.dialog.confirm=false}
+ let response=person_input(u,&mut self.dialog.text,&mut self.dialog.field_focused);
+ if response.changed(){self.dialog.confirm=false}
  let name=self.dialog.text.trim().to_owned();
- if self.dialog.confirm{u.colored_label(warning_color(u),"已有同名人物，合并后不能一键拆分。");}
- if (k=="修改名字"||!name.is_empty())&&u.add(primary(u,if self.dialog.confirm{"确认合并"}else if name.is_empty(){"清除名字"}else{"保存"},self.dialog.confirm)).clicked(){
+ if self.dialog.confirm{u.colored_label(warning_color(u),"已有同名人物。合并后可在人物操作记录中撤销。");}
+ if (k=="修改名字"||!name.is_empty()) && (u.add(primary(u,if self.dialog.confirm{"确认合并"}else if name.is_empty(){"清除名字"}else{"保存"},self.dialog.confirm)).clicked() || (!self.dialog.confirm && !name.is_empty() && crate::ui::entered(&response))){
  if k=="修改名字"{
- if !name.is_empty()&&!self.dialog.confirm&&arr(&self.groups["groups"]).iter().any(|g|g["id"]!=self.person&&g["name"]==name){self.dialog.confirm=true}
- else{self.post("person-name",json!({"id":self.person,"name":name}))}
+ if self.dialog.extra!=st(&self.groups["revision"]){self.say("人物分组已变化，请重新选择");}
+ else if !name.is_empty()&&!self.dialog.confirm&&arr(&self.groups["groups"]).iter().any(|g|g["id"]!=self.dialog.choice&&g["name"]==name){self.dialog.confirm=true}
+ else{self.post("person-name",json!({"id":self.dialog.choice,"name":name}))}
  }else if let Some(b)=self.face{
  self.post("person-sample",json!({"id":self.dialog.ids[0],"name":name,"box":[b.left(),b.top(),b.width(),b.height()],"join":self.dialog.confirm}))
  }}
@@ -1491,11 +1832,12 @@ impl App {
  }else{body(u);}
  });
 
- });
+ }));
         if self.bench.is_some(){
             c.data_mut(|d|d.insert_temp(Id::new("tool-rect"),result.response.rect));
         }
         if self.busy.is_empty() && (close || result.should_close()) {
+            if k=="回收站预览" {self.images.clear_large();}
             self.dialog = Default::default()
         }
     }
@@ -1504,6 +1846,27 @@ impl App {
 #[cfg(test)]
 mod people_picker_tests {
     use super::*;
+
+    #[test]
+    fn person_input_latin_mixed_and_enter() {
+        let c=Context::default();
+        let mut focused=false;
+        let mut value="旧名字".to_owned();
+        let mut frame=|events:Vec<Event>|{
+            let mut submit=false;
+            let _=c.run(RawInput{events,..Default::default()},|c|{
+                CentralPanel::default().show(c,|u|{
+                    submit=crate::ui::entered(&person_input(u,&mut value,&mut focused));
+                });
+            });
+            (value.clone(),submit)
+        };
+        frame(vec![]);
+        assert_eq!(frame(vec![Event::Text("Alice 23".into())]),("Alice 23".into(),false));
+        let enter=Event::Key{key:Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE};
+        assert_eq!(frame(vec![Event::Text("同学".into())]),("Alice 23同学".into(),false));
+        assert!(frame(vec![enter]).1);
+    }
 
     #[test]
     fn viewport_fits_whole_rows() {
@@ -1575,5 +1938,215 @@ impl App {
                 unsafe { StrCmpLogicalW(ka.as_ptr(), kb.as_ptr()) }.cmp(&0)
             })
         });
+    }
+}
+
+fn record_time(row:&Value)->String {
+    let when=st(&row["when"]);
+    if when.is_empty(){"早期记录".into()}else{when.chars().take(16).collect()}
+}
+
+// Shared controls for device and library settings. Keep a fixed rail while
+// long operation details scroll independently.
+pub(super) fn disclose(u:&mut Ui,label:&str,body:impl FnOnce(&mut Ui)) {
+    let id=u.id().with(label);
+    let mut open=u.data(|d|d.get_temp::<bool>(id).unwrap_or(false));
+    let (r,res)=u.allocate_exact_size(vec2(u.available_width(),36.),Sense::click());
+    if res.clicked(){open=!open;u.data_mut(|d|d.insert_temp(id,open));}
+    res.widget_info(||WidgetInfo::selected(WidgetType::Button,u.is_enabled(),open,label));
+    let p=u.painter();
+    if res.hovered()||res.has_focus(){p.rect_filled(r,11,u.visuals().widgets.hovered.weak_bg_fill);}
+    p.text(r.left_center()+vec2(10.,0.),Align2::LEFT_CENTER,label,FontId::proportional(15.),u.visuals().text_color());
+    p.text(r.right_center()-vec2(18.,0.),Align2::CENTER_CENTER,if open{"\u{e70d}"}else{"\u{e76c}"},FontId::proportional(12.),muted(u));
+    if open {u.push_id(id,body);}
+}
+fn soft_block(u:&Ui)->Frame{
+    Frame::new().corner_radius(16).inner_margin(13).fill(u.visuals().text_color().gamma_multiply(0.065))
+}
+pub(super) fn stat_card(u:&mut Ui,label:&str,value:&str,copy:bool){
+    soft_block(u).show(u,|u|{
+        u.set_min_width(u.available_width());
+        u.colored_label(muted(u),RichText::new(label).size(13.));
+        u.horizontal_wrapped(|u|{
+            u.label(RichText::new(value).size(if copy{15.}else{21.}));
+            if copy && u.add_sized([30.,30.],Button::new("\u{e8c8}").frame(false)).on_hover_text("复制地址").clicked(){
+                u.ctx().copy_text(value.to_owned());
+            }
+        });
+    });
+}
+pub(super) fn task_row(u:&mut Ui,icon:&str,label:&str,hint:&str)->bool{
+    let (r,b)=u.allocate_exact_size(vec2(u.available_width(),62.),Sense::click());
+    b.widget_info(||WidgetInfo::labeled(WidgetType::Button,u.is_enabled(),label));
+    let p=u.painter_at(r);
+    let fg=u.visuals().text_color();
+    p.rect_filled(r,14,if b.hovered()||b.has_focus(){u.visuals().widgets.hovered.weak_bg_fill}else{fg.gamma_multiply(0.065)});
+    p.text(r.left_center()+vec2(25.,0.),Align2::CENTER_CENTER,icon,FontId::proportional(18.),accent(u));
+    p.text(r.right_center()-vec2(22.,0.),Align2::CENTER_CENTER,"\u{e76c}",FontId::proportional(12.),muted(u));
+    for (text,dy,size,color) in [(label,-11.,15.,fg),(hint,11.,13.,muted(u))]{
+        p.with_clip_rect(r.shrink2(vec2(40.,0.))).text(r.left_center()+vec2(49.,dy),Align2::LEFT_CENTER,text,FontId::proportional(size),color);
+    }
+    b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text_at_pointer(hint).clicked()
+}
+
+impl App {
+    fn settings_panel(&mut self,u:&mut Ui,phone:bool,close:&mut bool){
+        let tabs:&[(&str,&str)]=if phone {&[
+            ("无线看原图","\u{e701}"),("Wi-Fi 备份","\u{e898}"),("数据线同步","\u{e88e}"),("手机唤起","\u{e7e8}")
+        ]}else{&[
+            ("图库管理","\u{eb9f}"),("U 盘备份","\u{e88e}"),("索引与组件","\u{e8fd}"),("备份与恢复","\u{e777}"),("跨设备删除同步","\u{e74d}")
+        ]};
+        let mut selected=if phone{self.dialog.phone_tab}else{self.dialog.option};
+        let show=|i:usize|phone || !matches!(i,2|3) || self.page_visible(tabs[i].0);
+        let width=u.available_width();
+        let height=(u.ctx().screen_rect().height()-184.).clamp(150.,402.);
+        let rail=if width>=580. {170.}else{56.};
+        let compact=rail<100.;
+        let (r,_)=u.allocate_exact_size(vec2(width,height),Sense::hover());
+        let side=Rect::from_min_size(r.min,vec2(rail,height));
+        let ink=u.visuals().text_color();
+        u.painter().rect_filled(side,17,Color32::from_black_alpha(if u.visuals().dark_mode{48}else{11}));
+        let mut nav=u.new_child(UiBuilder::new().max_rect(side.shrink(7.)).layout(Layout::top_down(Align::Min)));
+        nav.spacing_mut().item_spacing.y=4.;
+        ScrollArea::vertical().id_salt("settings rail").show(&mut nav,|u|{
+            for (i,&(name,icon)) in tabs.iter().enumerate(){
+                if !show(i){continue;}
+                let (r,b)=u.allocate_exact_size(vec2(rail-14.,42.),Sense::click());
+                let b=b.on_hover_cursor(CursorIcon::PointingHand);
+                b.widget_info(||WidgetInfo::selected(WidgetType::SelectableLabel,u.is_enabled(),selected==i,name));
+                if b.clicked(){selected=i;}
+                let p=u.painter();
+                let color=if selected==i {accent(u)}else{ink};
+                if selected==i||b.hovered()||b.has_focus(){
+                    p.rect_filled(r,12,if selected==i {accent(u).gamma_multiply(0.16)}else{ink.gamma_multiply(0.075)});
+                }
+                p.text(r.left_center()+vec2(21.,0.),Align2::CENTER_CENTER,icon,FontId::proportional(17.),color);
+                if compact {b.on_hover_text(name);}else{
+                    p.text(r.left_center()+vec2(40.,0.),Align2::LEFT_CENTER,name,FontId::proportional(15.),color);
+                }
+            }
+        });
+        if height>300. && !compact {
+            let note=if phone {format!("已配对 {} 台",arr(&self.phone["wake"]["devices"]).len())}else{"本机图库".into()};
+            u.painter().text(side.left_bottom()+vec2(21.,-25.),Align2::LEFT_CENTER,note,FontId::proportional(13.),muted(u));
+        }
+        if selected!=if phone{self.dialog.phone_tab}else{self.dialog.option}{
+            self.dialog.confirm=false;
+            self.dialog.targets.clear();
+            if phone {self.dialog.phone_tab=selected;}else{
+                self.dialog.option=selected;
+                self.dialog.cross=Value::Null;
+                if selected==4 {self.post("cross-review",json!({"action":"scan"}));}
+                if selected==1 {self.client.get("backup-status");}
+            }
+        }
+        let right=Rect::from_min_max(side.right_top()+vec2(if compact{12.}else{21.},0.),r.max);
+        let mut body=u.new_child(UiBuilder::new().id_salt(("settings",phone,selected)).max_rect(right).layout(Layout::top_down(Align::Min)));
+        body.set_clip_rect(right.intersect(u.clip_rect()));
+        ScrollArea::vertical().auto_shrink([false,false]).show(&mut body,|u|{
+            u.set_width((u.available_width()-10.).max(160.));
+            u.spacing_mut().item_spacing.y=11.;
+            if compact || (!phone && selected!=0) {u.label(RichText::new(tabs[selected].0).size(18.));}
+            if phone {self.hub(u);return;}
+            match selected{
+                0=>{
+                    toolbar(u,|u|{
+                        u.label(RichText::new(format!("{} 项",self.photos.len())).size(18.));
+                        u.colored_label(muted(u),fmt_size(self.photos.iter().map(|p|p.size).sum()));
+                        u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                            if u.add(primary(u,"扫描新增文件",false)).clicked(){self.post("rescan",json!({}));*close=true;}
+                        });
+                    });
+                    u.horizontal_wrapped(|u|{
+                        if u.button("页面显示").clicked(){self.dialog("页面显示");}
+                        if !self.page_visible("连接手机") && u.button("连接与停止接收").clicked(){self.dialog("连接手机");self.phone_cmd("status");}
+                    });
+                    if task_row(u,"\u{e81c}","最近操作","查看或撤销整理记录"){self.history_open("",0);}
+                    if self.page_visible("日期修复")&&task_row(u,"\u{e787}","日期修复","为缺少拍摄时间的照片补日期"){self.work_open("日期修复");}
+                    if task_row(u,"\u{e74d}","相册回收站","浏览与恢复已删除的项目"){self.go(Trash);*close=true;}
+                }
+                1=>{
+                    let b=&self.backup;
+                    if b.is_null(){u.spinner();u.label("正在读取备份记录…");return;}
+                    if n(&b["total"])>0{
+                        soft_block(u).show(u,|u|{
+                            u.label(if flag(&b["interrupted"]){"备份尚未完成"}else{match st(&b["phase"]).as_str(){"complete"=>"上次备份已校验","verify"=>"正在校验",_=>"正在复制"}});
+                            u.add(ProgressBar::new(n(&b["bytes"]) as f32/n(&b["total"]) as f32));
+                            u.label(format!("{} / {} 项    {}",n(&b["count"]),n(&b["files"]),fmt_size(n(&b["bytes"]))));
+                            u.colored_label(muted(u),st(&b["updated"]));
+                        });
+                    }else{u.label("暂无备份记录");}
+                    u.label(format!("{} 项待备份，请先插入登记的 U 盘。",n(&b["pending"])));
+                    if self.page_visible("备份与恢复")&&u.add(primary(u,"备份到 U 盘",false)).clicked(){self.work_call(json!({"action":"backup"}));}
+                    disclose(u,"备份内容",|u|prose(u,"原件保持原格式，整理记录加密保存。手机标记需先通过无线导入或数据线同步。"));
+                }
+                2|3=>self.work_panel(u,tabs[selected].0),
+                _=>self.cross_check(u),
+            }
+        });
+    }
+    fn cross_check(&mut self,u:&mut Ui){
+ toolbar(u, |ui| {
+     ui.label("手机原件");
+     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+         if ui.button("在手机上核对").clicked() {
+             self.dialog.confirm=false;
+             self.dialog.targets.clear();
+             self.post("cross-review",json!({"action":"phone"}));
+         }
+     });
+ });
+ u.label("连接 USB 并解锁手机，在手机上勾选。保留、收藏和未核实的文件会跳过。");
+ if !self.dialog.cross["phone"].is_null(){u.label(st(&self.dialog.cross["phone"]));}
+ u.add_space(6.);
+ toolbar(u, |ui| {
+     ui.label("U 盘备份");
+     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+         if ui.button("重新核对").clicked() {
+             self.dialog.confirm=false;
+             self.dialog.targets.clear();
+             self.post("cross-review",json!({"action":"scan"}));
+         }
+     });
+ });
+ prose(u,"仅列出登记备份中内容一致的文件。删除后无法从 U 盘恢复。");
+ let data=&self.dialog.cross;
+ if !data["count"].is_null(){u.label(format!("电脑删除记录 {} 项",n(&data["count"])));}
+ let message = st(&data["message"]);
+ if !message.is_empty() { u.label(message); }
+ let chosen=self.dialog.targets.len();
+ if !arr(&data["items"]).is_empty(){
+ if self.dialog.confirm {
+ u.label(warning_text(u,format!("永久删除勾选的 {chosen} 个 U 盘文件？")).strong());
+ u.horizontal(|ui|{if ui.button("返回核对").clicked(){self.dialog.confirm=false;}
+ if ui.add(primary(ui,"确认永久删除",true)).clicked(){self.post("cross-review",json!({"action":"remove","confirm":"USB_PERMANENT","keys":self.dialog.targets}));self.dialog.confirm=false;}});
+ }else{
+ if u.add_enabled(chosen>0,Button::new(warning_text(u, format!("删除所选（{chosen}）")))).clicked(){self.dialog.confirm=true;}
+ }
+ let review=&mut self.dialog;
+ for row in arr(&review.cross["items"]){
+ let key=st(&row["key"]);
+ let mut checked=review.targets.contains(&key);
+ if review.confirm&&!checked{continue}
+ u.horizontal(|ui|{
+ if flag(&row["thumb"]) && !st(&row["version"]).is_empty() {
+     let (r,_) = ui.allocate_exact_size(vec2(54.,54.),Sense::hover());
+     if ui.is_rect_visible(r) {
+         if self.images.mask_docs && row["document"].as_bool().unwrap_or(true){
+             crate::ui::document_mask(ui,r);
+         }else{thumb(ui,&mut self.images,&format!("review-{key}?v={}",st(&row["version"])),r,None);}
+     }
+ } else {ui.weak("无预览");}
+ // A horizontal Ui defaults to no wrapping. A long file name must
+ // never widen the modal and push the confirmation controls offscreen.
+ ui.style_mut().wrap_mode=Some(TextWrapMode::Wrap);
+ if ui.add_enabled(!review.confirm,Checkbox::new(&mut checked,st(&row["path"]))).changed(){
+ if checked{review.targets.insert(key);}else{review.targets.remove(&key);}
+ }
+ });
+ }
+ }
+ if self.busy=="cross-review"{u.spinner();u.label("正在核对，请勿拔出设备…");}
+
     }
 }

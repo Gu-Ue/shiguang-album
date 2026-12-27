@@ -73,3 +73,42 @@ def add(app,changes,source='电脑'):
                 # A one-off USB sync process has no desktop engine.
                 app.INDEX=catalog.effective(app.DATA,catalog.prior(app.DATA))
         return dict(ok=True,changed=len(edits),**(dict(change=change) if source=="电脑" else {}))
+
+
+def rename(app,body):
+    """Rename the collection and references as one reversible change."""
+    import studio
+    old,new=title(body.get('old')),title(body.get('name'))
+    kind=body.get('kind')
+    if kind not in ('book','smart') or old==new:raise ValueError('请核对相册类型及新名称')
+    with app.LOCK:
+        if app.SCANNING:raise ValueError('请等待扫描完成')
+        with catalog.connect(app.DATA) as db:
+            db.execute('BEGIN IMMEDIATE')
+            names=catalog.setting(db,'books',[])
+            smart=catalog.setting(db,'smart',{})
+            rules=json.loads(catalog.encode(smart))
+            before,edits,settings={},{},{}
+            if new in names or new in smart:raise ValueError('已有同名相册')
+            if kind=='smart':
+                if old not in rules:raise ValueError('智能相册已变化')
+                rules[new]=rules.pop(old)
+            else:
+                for k,raw in db.execute('SELECT id,body FROM notes'):
+                    note=json.loads(raw)
+                    albums=note.get('albums',[])
+                    if new in albums:raise ValueError('已有同名相册')
+                    if old not in albums:continue
+                    if k not in app.INDEX:raise ValueError('相册中有离线项目，请先恢复原件')
+                    before[k]=note
+                    edits[k]=dict(note,albums=[new if a==old else a for a in albums])
+                if old not in names and not edits:raise ValueError('相册已变化，请刷新')
+                settings['books']=[names,sorted((set(names)-{old})|{new})]
+                for rule in rules.values():
+                    if rule.get('album')==old:rule['album']=new
+            if smart!=rules:settings['smart']=[smart,rules]
+            change=studio.history.record(db,app,'相册改名 · '+old+' → '+new,before,edits,settings=settings)
+            for key,(_,value) in settings.items():catalog.put(db,key,value)
+            studio.assign(db,edits)
+        if edits:studio.refresh(app)
+        return dict(ok=True,change=change)

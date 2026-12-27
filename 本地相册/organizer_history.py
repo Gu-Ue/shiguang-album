@@ -88,7 +88,7 @@ def head(db):
     return row[0],json.loads(row[1])
 
 
-def describe(field,pair,x):
+def comparison(field,pair,x):
     def fmt(value):
         if field=='date':
             return (value or x['date'])[:10] + ('（自动）' if not value else '')
@@ -97,17 +97,31 @@ def describe(field,pair,x):
         if field=='note' and isinstance(value,str):
             return value or '空白'
         return text(field,DEFAULT.get(field) if value is None else value)
-    return f'{LABEL[field]}　{fmt(pair[0])} → {fmt(pair[1])}'
+    def display(v):
+        return '无归属' if field=='albums' and not v else fmt(v)
+    return dict(label=LABEL[field],previous=display(pair[0]),result=display(pair[1]))
+
+
+def describe(field,pair,x):
+    item=comparison(field,pair,x)
+    return f"{item['label']}　{item['previous']} → {item['result']}"
 
 
 def details(app, value):
     for field,(old,new) in value['settings'].items():
         if field=='books':
+            removed=sorted(set(old)-set(new))
+            if removed:
+                origin='、'.join(removed)
+                target='、'.join(sorted(set(new)-set(old)))
+                yield dict(name='相册改名',detail=origin+' → '+target,values=[dict(label='名称',previous=origin,result=target)])
+                continue
             yield dict(name='新增相册',detail='撤销将移除本次新建的相册，不删除原件\n'+'、'.join(sorted(set(new)-set(old))))
         else:
             for k,pair in difference(old,new).items():
                 title = '智能相册「'+k+'」' if field=='smart' else LABEL.get(k,k)
-                yield dict(name=title,detail=' → '.join(text(k,v) for v in pair))
+                yield dict(name=title,detail=' → '.join(text(k,v) for v in pair),
+                           values=[dict(label=title,previous=text(k,pair[0]),result=text(k,pair[1]))])
     clean=value['cleanup']
     protected=set(app.document_ids())
     for k,x in value['changes'].items():
@@ -120,10 +134,14 @@ def details(app, value):
             yield dict(name='受保护项目',detail='隐藏预览 · '+ '、'.join(LABEL[f] for f in x['patch']))
         else:
             same=current.get('version')==x['version']
-            yield dict(name=x['name'],detail='\n'.join(lines),photo=k if same else '',version=x['version'])
+            values=[comparison(f,v,x) for f,v in x['patch'].items()]
+            if clean:
+                values.insert(0,dict(label='保留项 · 收藏',previous='是' if clean['was'] else '否',result='是' if clean['want'] else '否'))
+            yield dict(name=x['name'],detail='\n'.join(lines),values=values,photo=k if same else '',version=x['version'])
     if clean:
         for copy in clean['copies'].values():
-            yield dict(name=copy['name'],detail='回收站 → 原位置 · 将恢复副本')
+            yield dict(name=copy['name'],detail='回收站 → 原位置 · 将恢复副本',
+                       values=[dict(label='副本位置',previous='原位置',result='回收站')])
 
 
 def history(app,body):

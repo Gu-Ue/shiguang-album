@@ -190,7 +190,10 @@ class Desk:
                 raise ValueError('请检查手机助手目录')
             root.mkdir(exist_ok=True)
         self.store = Connections(root / 'connections.bin')
-        self.path = root / 'sessions.bin'
+        # Keep existing legacy data untouched once a current-only client opens it.
+        self.path = root / 'current.bin'
+        if not self.path.exists():
+            self.path = root / 'sessions.bin'
         self.chats = json.loads(_protect(self.path.read_bytes(), True)) if self.path.exists() else []
         if not self.chats:
             self.chats = [fresh(provider=self.store.active)]
@@ -228,6 +231,7 @@ class Desk:
         summary = [{k: r[k] for k in ('sid', 'label', 'saved')} | dict(
             name=r['title'] or r['draft'][:32] or '新对话') for r in self.chats]
         visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters','album_members','subset')}
+        visible["turns"]=[{k:v for k,v in t.items() if k!="before"} for t in chat["turns"]]
         visible['omitted'] = sorted(set(chat['omitted']) & {r['id'] for r in chat['rows']})
         import assistant_local
         return dict(chat=visible,localModel=assistant_local.available(),
@@ -235,6 +239,8 @@ class Desk:
                     connections=self.store.summaries(), sessions=summary, maxCalls=MAX_CALLS, **extra)
 
     def commit(self, chats, **extra):
+        if self.path.name=="current.bin":
+            chats=chats[:1]
         if len(chats) > 40:
             raise ValueError('已有 40 个对话，请先删除不需要的对话')
         if not self.guard():
@@ -343,14 +349,17 @@ class Desk:
             self.partial=(None,None,"")
             self.lock.release()
 
-    def command(self, action, b):
+    def command(self, action, b, *, branch=None):
         if action in ('ideas','ignore'):
             return self.view(ideas=self.ideas(b.get('code') if action=='ignore' else None))
+        if b.get("currentOnly") is True and self.path.name=="sessions.bin" and action in ("open","new"):
+            self.path=self.path.with_name("current.bin")
+            self.chats=self.chats[:1]
         if action in ('open','cancel_review'):
             self.review = self.turn = None
             self.store.cancel()
             return self.view()
-        chats = deepcopy(self.chats)
+        chats = deepcopy(self.chats) if branch is None else branch
         chat = chats[0]
         if b.get('sid') != chat['sid']:
             raise ValueError('对话已切换，请重新载入')
@@ -502,6 +511,8 @@ class Desk:
         elif action == 'prepare':
             return self.prepare(chat, b.get('test') is True)
         elif action in ('ask', 'exclude'):
+            from assistant_chat import selection_snapshot
+            prior=selection_snapshot(chat)
             if chat['saved']:
                 raise ValueError('已成册，请新建对话')
             chat.update(proposal='',plan=None)
@@ -544,7 +555,7 @@ class Desk:
             now = {r['id'] for r in chat['rows']}
             answer = (f'找到 {len(now)} 张，增加 {len(now-before)} 张、移出 {len(before-now)} 张'
                       if now else '没有找到匹配照片，可以调整条件或新建对话')
-            chat['turns'] = (chat['turns'] + [dict(text=text, reply=answer)])[-40:]
+            chat['turns'] = (chat['turns'] + [dict(before=prior,text=text, reply=answer)])[-40:]
             if action == 'ask':
                 chat['draft'] = ''
             if not chat['title']:

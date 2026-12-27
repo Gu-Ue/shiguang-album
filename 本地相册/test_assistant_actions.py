@@ -219,6 +219,32 @@ class Actions(TestCase):
         people.LABELS.write_text(json.dumps(names),encoding="utf8")
         return ids
 
+    def test_group_names_delete_and_sequential_undo(self):
+        ids=self.grouped()
+        p=self.app.people
+        items=self.app.INDEX
+        groups=lambda:p.list_groups(items)
+        original=groups()
+        g=next(g for g in original["groups"] if g["name"]=="小林")
+        p.rename(g["id"],"Alice W. 23")
+        renamed=groups()
+        self.assertIn("Alice W. 23",renamed["recent"][0]["title"])
+        self.assertEqual(len(renamed["groups"]),2)
+        body=dict(source=g["id"],target=None,revision=renamed["revision"],deleteGroup=True)
+        with self.assertRaises(ValueError):
+            p.correct(items,dict(body,ids=g["ids"][:2]))
+        after=p.correct(items,dict(body,ids=g["ids"]))
+        self.assertEqual(len(after["groups"]),1)
+        self.assertIn(ids[3],after["groups"][0]["ids"])
+        self.assertEqual(after["recent"][0]["count"],4)
+        self.assertNotIn("anchors",str(after["recent"]))
+        with self.assertRaises(ValueError):
+            p.correct(items,dict(revision=renamed["revision"],undo=True))
+        for expected in (renamed,original):
+            actual=p.correct(items,dict(revision=groups()["revision"],undo=True))
+            self.assertEqual(actual["groups"],expected["groups"])
+            self.assertEqual(actual["recent"],expected["recent"])
+
     def test_person_review_scope_changes_and_undo(self):
         ids=self.grouped()
         app=self.app
@@ -254,6 +280,23 @@ class Actions(TestCase):
         plan=self.local("移出人物 小林 1")["plan"]
         app.people.rename(app.people.list_groups(app.INDEX)["groups"][0]["id"],"新名称")
         self.rejected("confirm_plan",plan=plan,agree=True)
+
+    def test_capabilities_and_edit_replace_model_context(self):
+        self.bind()
+        for reply in ("FirstAnswer","IncorrectAnswer","CorrectAnswer"):
+            self.replies.append(dict(output=[dict(type="message",content=[dict(type="output_text",text=reply)])]))
+        r=self.send("chat",text="你能如何操作我的相册？")["review"]
+        for tool in ("review_person","propose_person_move","propose_person_remove","propose_person_add"):
+            self.assertIn(tool,r["text"])
+        self.accept(r)
+        self.accept(self.send("chat",text="ObsoleteQuestion")["review"])
+        r=self.send("chat",text="Replacement",editIndex=1,editLength=2,editOriginal="ObsoleteQuestion")["review"]
+        self.assertIn("FirstAnswer",r["text"])
+        self.assertNotIn("IncorrectAnswer",r["text"])
+        self.assertNotIn("ObsoleteQuestion",r["text"])
+        chat=self.accept(r)["chat"]
+        self.assertEqual(chat["calls"],3)
+        self.assertEqual([t["reply"] for t in chat["turns"]],["FirstAnswer","CorrectAnswer"])
 
     def test_remote_people_no_biometrics_or_names(self):
         ids=self.grouped()

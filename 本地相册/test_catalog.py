@@ -125,6 +125,44 @@ class Library(unittest.TestCase):
         self.assertEqual(len(a.INDEX),2)
         self.assertEqual(a.favorite_ids(),[k])
 
+    def test_inspector_saves_only_the_patch_and_undoes_together(self):
+        import studio,catalog
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        def save(**changes):
+            return studio.edit(a,dict(ids=[k],versions={k:r['version']},field='annotation',value=changes))
+        def current():
+            with catalog.connect(a.DATA) as db:return studio.notes(db,k)
+        save(tags=['旅行','风景'],note='原备注',reject=True)
+        original=current()
+        with self.assertRaises(ValueError):save(tags=['新'],rating=6)
+        self.assertEqual(original,current())
+        change=save(tags=['海边'],untag=['旅行'],category='截屏',rating=4,hide=True)
+        self.assertEqual(current()['tags'],['风景','海边'])
+        self.assertEqual(current()['note'],'原备注')
+        self.assertTrue(current()['reject'])
+        self.assertIsNone(save(rating=4))
+        studio.undo(a,change['token'])
+        self.assertEqual(original,current())
+
+    def test_rename_albums_and_undo(self):
+        import books,studio
+        a=self.app
+        k=next(iter(a.INDEX))
+        books.add(a,{'旅途':[k],'保留':[]})
+        studio.handle(a,dict(action='smart',title='精选',filter=dict(album='旅途')))
+        def rename(kind,old,name):
+            return studio.handle(a,dict(action='renameAlbum',kind=kind,old=old,name=name))['change']['token']
+        with self.assertRaises(ValueError):rename('book','旅途','保留')
+        first=rename('book','旅途','Trip')
+        self.assertEqual(books.snapshot(a),{'Trip':[k],'保留':[]})
+        second=rename('smart','精选','Best')
+        self.assertEqual(studio.overview(a)['smart']['Best']['album'],'Trip')
+        studio.undo(a,second)
+        studio.undo(a,first)
+        self.assertEqual(books.snapshot(a),{'旅途':[k],'保留':[]})
+        self.assertEqual(studio.overview(a)['smart']['精选']['album'],'旅途')
+
     def test_book_sync_and_restore(self):
         import books,studio,shutil
         a=self.app
@@ -146,6 +184,20 @@ class Library(unittest.TestCase):
         dest=self.base/'restored'
         self.assertEqual(recovery.restore(f,recovery.key(self.data),dest),1)
         self.assertEqual(books.snapshot(self.open(dest,dest/'本地相册/数据')),books.snapshot(a))
+
+    def test_memory_date_messages_and_no_partial_writes(self):
+        import studio
+        def submit(a,b):
+            return studio.handle(self.app,dict(client='native',action='preferences',start=a,end=b))
+        for a,b,error in [('', '', '请填写开始日期'), ('2024-01-01',None,'请填写结束日期'),
+                          ('2025-02-29','2026-01-01','开始日期无效'),
+                          ('2024-02-29','错误','结束日期无效'),
+                          ('2024-03-01','2024-02-29','结束日期不能早于开始日期')]:
+            with self.assertRaisesRegex(ValueError,error):
+                submit(a,b)
+        self.assertTrue(submit('2024-02-29','2024-02-29')['ok'])
+        with catalog.connect(self.app.DATA) as db:
+            self.assertEqual(catalog.setting(db,'preferences',{})['ranges'],[['2024-02-29','2024-02-29']])
 
     def test_desktop_actions_return_after_saving(self):
         import studio
@@ -426,6 +478,15 @@ class Library(unittest.TestCase):
         ids=ids or list(a.INDEX)
         return studio.handle(a,dict(action='edit',field=field,value=value,ids=ids,
             versions={k:a.INDEX[k]['version'] for k in ids},**kw))['change']
+
+    def test_history_structured_values_and_undo(self):
+        import studio
+        self.change('note','甲 → 乙')
+        last=self.change('note','孟 → 周')
+        item=self.history(token='latest')['items'][0]
+        self.assertEqual(item['values'],[dict(label='备注',previous='甲 → 乙',result='孟 → 周')])
+        studio.undo(self.app,last['token'])
+        self.assertEqual(self.history(token='latest')['items'][0]['values'][0]['result'],'甲 → 乙')
 
     def test_history_restart_cancel_and_walk(self):
         import studio,books

@@ -90,48 +90,39 @@ pub fn capsule(p: &Painter, r: Rect, colors: [Color32; 3]) {
     p.add(Shape::mesh(mesh));
 }
 
-pub fn beam(p: &Painter, r: Rect, t: f32) {
-    if t <= 0. || t >= 1. {
-        return;
-    }
-    let w = r.width() * 0.29;
-    let x = lerp((r.left() - w - 0.28 * r.height())..=(r.right() + w), t);
-    let mut mesh = Mesh::default();
-    for (i, alpha) in [0, 44, 0].into_iter().enumerate() {
-        let col = Color32::from_white_alpha(alpha);
-        let px = x + w * (i as f32 - 1.);
-        mesh.colored_vertex(pos2(px + 0.28 * r.height(), r.top()), col);
-        mesh.colored_vertex(pos2(px, r.bottom()), col);
-        if i > 0 {
-            let a = i as u32 * 2;
-            mesh.add_triangle(a - 2, a, a - 1);
-            mesh.add_triangle(a - 1, a, a + 1);
+pub fn beam(p:&Painter,r:Rect,t:f32,corner:u8) {
+    if !(0.0..1.0).contains(&t) || t==0. || r.width()<6. || r.height()<6. {return;}
+    let w=r.width()*0.29;
+    let x=lerp((r.left()-w-0.28*r.height())..=(r.right()+w),t);
+    let inner=r.shrink(1.);
+    let radius=(corner as f32-1.).max(0.).min(inner.size().min_elem()/2.);
+    // Cross sections follow the same circular arcs as the tile. A rectangular scissor
+    // would let the animated highlight flash outside the four rounded corners.
+    let mut mesh=Mesh::default();
+    for row in 0..=17 {
+        let d=row.min(17-row) as f32/8.*radius;
+        let inset=radius-(d*(2.*radius-d)).max(0.).sqrt();
+        let y=if row<9 {inner.top()+d} else {inner.bottom()-d};
+        let mid=x+0.28*(r.bottom()-y);
+        for dx in [-w,0.,w] {
+            let px=(mid+dx).clamp(inner.left()+inset,inner.right()-inset);
+            let a=(1.-(px-mid).abs()/w).max(0.);
+            mesh.colored_vertex(pos2(px,y),Color32::WHITE.gamma_multiply(a*0.24));
+        }
+        if row>0 {
+            for i in [row*3,row*3+1] {
+                mesh.add_triangle(i-3,i-2,i);
+                mesh.add_triangle(i,i-2,i+1);
+            }
         }
     }
-    p.with_clip_rect(r.shrink(3.)).add(Shape::mesh(mesh));
+    p.add(Shape::mesh(mesh));
 }
 
 pub fn sidebar(u: &Ui, base: Color32) {
-    let r = u.max_rect().expand(16.);
-    let mut m = Mesh::default();
-    let dark = u.visuals().dark_mode;
-    let left = if dark {
-        Color32::from_rgb(28, 42, 80)
-    } else {
-        Color32::from_rgb(209, 230, 255)
-    };
-    let right = if dark {
-        Color32::from_rgb(43, 31, 83)
-    } else {
-        Color32::from_rgb(221, 219, 255)
-    };
-    m.colored_vertex(r.left_top(), left);
-    m.colored_vertex(r.right_top(), right);
-    m.colored_vertex(r.left_top() + vec2(0., 208.), base);
-    m.colored_vertex(r.right_top() + vec2(0., 208.), base);
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(1, 2, 3);
-    u.painter().add(Shape::mesh(m));
+    let r=u.max_rect().expand2(vec2(9.,10.));
+    let ink=if u.visuals().dark_mode {Color32::from_rgb(41,43,82)}else{Color32::from_rgb(222,229,255)};
+    u.painter().rect_filled(r,23,base.lerp_to_gamma(ink,0.64));
 }
 
 pub fn header(u: &Ui, tex: &TextureHandle, top: f32) {
@@ -184,33 +175,6 @@ pub fn plate(u: &mut Ui, dark: bool) {
     v.widgets.hovered.weak_bg_fill = if dark {
         Color32::from_rgb(63, 66, 125)
     } else {
-        Color32::WHITE
+        Color32::from_rgb(221,225,255)
     };
-}
-
-// Preserve the mountain mark without bringing the classic green into Aurora.
-pub fn brand(u: &mut Ui) {
-    let (r, _) = u.allocate_exact_size(vec2(34., 34.), Sense::hover());
-    let p = u.painter();
-    capsule(
-        p,
-        r,
-        [
-            Color32::from_rgb(28, 109, 210),
-            Color32::from_rgb(77, 76, 209),
-            Color32::from_rgb(144, 69, 203),
-        ],
-    );
-    let pt = |x, y| r.min + vec2(x, y);
-    p.add(Shape::convex_polygon(
-        vec![pt(5., 22.), pt(12., 12.), pt(20., 22.)],
-        Color32::from_rgb(153, 203, 255),
-        Stroke::NONE,
-    ));
-    p.add(Shape::convex_polygon(
-        vec![pt(10., 24.), pt(22., 15.), pt(29., 24.)],
-        Color32::WHITE,
-        Stroke::NONE,
-    ));
-    spark(p, pt(21., 10.), 4.5, Color32::WHITE);
 }

@@ -41,6 +41,39 @@ class Desktop(unittest.TestCase):
         result = desk.handle(self.app, dict(action=action, sid=self.sid, **kw))
         self.assertIn('error', result)
 
+    def test_current_only_no_history_limit(self):
+        self.send("draft",text="legacy")
+        legacy=self.app._assistant.path
+        original=legacy.read_bytes()
+        self.send("open",currentOnly=True)
+        for i in range(42):
+            self.send("draft",text=str(i))
+            self.assertEqual(len(self.send("new")["sessions"]),1)
+        self.send("draft",text="latest")
+        del self.app._assistant
+        self.assertEqual(self.send("open")["chat"]["draft"],"latest")
+        self.assertEqual(legacy.read_bytes(),original)
+
+    def test_edit_prior_turn_keeps_scope_discards_future_and_proposals(self):
+        self.send("new",kind="selected",ids=self.ids[:8])
+        def ask(text,**extra):
+            return self.send("chat",offline=True,text=text,**extra)["chat"]
+        a=ask("找海边日落")
+        self.assertNotIn("before",a["turns"][0])
+        ask("缩到 3 张")
+        ask("建册 测试")
+        edit=dict(editIndex=1,editLength=3,editOriginal="缩到 3 张")
+        self.rejected("chat",offline=True,text="删除照片",**edit)
+        self.assertEqual(len(self.send("open")["chat"]["turns"]),3)
+        c=ask("统计",**edit)
+        self.assertEqual([t["text"] for t in c["turns"]],["找海边日落","统计"])
+        self.assertEqual(c["rows"],a["rows"])
+        self.assertFalse(c.get("proposal"))
+        self.rejected("chat",offline=True,text="统计",**edit)
+        c=ask("缩到 4 张",editIndex=1,editLength=2,editOriginal="统计")
+        self.assertEqual(len(c["rows"]),4)
+        self.assertEqual(len(c["turns"]),2)
+
     def test_http_token_draft_restart_and_erase(self):
         case = test_scenery_saved.SavedVersions()
         case.app = self.app

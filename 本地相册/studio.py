@@ -79,10 +79,49 @@ def clean(value,n=64):
     return value.strip()
 
 
+def annotate(app,selected,patch):
+    """Apply only fields changed in the inspector, in one undoable transaction."""
+    fields={'tags','untag','rating','reject','hide','note','category'}
+    if not isinstance(patch,dict) or not patch or patch.keys()-fields:
+        raise ValueError('请核对编辑内容')
+    values={}
+    for key,value in patch.items():
+        if key in ('tags','untag'):
+            if not isinstance(value,list) or len(value)>50:raise ValueError('每次最多修改 50 个标签')
+            value=list(dict.fromkeys(clean(t) for t in value if clean(t)))
+        elif key=='rating':
+            if type(value)!=int or not 0<=value<=5:raise ValueError('请选择 0 到 5 星')
+        elif key in ('reject','hide'):
+            if type(value)!=bool:raise ValueError('请确认标记状态')
+        elif key=='note':value=clean(value,1000)
+        elif value not in ('','自动','截屏','表情','证件','文档','票据'):raise ValueError('分类无效')
+        values[key]=value
+    add=values.pop('tags',[])
+    remove=set(values.pop('untag',[]))
+    if remove.intersection(add):raise ValueError('同一标签不能同时添加和移除')
+    with catalog.connect(app.DATA) as db:
+        db.execute('BEGIN IMMEDIATE')
+        before,updates={},{}
+        for k in selected:
+            old=notes(db,k)
+            note=dict(old,**values)
+            if note.get('category')=='自动':note.pop('category')
+            if add or remove:
+                note['tags']=list(dict.fromkeys([t for t in old.get('tags',[]) if t not in remove]+add))
+            if any(note.get(f,history.DEFAULT.get(f))!=old.get(f,history.DEFAULT.get(f)) for f in fields-{'untag'}):
+                before[k],updates[k]=old,note
+        if not updates:return None
+        change=history.record(db,app,f'编辑照片资料 · {len(updates)} 项',before,updates)
+        assign(db,updates)
+    refresh(app)
+    return change
+
+
 def edit(app,body):
     selected=rows(app,body)
     field=body['field']
     value=body['value']
+    if field=='annotation':return annotate(app,selected,value)
     if field in ('albums','tags'):
         value=list(dict.fromkeys(clean(v) for v in value if clean(v)))
         if not value or len(value)>50:raise ValueError('请填写标签或相册名')
@@ -201,8 +240,16 @@ def write_settings(app,body):
             if found['id'] not in hidden:hidden.append(found['id'])
             cfg.setdefault('hiddenIds',{}).update(dict.fromkeys(found['ids'],1))
         else:
-            a,b=body['start'],body['end']
-            if datetime.strptime(a,'%Y-%m-%d')>datetime.strptime(b,'%Y-%m-%d'):raise ValueError('请检查日期范围')
+            def memory_day(key, label):
+                raw=body.get(key)
+                if not isinstance(raw,str) or not raw.strip():
+                    raise ValueError('请填写'+label)
+                try:
+                    return datetime.strptime(raw.strip(),'%Y-%m-%d').date().isoformat()
+                except ValueError:
+                    raise ValueError(label+'无效，请按 2026-01-01 的格式填写') from None
+            a,b=memory_day('start','开始日期'),memory_day('end','结束日期')
+            if a>b:raise ValueError('结束日期不能早于开始日期')
             if [a,b] not in cfg.setdefault('ranges',[]):cfg['ranges'].append([a,b])
             label+=' '+a+' 至 '+b
         change=history.record(db,app,label,{},{},settings={name:[previous,cfg]})
@@ -283,6 +330,7 @@ def handle(app,body):
     action=body.get('action')
     if action=='status':return dict(job=insights.state,task=task)
     if action=='overview':return overview(app)
+    if action=='renameAlbum':return books.rename(app,body)
     if action=='book':
         title=books.title(body['name'])
         if body.get('ids'):rows(app,body)

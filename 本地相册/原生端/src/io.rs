@@ -60,9 +60,9 @@ pub fn api(path: &str, post: Option<&Value>, token: &str) -> Result<Value, Strin
         let rev=result["revision"].as_u64().unwrap_or(0);
         let items=result["items"].as_array_mut().ok_or("目录不完整")?;
         while items.len()<total {
-            let page=api(&format!("library?limit=1500&offset={}&revision={rev}",items.len()),None,token)?;
-            let next=page["items"].as_array().filter(|p|!p.is_empty()).ok_or("请刷新目录")?;
-            items.extend(next.iter().cloned());
+            let mut page=api(&format!("library?limit=1500&offset={}&revision={rev}",items.len()),None,token)?;
+            let next=page.get_mut("items").and_then(Value::as_array_mut).filter(|p|!p.is_empty()).ok_or("请刷新目录")?;
+            items.append(next);
         }
         return Ok(result)
     }
@@ -147,10 +147,17 @@ fn decode(path: &str) -> Option<ColorImage> {
     if im.width().max(im.height()) > 8192 {
         im = im.thumbnail(8192, 8192)
     }
-    Some(ColorImage::from_rgba_unmultiplied(
-        [im.width() as _, im.height() as _],
-        &im.into_rgba8(),
-    ))
+    Some(photo_pixels(im))
+}
+
+fn photo_pixels(im: image::DynamicImage) -> ColorImage {
+    let size = [im.width() as usize, im.height() as usize];
+    // Opaque JPEGs already have the exact RGB bytes needed by the texture.
+    if let Some(rgb) = im.as_rgb8() {
+        ColorImage::from_rgb(size, rgb.as_raw())
+    } else {
+        ColorImage::from_rgba_unmultiplied(size, &im.into_rgba8())
+    }
 }
 type Job = (String, u64);
 struct Animation {
@@ -159,11 +166,14 @@ struct Animation {
     texture: Option<TextureHandle>,
 }
 pub struct Images {
+    pub mask_docs: bool,
+    pub documents: HashSet<String>,
     pub previews: motion::Previews,
     pub versions: HashMap<String, String>,
     pub enhanced: HashMap<String, String>,
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
+    pub mist: HashMap<String, (ColorImage,Option<TextureHandle>)>,
     check_budget: bool,
     fail: HashSet<String>,
     pending: HashMap<String, u64>,
@@ -177,6 +187,9 @@ pub struct Images {
     pub requested_at: Instant,
 }
 impl Images {
+    pub fn masked(&self,id:&str)->bool {
+        self.mask_docs && !self.documents.is_empty() && self.documents.contains(id.split_once('?').map_or(id,|x|x.0))
+    }
     pub fn versioned(&self, key: &str) -> String {
         self.resource("", key)
     }
@@ -228,10 +241,13 @@ impl Images {
             workers.push(handle.thread().clone());
         }
         Self {
+            mask_docs:true,
+            documents:HashSet::new(),
             gif: None,
             versions: HashMap::new(),
             enhanced: HashMap::new(),
             cache: HashMap::new(),
+            mist:HashMap::new(),
             check_budget: false,
             queue,
             workers,
@@ -254,7 +270,20 @@ impl Images {
                 continue;
             }
             if let Some(im) = im {
-                self.check_budget |= p.starts_with("/thumb/");
+                if p.starts_with("/thumb/") {
+                    self.check_budget=true;
+                    // Only retain 36 coarse colour samples. Upload on demand under the floating toolbar.
+                    let mut tiny=ColorImage::new([6,6],Color32::TRANSPARENT);
+                    for y in 0..6 {for x in 0..6 {
+                        let mut rgb=[0u32;3];
+                        for j in 0..4 {for i in 0..4 {
+                            let v=im[((x*8+i*2+1)*im.width()/48,(y*8+j*2+1)*im.height()/48)];
+                            rgb[0]+=v.r() as u32;rgb[1]+=v.g() as u32;rgb[2]+=v.b() as u32;
+                        }}
+                        tiny[(x,y)]=Color32::from_rgb((rgb[0]/16) as u8,(rgb[1]/16) as u8,(rgb[2]/16) as u8);
+                    }}
+                    self.mist.insert(p.clone(),(tiny,None));
+                }
                 self.cache.insert(
                     p,
                     (
@@ -317,7 +346,7 @@ impl Images {
             if count <= COUNT && bytes <= BYTES { break; }
         }
         for path in evict {
-            self.cache.remove(&path);
+            self.cache.remove(&path);self.mist.remove(&path);
         }
         self.check_budget = count > COUNT || bytes > BYTES;
     }
@@ -330,6 +359,9 @@ impl Images {
     // Keep the viewer's fitted image only until this exact original is ready.
     pub(super) fn enhancement_source(&mut self, key: &str) -> Option<(TextureId, Vec2)> {
         let id = self.original("", key);
+        self.full_with_fit(&id)
+    }
+    pub(super) fn full_with_fit(&mut self, id:&str) -> Option<(TextureId, Vec2)> {
         let full = format!("/media/{id}");
         let source = self.image(full.clone());
         let previous = if self.full == full { &self.other } else { &self.full };
@@ -469,6 +501,7 @@ impl Images {
             ticket == saved.get(key).map(String::as_str) && !stamp.is_empty() && stamp != "unknown" && !key.starts_with("review-")
                 && versions.get(key).is_some_and(|current| current == stamp)
         });
+        self.mist.retain(|p,_|self.cache.contains_key(p));
         self.pending.clear();
         self.queue.lock().unwrap().clear();
         self.retry();
@@ -491,6 +524,21 @@ impl Drop for Images {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn texture_conversion_preserves_color_and_alpha() {
+        use image::{DynamicImage, RgbImage, RgbaImage, GrayImage};
+        for im in [
+            DynamicImage::ImageRgb8(RgbImage::from_raw(2,1,vec![0,127,255,200,4,66]).unwrap()),
+            DynamicImage::ImageRgba8(RgbaImage::from_raw(2,1,vec![255,0,1,0,2,50,74,127]).unwrap()),
+            DynamicImage::ImageLuma8(GrayImage::from_raw(2,1,vec![0,200]).unwrap()),
+        ] {
+            let expected = ColorImage::from_rgba_unmultiplied([2,1], &im.to_rgba8());
+            let actual = photo_pixels(im);
+            assert_eq!(actual.size, expected.size);
+            assert_eq!(actual.pixels, expected.pixels);
+        }
+    }
 
     #[test]
     fn enhancement_panel_draws_the_cached_original_and_tracks_the_selection() {

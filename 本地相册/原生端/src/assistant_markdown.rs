@@ -132,7 +132,7 @@ fn code_block(u: &mut Ui, language: &str, text: &str) {
                     copy(u, "复制代码", text)
                 });
             });
-            u.separator();
+            u.add_space(6.);
             ScrollArea::horizontal()
                 .id_salt(u.next_auto_id())
                 .show(u, |u| {

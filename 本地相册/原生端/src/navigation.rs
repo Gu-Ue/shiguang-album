@@ -194,6 +194,7 @@ impl App {
         }
         if !self.dialog.kind.is_empty() {
             if !forward {
+                if self.dialog.kind=="回收站预览" {self.images.clear_large();}
                 self.dialog = Default::default()
             }
             return;
@@ -242,7 +243,11 @@ impl App {
         }
     }
     pub fn draw_navigable(&mut self, c: &Context) {
-        let side = c.input(|i| {
+        let keyboard=!c.wants_keyboard_input() && !c.memory(|m|m.any_popup_open())
+            && self.dialog.kind.is_empty() && self.tour==0 && self.busy.is_empty();
+        let side = if keyboard && crate::ui::shortcut(c,Key::ArrowLeft,Modifiers::ALT) {Some(false)}
+        else if keyboard && crate::ui::shortcut(c,Key::ArrowRight,Modifiers::ALT) {Some(true)}
+        else { c.input(|i| {
             if i.pointer.button_pressed(PointerButton::Extra1) {
                 Some(false)
             } else if i.pointer.button_pressed(PointerButton::Extra2) {
@@ -250,9 +255,13 @@ impl App {
             } else {
                 None
             }
-        });
+        }) };
         if let Some(fwd) = side.filter(|_| self.compare.is_none() && self.slides.is_none()) {
-            self.travel(fwd, c);
+            if self.enhance.is_some() && self.view.is_some() {
+                if !fwd && self.busy.is_empty() { self.enhance=None; }
+            } else {
+                self.travel(fwd, c);
+            }
             c.request_repaint()
         }
         let before = (self.ready

@@ -60,7 +60,7 @@ impl App {
             - i.key_pressed(Key::ArrowLeft) as isize);
         let mut reset = c.input(|i| i.key_pressed(Key::Num0));
         let cycle = pair.ids.len() > 2;
-        TopBottomPanel::top("compare_bar").exact_height(62.).show(c, |u| {
+        TopBottomPanel::top("compare_bar").show_separator_line(false).exact_height(62.).show(c, |u| {
             u.horizontal_centered(|u| {
                 u.add_space(10.);
                 close |= u.button("‹  返回").on_hover_text("保留选择  Esc").clicked();
@@ -95,7 +95,7 @@ impl App {
         }
         let paths = ids.each_ref().map(|id| format!("/compare/{}", self.images.versioned(id)));
         self.images.set_pair(&paths[0], &paths[1]);
-        TopBottomPanel::bottom("compare_hint").exact_height(40.).show(c, |u| {
+        TopBottomPanel::bottom("compare_hint").show_separator_line(false).exact_height(40.).show(c, |u| {
             u.horizontal_centered(|u| {
                 u.add_space(12.);
                 let help = if cycle { "左侧固定    ← → 换右图    " } else { "" };
@@ -121,15 +121,14 @@ impl App {
                 } else { Color32::from_rgb(174,43,71) }) } else { RichText::new("\u{eb51}  收藏") };
                 if u.put(star, Button::new(text)).clicked() ||
                     c.input(|i| i.key_pressed(key) && i.modifiers.is_none()) {
-                    self.toggle_favorites(vec![id.clone()]);
+                    self.toggle_favorites(vec![id.clone()],false);
                 }
                 let title_rect = Rect::from_min_size(panel.min, vec2(width-122.,38.));
                 u.put(title_rect, Label::new(RichText::new(title).strong()).truncate())
                     .on_hover_text(name);
                 let r = Rect::from_min_max(panel.min + vec2(0., 48.), panel.max);
                 let paint = u.painter_at(r);
-                paint.rect_filled(r, 14, if self.aurora { u.visuals().extreme_bg_color } else if dark { Color32::from_rgb(14,18,21) }
-                    else { Color32::from_rgb(231,238,236) });
+                paint.rect_filled(r,14,if self.frost {frost::tint(dark,96)}else{u.visuals().extreme_bg_color});
                 let res = u.interact(r, u.id().with(("pane", side)), Sense::click_and_drag())
                     .on_hover_cursor(if pair.scale > 1. {CursorIcon::Grab} else {CursorIcon::ZoomIn});
                 let path = paths[side].clone();

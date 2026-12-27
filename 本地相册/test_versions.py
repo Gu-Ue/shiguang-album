@@ -81,6 +81,26 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         return r
 
+    def test_rename_safe_and_stable(self):
+        origin = self.a.read_bytes()
+        batch.run(self.ctx, 'rename', request(self.rows[:1], stem='新名字 Summer.01'))
+        self.assertFalse(self.a.exists())
+        self.assertEqual((self.album/'新名字 Summer.01.bmp').read_bytes(), origin)
+        self.app.scan()
+        self.assertEqual(self.app.INDEX[self.ids[0]]['name'], '新名字 Summer.01.bmp')
+
+    def test_invalid_rename_never_moves(self):
+        for name in ('', '.dir', '..', 'a/', 'CON', 'b', 'A', 'x.', 'a:b', 'x*', 'x\\y', 'x '):
+            with self.subTest(name=name), self.assertRaises((ValueError, fv.Conflict)):
+                batch.run(self.ctx, 'rename', request(self.rows[:1], stem=name))
+        with self.assertRaises(ValueError):
+            batch.run(self.ctx, 'rename', request(self.rows, stem='group'))
+        self.assertTrue(self.a.exists() and self.b.exists())
+        self.replace(self.a)
+        with self.assertRaises(fv.Conflict):
+            batch.run(self.ctx, 'rename', request(self.rows[:1], stem='after'))
+        self.assertFalse((self.album/'after.bmp').exists())
+
     def test_size_changed_whole_batch(self):
         self.b.write_bytes(b'changed')
         for op in ('move', 'delete'):
@@ -197,6 +217,55 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         return request(rows, restore=True)
 
+    def test_trash_preview_is_read_only_and_preserves_document_flags(self):
+        import io
+        app = self.app
+        flags = app.DATA/'证件保护.json'
+        flags.write_text(json.dumps({app.catalog.tag(self.rows[0]): 1}), 'utf8')
+        body = self.trashed()
+        flags.unlink()
+        rows = sorted(app.trash_rows(), key=lambda x: x['name'])
+        self.assertEqual([row['document'] for row in rows], [True, False])
+        rid = rows[0]['trashId']
+        ticket = body['versions'][rid]
+        before = {f:f.read_bytes() for f in app.TRASH.rglob('*') if f.is_file()}
+        for large in (False, True):
+            data = app.trash_preview(rid, ticket, large)
+            with Image.open(io.BytesIO(data)) as preview:
+                self.assertEqual(preview.size, (48,32))
+                self.assertGreater(preview.getpixel((0,0))[0], 240)
+        self.assertEqual(before, {f:f.read_bytes() for f in app.TRASH.rglob('*') if f.is_file()})
+        for bad, version in [(rid, None), (rid, 'stale'), ('../'+rid, ticket)]:
+            with self.assertRaises(ValueError):
+                app.trash_preview(bad, version, False)
+        batch.run(self.ctx, 'restore', body)
+        self.assertTrue(self.a.exists() and self.b.exists())
+        self.assertEqual(app.trash_rows(), [])
+        with self.assertRaises((ValueError,OSError)):
+            app.trash_preview(rid, ticket, True)
+
+    def test_trash_preview_http(self):
+        app = self.app
+        body = self.trashed()
+        rid = body['ids'][0]
+        server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_port}'
+        for prefix in ['/thumb/trash-', '/trash-preview/']:
+            url = origin + prefix + rid + '?v=' + body['versions'][rid]
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                urllib.request.urlopen(url, timeout=5)
+            self.assertEqual(denied.exception.code,403)
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'Origin':origin}), timeout=5) as r:
+                self.assertEqual(r.headers['Cache-Control'], 'no-store')
+                self.assertEqual(r.headers['Content-Type'], 'image/jpeg')
+                self.assertTrue(r.read().startswith(bytes.fromhex('ffd8')))
+        self.replace(app.TRASH/rid/'原文件')
+        with self.assertRaises(ValueError):
+            app.trash_preview(rid, body['versions'][rid], True)
+
     def test_restore_target_collision_and_stale_source(self):
         body = self.trashed()
         self.b.write_bytes(b'new')
@@ -274,6 +343,29 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.set_favorites(dict(self.body, value=True))
         self.assertEqual(file.read_bytes(), b'bad')
+
+    def test_http_rename_retains_favorite(self):
+        app = self.app
+        server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01),daemon=True).start()
+        def call(path, body=None):
+            req = urllib.request.Request('http://127.0.0.1:'+str(server.server_port)+path,
+                    None if body is None else json.dumps(body).encode(),
+                    {'X-Album-Token': app.TOKEN, 'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, r.read(), r.headers
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(), e.headers
+        body = request(self.rows[:1],stem='海岸 01')
+        self.assertEqual(call('/api/favorites', dict(body,value=True))[0],200)
+        self.assertEqual(call('/api/rename', dict(body,stem='b'))[0],409)
+        self.assertEqual(call('/api/rename', dict(body,versions={}))[0],409)
+        self.assertEqual(call('/api/rename', body)[0],200)
+        self.assertEqual(self.app.item(self.ids[0])['name'],'海岸 01.bmp')
+        self.assertIn(self.ids[0],json.loads(call('/api/library')[1])['favorites'])
 
     def test_http_versions_thumbnails_and_legacy(self):
         app = self.app

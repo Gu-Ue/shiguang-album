@@ -125,6 +125,11 @@ class Entry:
                 self.folder = self.root/self.rid
                 self.meta = self.folder/'记录.json'
                 self.dest = self.folder/'原文件'
+            elif op == 'rename':
+                rel = Path(self.info['path']).with_name(album + self.source.suffix)
+                self.dest = app.safe_path(str(rel))
+                if self.dest.parent != self.source.parent or self.dest == self.source:
+                    raise ValueError('请输入不同的文件名')
             else:
                 self.dest = album/self.source.name
         self.verify_target()
@@ -211,13 +216,20 @@ def run(app, op, body, *, on_finish=None):
     ids = keys(body)
     expected = require_versions(body, ids)
     album = None
-    if op == 'move':
+    if op == 'rename':
+        from pathlib import PureWindowsPath
+        album = body.get('stem')
+        if (len(ids) != 1 or not isinstance(album, str) or not album or
+                album != album.strip() or album.startswith('.') or album.endswith('.') or
+                re.search(r'[<>:"/\\|?*\x00-\x1f]', album) or PureWindowsPath(album).is_reserved()):
+            raise ValueError('请输入单个有效文件名，不含路径或扩展名')
+    elif op == 'move':
         name = body.get('album', '').strip().replace('\\', '/')
         if not name or Path(name).anchor or name.startswith('复制记录') or any(p.startswith('.') for p in re.split(r'[/\\]', name)):
             raise ValueError('请输入有效的相册目录')
         album = app.safe_path(name)
     with ExitStack() as stack:
-        if op != 'move':
+        if op not in ('move','rename'):
             if app.TRASH.resolve() != app.TRASH or not tr.ordinary(app.TRASH, True):
                 raise Conflict(ids, ids)
             stack.enter_context(tr.exclusive(app.TRASH))

@@ -71,7 +71,7 @@ def inspect(root,rows):
             except (ValueError,OSError,KeyError,TypeError,AttributeError):
                 continue
         preview[key]=(dest,rel,h,cover,stamp,rows[h])
-        out['items'].append(dict(key=key,path=rel,thumb=bool(cover),version=stamp))
+        out['items'].append(dict(key=key,path=rel,thumb=bool(cover),document=any(r.get("doc")==1 for r in rows[h]),version=stamp))
     disk.device(dest)
     expires=time.monotonic()+300
     return dict(out,message=f"U 盘已核实 {len(preview)} 项 · 缺失或内容不符 {skipped} 项")

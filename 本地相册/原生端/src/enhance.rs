@@ -162,9 +162,18 @@ fn show_progress(u: &mut Ui, job: &Pending) {
     let (event, at) = snapshot.unwrap_or((Value::Null, job.started));
     let (fraction, label, eta) = progress_text(&event, at.elapsed());
     u.horizontal_wrapped(|u| {
+        if event["stage"]=="tiles" && n(&event["total"])>0 {
+            let (r,_)=u.allocate_exact_size(vec2(28.,20.),Sense::hover());
+            let done=n(&event["done"]).min(n(&event["total"]));
+            for i in 0..12 {
+                let cell=Rect::from_min_size(r.min+vec2((i%4) as f32*7.,(i/4) as f32*7.),Vec2::splat(5.));
+                let filled=(12.*done as f64/n(&event["total"]) as f64-i as f64).clamp(0.,1.) as f32;
+                u.painter().rect_filled(cell,1,u.visuals().hyperlink_color.gamma_multiply(0.16+0.84*filled));
+            }
+        }
         u.strong(format!("{}%", (fraction * 100.).round() as u32));
         u.label(label);
-        u.separator();
+        u.add_space(6.);
         u.label(eta);
     });
     u.add(
@@ -226,7 +235,7 @@ pub(super) struct Preview {
     note: String,
     ticket: String,
     token: String,
-    confirm_remove: bool,
+    confirm_remove: Option<String>,
     pub(super) command: Option<Value>,
 }
 impl Preview {
@@ -246,7 +255,7 @@ impl Preview {
             note: String::new(),
             ticket: String::new(),
             token: String::new(),
-            confirm_remove: false,
+            confirm_remove: None,
             command: None,
         }
     }
@@ -329,6 +338,94 @@ impl Preview {
             }
         }
     }
+    // Keep the viewer mounted. Management never starts a preview or a model.
+    pub(super) fn manage(
+        &mut self, c: &Context, ticket: &str, original: &mut bool, locked: bool,
+    ) -> bool {
+        use crate::panels::{primary, warning_color};
+        use crate::ui::{accent, muted};
+        let method = if ticket.ends_with("-archive") {
+            "旧照保真"
+        } else if ticket.ends_with("-denoise") {
+            "旧照保真 · 本机降噪"
+        } else if ticket.ends_with("-strong") {
+            "C 细节加强"
+        } else if ticket.ends_with("-balanced") {
+            "B 自然增强"
+        } else {
+            "基础轻锐化"
+        };
+        if self.confirm_remove.as_deref() != Some(ticket) {
+            self.confirm_remove = None;
+        }
+        let confirm = self.confirm_remove.is_some();
+        let style = c.style();
+        let dark = style.visuals.dark_mode;
+        let fill = style.visuals.window_fill.to_opaque();
+        let frame = Frame::window(&style).inner_margin(22).corner_radius(23)
+            .fill(fill).stroke(Stroke::new(1_f32, fill.lerp_to_gamma(style.visuals.text_color(),0.14)));
+        let width = (c.screen_rect().width()-72.).clamp(204.,364.);
+        let mut close = false;
+        let modal = Modal::new(Id::new("saved enhancement")).frame(frame)
+            .backdrop_color(Color32::from_black_alpha(if dark {126} else {94}))
+            .show(c, |u| crate::frost::lined(u,22.,23,|u|{
+                u.set_width(width);
+                if locked {u.disable();}
+                u.spacing_mut().item_spacing = vec2(10.,12.);
+                u.horizontal(|u| {
+                    u.spacing_mut().button_padding=vec2(4.,2.);
+                    u.spacing_mut().interact_size.y=32.;
+                    u.label(RichText::new(if confirm {"移除增强版？"} else {"增强管理"}).size(21.).strong());
+                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                        close = u.add_sized([30.,30.],Button::new(RichText::new("×").size(21.))
+                            .corner_radius(15)).on_hover_text("关闭").clicked();
+                    });
+                });
+                let ink = if confirm {warning_color(u)} else {accent(u)};
+                let line = if confirm {"只移除电脑上的增强版，原图会保留。"} else {"已保存在本机，未纳入备份"};
+                Frame::new().corner_radius(14).inner_margin(14)
+                    .fill(fill.lerp_to_gamma(ink,if dark {0.10} else {0.065}))
+                    .show(u, |u| {
+                        u.set_width(width-28.);
+                        u.spacing_mut().item_spacing.y=6.;
+                        u.label(RichText::new(method).color(ink).size(16.).strong());
+                        if let Some(s) = self.source_label() {
+                            u.label(RichText::new(s).size(14.).color(muted(u)));
+                        }
+                        u.label(RichText::new(line).size(14.));
+                    });
+                let hint = if confirm {"再次增强需要重新处理。"} else {"下次打开照片时，默认显示增强版。"};
+                u.label(RichText::new(hint).size(13.).color(muted(u)));
+                u.add_space(2.);
+                let stacked=width<286.;
+                let w=if stacked {width} else {(width-10.)/2.};
+                let (mut left,mut right)=(false,false);
+                let layout=if stacked {Layout::top_down(Align::Min)} else {Layout::left_to_right(Align::Center)};
+                u.with_layout(layout, |u| {
+                    let secondary=if confirm {RichText::new("取消")} else {RichText::new("移除增强版").color(warning_color(u))};
+                    left=u.add_sized([w,40.],Button::new(secondary).corner_radius(12)).clicked();
+                    let label=if confirm {"确认移除增强版"} else if *original {"查看增强版"} else {"查看原图"};
+                    right=u.add_sized([w,40.],primary(u,label,confirm).corner_radius(12)).clicked();
+                });
+                if locked {return;}
+                if left {
+                    self.confirm_remove=(!confirm).then(||ticket.to_owned());
+                    c.request_repaint();
+                } else if right && confirm {
+                    self.command=Some(self.change("remove",ticket));
+                    self.confirm_remove=None;
+                } else if right {
+                    *original=!*original;
+                    close=true;
+                }
+            }));
+        if locked {return false;}
+        if modal.should_close() {
+            if confirm {self.confirm_remove=None;c.request_repaint();} else {close=true;}
+        }
+        close
+    }
+
     pub(super) fn show(
         &mut self,
         c: &Context,
@@ -343,7 +440,6 @@ impl Preview {
                 u.disable();
                 close = false;
             }
-            let saved = images.enhanced.get(&self.id).cloned();
             u.horizontal_wrapped(|u| {
                 close |= u.button("‹ 返回照片").clicked();
                 u.heading("画质增强");
@@ -353,43 +449,13 @@ impl Preview {
                 }
             });
             u.add_space(6.);
-            if let Some(ticket) = saved {
-                let method = if ticket.ends_with("-archive") {
-                    "旧照保真"
-                } else if ticket.ends_with("-denoise") {
-                    "旧照保真 · 本机降噪"
-                } else if ticket.ends_with("-strong") {
-                    "C 细节加强"
-                } else if ticket.ends_with("-balanced") {
-                    "B 自然增强"
-                } else {
-                    "基础轻锐化"
-                };
-                u.label(format!("已保存在电脑  ·  {method}  ·  未纳入备份"));
-                u.label("重新打开默认显示增强版。在照片上方可随时切回原图。");
-                u.add_space(12.);
-                if self.confirm_remove {
-                    u.label("移除本机增强版后将只保留原图。再次增强需要重新处理。");
-                    u.horizontal(|u| {
-                        if u.button("取消").clicked() {
-                            self.confirm_remove = false;
-                        }
-                        if u.button("确认移除增强版").clicked() {
-                            self.command = Some(self.change("remove", &ticket));
-                        }
-                    });
-                } else if u.button("移除增强版").clicked() {
-                    self.confirm_remove = true;
-                }
-                return;
-            }
             let busy = self.pending.is_some();
             let old = (self.local, self.strong, self.archive);
             u.horizontal_wrapped(|u| {
                 u.add_enabled_ui(!busy, |u| {
                     u.selectable_value(&mut self.local, true, "局部");
                     u.selectable_value(&mut self.local, false, "整图");
-                    u.separator();
+                    u.add_space(6.);
                     for (label, strong) in if self.model {
                         vec![("C 细节加强", true), ("B 自然增强", false)]
                     } else { vec![("基础轻锐化", true)] } {
@@ -484,7 +550,32 @@ impl Preview {
                     );
                 }
                 painter.vline(x, r.y_range(), Stroke::new(2.0_f32, Color32::WHITE));
-                painter.circle_filled(pos2(x, r.center().y), 6., Color32::WHITE);
+                let at=pos2(x,r.center().y);
+                let radius=motion::value(c,Id::new("wipe-handle"),if response.dragged(){20.}else if response.hovered(){18.}else{14.},0.19);
+                for (left,label) in [(true,"原图"),(false,"增强版")]{
+                    if (if left{x-r.left()}else{r.right()-x})>94. && r.height()>76. {
+                        let center=if left {r.left_top()+vec2(48.,23.)}else{r.right_top()+vec2(-48.,23.)};
+                        painter.rect_filled(Rect::from_center_size(center,vec2(72.,28.)),14,Color32::from_black_alpha(145));
+                        painter.text(center,Align2::CENTER_CENTER,label,FontId::proportional(14.),Color32::WHITE);
+                    }
+                }
+                // Re-sample only narrow strips inside the handle, using the two halves of the same texture.
+                for row in -10..10 {
+                    let dy=row as f32*radius/10.;
+                    let half=(radius*radius-dy*dy).max(0.).sqrt();
+                    for (dir,off) in [(-1_f32,0.),(1.,0.5)]{
+                        let piece=Rect::from_two_pos(at+vec2(0.,dy),at+vec2(dir*half,dy+radius/10.)).intersect(r);
+                        if piece.is_positive(){
+                            let sample=|p:Pos2|pos2(off+(self.split+(p.x-x)*0.7/r.width())*0.5,0.5+(p.y-at.y)*0.7/r.height());
+                            painter.image(tex.id(),piece,Rect::from_min_max(sample(piece.min),sample(piece.max)),Color32::WHITE);
+                        }
+                    }
+                }
+                painter.circle(at,radius,u.visuals().window_fill.gamma_multiply(0.58),Stroke::new(1.5_f32,Color32::WHITE));
+                for dir in [-1_f32,1.] {
+                        let pt=at+vec2(8.*dir,0.);
+                        painter.add(Shape::line(vec![pt+vec2(-4.*dir,-4.),pt,pt+vec2(-4.*dir,4.)],Stroke::new(1.7_f32,u.visuals().text_color())));
+                    }
             } else {
                 if let Some((tex, size)) = images.enhancement_source(&self.id) {
                     let r = fit(size);
@@ -494,6 +585,28 @@ impl Preview {
                         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                         Color32::WHITE,
                     );
+                    if !self.local && !images.masked(&self.id) && area.width()>260. && area.height()>180. {
+                        if let Some(job)=self.pending.as_ref(){
+                            let progress=job.link.lock().ok().and_then(|state|state.progress.clone());
+                            if let Some((event,_))=progress.filter(|(e,_)|e["stage"]=="tiles"&&n(&e["total"])>0){
+                                let value=n(&event["done"]) as f32/n(&event["total"]) as f32;
+                                let k=motion::value(c,Id::new(("render tiles",&self.id)),value,0.18)*16.;
+                                // Shade the source in place. This grid only reports processing progress.
+                                let rect=r;
+                                let size=rect.size();
+                                for j in 0..16 {
+                                    let cell=Rect::from_min_size(rect.min+size*vec2((j%4) as f32,(j/4) as f32)/4.,size/4.);
+                                    let shade=(1.+j as f32-k).clamp(0.,1.);
+                                    painter.rect_filled(cell,0,Color32::from_rgba_unmultiplied(9,18,25,(shade*98.) as u8));
+                                    if shade>0. {painter.rect_stroke(cell,0,Stroke::new(1_f32,Color32::from_white_alpha((shade*38.) as u8)),StrokeKind::Inside);}
+                                    if j==k.floor() as usize {
+                                        painter.rect_stroke(cell,2,Stroke::new(3_f32,Color32::from_black_alpha(65)),StrokeKind::Inside);
+                                        painter.rect_stroke(cell,2,Stroke::new(2_f32,u.visuals().hyperlink_color.lerp_to_gamma(Color32::WHITE,0.55)),StrokeKind::Inside);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if self.local {
                         if !busy {
                             let response = u
@@ -743,6 +856,50 @@ mod tests {
         }
     }
     #[test]
+    fn saved_modal_switches_without_reprocessing_and_binds_removal_to_one_version() {
+        for (width,height) in [(320.,440.),(720.,480.),(1366.,768.)] {
+            let ctx=Context::default();
+            let mut p=Preview::new("photo".into(),"v1".into(),true).with_dimensions([1080,800]);
+            let mut original=false;
+            let viewport=Rect::from_min_size(Pos2::ZERO,vec2(width,height));
+            let mut draw=|p:&mut Preview,original:&mut bool,ticket:&str,events:Vec<Event>,locked:bool| {
+                let mut close=false;
+                let out=ctx.run(RawInput{screen_rect:Some(viewport),events,..Default::default()},|c|{
+                    close=p.manage(c,ticket,original,locked);
+                });
+                (close,out)
+            };
+            let pos=|out:FullOutput,label:&str|{
+                out.shapes.iter().find_map(|piece|{
+                    if let epaint::Shape::Text(t)=&piece.shape {
+                        if t.galley.text()==label {
+                            let r=Rect::from_min_size(t.pos,t.galley.size());
+                            assert!(viewport.contains_rect(r),"{label} {r:?}");
+                            return Some(r.center());
+                        }
+                    }
+                    None
+                }).expect("visible action")
+            };
+            let click=|at:Pos2|vec![Event::PointerMoved(at),
+                Event::PointerButton{pos:at,pressed:true,button:PointerButton::Primary,modifiers:Modifiers::NONE},
+                Event::PointerButton{pos:at,pressed:false,button:PointerButton::Primary,modifiers:Modifiers::NONE}];
+            let first="one-strong";
+            for _ in 0..3 {draw(&mut p,&mut original,first,vec![],false);}
+            let view=pos(draw(&mut p,&mut original,first,vec![],false).1,"查看原图");
+            assert!(draw(&mut p,&mut original,first,click(view),false).0);
+            assert!(original && p.pending.is_none() && p.command.is_none());
+            let remove=pos(draw(&mut p,&mut original,first,vec![],false).1,"移除增强版");
+            assert!(!draw(&mut p,&mut original,first,click(remove),false).0);
+            assert_eq!(p.confirm_remove.as_deref(),Some(first));
+            let confirm=pos(draw(&mut p,&mut original,first,vec![],false).1,"确认移除增强版");
+            draw(&mut p,&mut original,first,click(confirm),true);
+            assert!(p.command.is_none());
+            draw(&mut p,&mut original,"two-balanced",vec![],false);
+            assert!(p.confirm_remove.is_none() && p.command.is_none());
+        }
+    }
+    #[test]
     fn save_and_removal_need_deliberate_clicks() {
         for (width, height) in [(720., 480.), (1280., 800.)] {
             let ctx = Context::default();
@@ -761,7 +918,11 @@ mod tests {
                     ..Default::default()
                 };
                 ctx.run(input, |c| {
-                    p.show(c, images, "", false);
+                    if let Some(ticket)=images.enhanced.get("photo") {
+                        p.manage(c,ticket,&mut false,false);
+                    } else {
+                        p.show(c, images, "", false);
+                    }
                 })
             };
             let button = |out: FullOutput, label: &str| {
@@ -809,6 +970,7 @@ mod tests {
                 images.resource("/thumb/", "photo"),
                 "/thumb/photo?v=v1&enhanced=test-basic"
             );
+            for _ in 0..3 { draw(&mut p,&mut images,vec![]); }
             click(&mut p, &mut images, "移除增强版");
             assert!(p.command.is_none());
             click(&mut p, &mut images, "取消");

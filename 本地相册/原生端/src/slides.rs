@@ -7,6 +7,7 @@ pub(super) struct Slides {
     repeat: bool,
     playing: bool,
     due: Option<Instant>,
+    remaining: Option<Duration>,
     reveal: Option<Instant>,
 }
 
@@ -19,6 +20,7 @@ impl Slides {
             repeat: false,
             seconds: 5,
             due: None,
+            remaining: None,
             reveal: None,
         }
     }
@@ -33,6 +35,7 @@ impl Slides {
     }
     fn step(&mut self, forward: bool) {
         self.due = None;
+        self.remaining = None;
         let target = if forward {
             self.next()
         } else if self.at > 0 {
@@ -54,12 +57,21 @@ impl Slides {
         if self.photos.len() == 1 {
             return;
         }
-        self.due = None;
-        self.playing = !self.playing;
+        if self.playing { self.pause(Instant::now()); return; }
+        self.playing = true;
         if self.playing && self.next().is_none() {
             self.at = 0;
+            self.remaining = None;
             self.reveal = None;
         }
+    }
+    fn pause(&mut self,now:Instant) {
+        if let Some(due)=self.due.take(){self.remaining=Some(due.saturating_duration_since(now));}
+        self.playing=false;
+    }
+    fn progress(&self,now:Instant)->f32 {
+        let left=self.due.map(|d|d.saturating_duration_since(now)).or(self.remaining);
+        left.map_or(0.,|dur|1.-(dur.as_secs_f32()/self.seconds as f32).clamp(0.,1.))
     }
     // A slow photo gets the same reading time as a cached one.
     fn tick(&mut self, now: Instant, ready: bool) -> Option<Duration> {
@@ -69,7 +81,7 @@ impl Slides {
         }
         let due = *self
             .due
-            .get_or_insert(now + Duration::from_secs(self.seconds));
+            .get_or_insert_with(||now + self.remaining.take().unwrap_or(Duration::from_secs(self.seconds)));
         if now >= due {
             self.step(true);
             return Some(Duration::ZERO);
@@ -112,9 +124,10 @@ impl App {
 
     pub(super) fn slides_view(&mut self, c: &Context) {
         let mut s = self.slides.take().unwrap();
+        let was_playing=s.playing;
         let mut close = c.input(|i| {
             if !i.focused {
-                s.playing = false;
+                s.pause(Instant::now());
             } else if i.key_pressed(Key::Space) {
                 s.toggle();
             } else if i.key_pressed(Key::ArrowLeft) {
@@ -124,17 +137,17 @@ impl App {
             }
             i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Extra1)
         });
-        let bg = if self.aurora {Color32::from_rgb(12, 15, 31)} else {Color32::from_rgb(14, 19, 22)};
-        let dim = if self.aurora {Color32::from_rgb(184, 191, 220)} else {Color32::from_rgb(182, 201, 199)};
+        let bg=Color32::TRANSPARENT;
+        let dim=c.style().visuals.text_color().gamma_multiply(0.83);
         TopBottomPanel::bottom("slide_controls")
             .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(if self.aurora {Color32::from_rgb(22, 27, 52)} else {Color32::from_rgb(26, 34, 37)})
+                    .fill(if self.frost{frost::tint(c.style().visuals.dark_mode,128)}else{c.style().visuals.panel_fill})
                     .inner_margin(12),
             )
             .show(c, |u| {
-                u.style_mut().visuals = c.style_of(Theme::Dark).visuals.clone();
+
                 u.spacing_mut().interact_size.y = 36.;
                 u.spacing_mut().button_padding = vec2(11., 7.);
                 u.horizontal(|u| {
@@ -148,6 +161,7 @@ impl App {
                     {
                         s.step(false);
                     }
+                    let icon_click=u.add_enabled_ui(many,|u| motion::play_icon(u,s.playing,s.progress(Instant::now()))).inner;
                     let label = if s.playing {
                         "暂停"
                     } else if s.next().is_none() && many {
@@ -157,12 +171,12 @@ impl App {
                     };
                     if u.add_enabled(
                         many,
-                        Button::new(RichText::new(label).color(if self.aurora {Color32::from_rgb(21, 22, 46)} else {Color32::from_rgb(20, 47, 43)}))
-                            .fill(if self.aurora {Color32::from_rgb(174, 191, 255)} else {Color32::from_rgb(161, 225, 205)})
+                        Button::new(RichText::new(label).color(u.visuals().window_fill))
+                            .fill(u.visuals().hyperlink_color)
                             .min_size(vec2(66., 34.)),
                     )
                     .on_hover_text("空格键")
-                    .clicked()
+                    .clicked() || icon_click && many
                     {
                         s.toggle();
                     }
@@ -171,17 +185,18 @@ impl App {
                     {
                         s.step(true);
                     }
-                    u.separator();
+                    u.add_space(6.);
                     for sec in [3, 5, 8] {
                         if u.selectable_label(s.seconds == sec, format!("{sec} 秒"))
                             .clicked()
                         {
                             s.seconds = sec;
+                            s.remaining=None;
                             s.due = None;
                         }
                     }
                     u.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, dim.gamma_multiply(0.7));
-                    if u.checkbox(&mut s.repeat, "循环").changed() && s.next().is_none() {
+                    if u.add(crate::ui::option_switch(&mut s.repeat,"循环",true)).changed() && s.next().is_none() {
                         s.playing = false;
                     }
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
@@ -223,6 +238,7 @@ impl App {
             .frame(Frame::new().fill(bg))
             .show(c, |u| {
                 let area = u.max_rect().shrink(6.);
+                if s.photos.len()>1 && u.interact(area,Id::new("slide play area"),Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked(){s.toggle();}
                 if let Some((texture, size)) = image {
                     let scale = (area.width() / size.x).min(area.height() / size.y);
                     let rect = Rect::from_center_size(area.center(), size * scale);
@@ -253,7 +269,17 @@ impl App {
                     );
                 }
             });
+        let phase=motion::value(c,Id::new("slide phase"),s.playing as u8 as f32,0.18);
+        let feedback=motion::linger(c,Id::new("slide feedback"),was_playing!=s.playing && motion::enabled(),0.48);
+        if feedback>0. {
+            let p=c.layer_painter(LayerId::new(Order::Tooltip,Id::new("slide indicator")));
+            let center=c.screen_rect().center()-vec2(0.,28.);
+            p.circle_filled(center,36.,Color32::from_black_alpha(174).gamma_multiply(feedback));
+            motion::ring(&p,center,34.,s.progress(now),dim.gamma_multiply(feedback));
+            motion::playback_shape(&p,center,phase,1.95,Color32::WHITE.gamma_multiply(feedback));
+        }
         if let Some(wait) = s.tick(now, ready) {
+            let wait=if motion::enabled(){wait.min(Duration::from_millis(50))}else{wait};
             c.request_repaint_after(wait);
         }
         self.slides = Some(s);
@@ -263,6 +289,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pause_freezes_the_progress_ring_and_resumes_the_same_interval(){
+        let mut s=Slides::new(vec![0,1,2]);
+        let t=Instant::now();
+        s.tick(t,true);
+        s.pause(t+Duration::from_secs(2));
+        assert!((s.progress(t+Duration::from_secs(20))-0.4).abs()<0.001);
+        s.toggle();
+        assert_eq!(s.tick(t+Duration::from_secs(25),true),Some(Duration::from_secs(3)));
+        s.step(true);
+        assert_eq!(s.progress(t),0.);
+    }
     #[test]
     fn timer_starts_only_when_ready_and_stops_at_the_last_photo() {
         let mut s = Slides::new(vec![2, 1, 4]);

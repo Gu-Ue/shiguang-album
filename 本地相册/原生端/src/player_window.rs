@@ -5,13 +5,13 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub fn open(root: &str, photo: &Photo, volume: f32) -> std::io::Result<()> {
+pub fn open(root: &str, photo: &Photo, volume: f32, style:(bool,bool,usize)) -> std::io::Result<()> {
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--player")
         .stdin(Stdio::piped())
         .spawn()?;
     let input = json!({"root":root,"path":photo.path,"name":photo.name,"video":true,
-        "id":photo.id,"size":photo.size,"version":photo.version,"volume":volume});
+        "id":photo.id,"size":photo.size,"version":photo.version,"volume":volume,"style":style});
     child
         .stdin
         .take()
@@ -26,6 +26,8 @@ struct Window {
     session: Option<native_video::Session>,
     volume: f32,
     fullscreen: bool,
+    glass: bool,
+    aurora: bool,
     message: &'static str,
 }
 impl Window {
@@ -57,31 +59,43 @@ impl eframe::App for Window {
                 self.session = None;
             }
         }
-        let bar = c.style().visuals.panel_fill;
-        TopBottomPanel::top("player")
+        let dark=c.style().visuals.dark_mode;
+        let bar=if self.fullscreen{Color32::BLACK}else if self.glass{
+            frost::backdrop(c,dark);
+            Color32::TRANSPARENT
+        }else if self.aurora{aurora::colors(dark).0}else{c.style().visuals.extreme_bg_color};
+        let active=self.session.as_ref().is_some_and(|s|s.compatible());
+        if !self.fullscreen {
+        TopBottomPanel::top("player").exact_height(62.).show_separator_line(false)
             .frame(Frame::new().inner_margin(10).fill(bar))
             .show(c, |u| {
-                u.horizontal(|u| {
-                    if u.button("原始播放").clicked() {
-                        self.start(false)
+                viewer::cinema_style(u);
+                u.horizontal_centered(|u| {
+                    u.add_space(6.);
+                    let width=(u.available_width()-238.).max(40.);
+                    u.add_sized([width,38.],Label::new(&self.item.name).truncate().halign(Align::Min));
+                    let r=Rect::from_min_size(u.cursor().min,vec2(218.,42.));
+                    viewer::surface(u,r,21);
+                    u.add_space(1.);
+                    for (label,convert) in [("原始播放",false),("兼容播放",true)]{
+                        if u.add_sized([96.,34.],viewer::tool(u,label,15.,self.session.is_some() && active==convert)).clicked(){
+                            self.start(convert);
+                        }
                     }
-                    if u.button("兼容播放").clicked() {
-                        self.start(true)
-                    }
-                    u.add(Label::new(&self.item.name).truncate());
                 });
             });
+        }
         if let Some(s) = &self.session {
             if c.input(|i| i.key_pressed(Key::Space)) {
                 s.send(native_video::Command::Toggle)
             }
-            expand |= viewer::controls(c, bar, s, &mut self.volume, self.fullscreen).1;
+            expand |= viewer::controls(c, bar, s, &mut self.volume, self.fullscreen,1.,false).1;
         }
         if expand {
             self.fullscreen = !self.fullscreen;
-            c.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+            viewer::set_movie_fullscreen(c,self.fullscreen);
         }
-        CentralPanel::default().show(c, |u| {
+        CentralPanel::default().frame(Frame::new().fill(bar)).show(c, |u| {
             let r = u.max_rect();
             let Some(s) = &mut self.session else {
                 u.centered_and_justified(|u| u.label(self.message));
@@ -89,12 +103,13 @@ impl eframe::App for Window {
             };
             let ready = s.state.length > 0.;
             let rect = r * c.pixels_per_point();
-            s.layout(ready.then_some([
+            let area=[
                 rect.min.x as i32,
                 rect.min.y as i32,
                 rect.width() as i32,
                 rect.height() as i32,
-            ]));
+            ];
+            s.layout(ready.then_some(crate::video_host::Surface{bounds:if self.fullscreen{area}else{s.state.fit(area)},menu:None,radius:if self.fullscreen{0}else{(14.*c.pixels_per_point()).round() as i32}}));
             c.request_repaint_after(Duration::from_millis(if ready && s.state.playing {
                 42
             } else {
@@ -143,7 +158,13 @@ pub fn run() {
         "时光相册 · 视频",
         opt,
         Box::new(move |cc| {
+            let style=&value["style"];
+            let glass=style[1].as_bool().unwrap_or(false);
+            let aurora=style[0].as_bool().unwrap_or(false);
+            App::palette(&cc.egui_ctx,aurora,n(&style[2]).min(2));
+            frost::style(&cc.egui_ctx,glass);
             let mut app = Window {
+                glass,aurora,
                 item,
                 root,
                 hwnd: App::configure_window(cc),

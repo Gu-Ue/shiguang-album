@@ -1,4 +1,4 @@
-//! Local conversations and single-use, visible text approvals.
+//! Local conversations, scoped photo consent and single-use approval tickets.
 use super::*;
 #[path = "assistant_markdown.rs"]
 mod markdown;
@@ -11,7 +11,6 @@ use std::thread;
 enum Scene {
     #[default]
     Chat,
-    History,
     Connections,
     Edit,
     Review,
@@ -62,6 +61,39 @@ fn field(u:&mut Ui,label:&str,value:&mut String,hint:&str,hidden:bool,max:usize)
 fn small_note(u:&mut Ui,text:&str){
     u.label(RichText::new(text).size(13.).color(muted(u)));
 }
+fn connection_row(u:&mut Ui,icon:&str,name:&str,detail:&str,active:bool,enabled:bool)->bool {
+    let (row,_)=u.allocate_exact_size(vec2(u.available_width(),46.),Sense::hover());
+    let badge=Rect::from_center_size(row.left_center()+vec2(21.,0.),Vec2::splat(42.));
+    let action=Rect::from_center_size(row.right_center()-vec2(37.,0.),vec2(74.,34.));
+    u.painter().rect_filled(badge,13,layer(u,Layer::Message));
+    glyph(u.painter(),badge.center(),icon,accent(u),23.);
+    let left=badge.right()+11.;
+    let w=(action.left()-left-10.).max(20.);
+    for (text,y,font,col) in [(name,-11.,crate::ui::heading(17.),u.visuals().text_color()),
+        (detail,11.,FontId::proportional(13.),muted(u))] {
+        let line=Rect::from_center_size(pos2(left+w/2.,row.center().y+y),vec2(w,22.));
+        let mut label=u.new_child(UiBuilder::new().max_rect(line).layout(Layout::left_to_right(Align::Center)));
+        label.set_clip_rect(u.clip_rect().intersect(line));
+        label.add(Label::new(RichText::new(text).font(font).color(col)).truncate()).on_hover_text(text);
+    }
+    if enabled && !active {
+        u.put(action,primary(u,"使用",false).corner_radius(12)).clicked()
+    }else{
+        u.painter().rect_filled(action,12,layer(u,Layer::Message));
+        u.painter().text(action.center(),Align2::CENTER_CENTER,if active{"使用中"}else{"已停用"},
+            FontId::proportional(14.),if active{accent(u)}else{muted(u)});
+        false
+    }
+}
+
+fn mcp_notes(u:&mut Ui) {
+    u.label("外部程序可读取当前范围内的脱敏统计、主题和候选，并提交草稿。程序可能将信息转交其他服务。");
+    u.label("令牌只在本机有效，10 分钟后失效。请勿分享。");
+    u.label("启动命令");
+    u.add(Label::new(RichText::new("python -B assistant_mcp.py").monospace()).selectable(true).wrap());
+    u.label("将令牌写入该进程的临时环境变量");
+    u.add(Label::new(RichText::new("SHIGUANG_MCP_TOKEN").monospace()).selectable(true).wrap());
+}
 fn section_title(u:&mut Ui,key:&str,title:&str) {
     u.horizontal(|u|{
         let (r,_)=u.allocate_exact_size(Vec2::splat(22.),Sense::hover());
@@ -69,19 +101,6 @@ fn section_title(u:&mut Ui,key:&str,title:&str) {
         u.label(RichText::new(title).font(crate::ui::heading(17.)));
     });
 }
-fn test_link(u:&mut Ui,icon:&str,title:&str,width:f32)->bool {
-    let (r,res)=u.allocate_exact_size(vec2(width,40.),Sense::click());
-    let hot=res.hovered()||res.has_focus();
-    let fill=layer(u,if hot{Layer::Message}else{Layer::Code});
-    u.painter().rect_filled(r,10,fill);
-    let show=width>=90.;
-    if show{glyph(u.painter(),r.center()-vec2(32.,0.),icon,accent(u),18.);}
-    u.painter().text(r.center()+vec2(if show{12.}else{0.},0.),Align2::CENTER_CENTER,title,
-        FontId::proportional(if width<75.{12.}else{14.}),u.visuals().text_color());
-    res.widget_info(||WidgetInfo::labeled(WidgetType::Button,u.is_enabled(),title));
-    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
 impl Form {
     fn edit(row: &Value) -> Self {
         Self {
@@ -98,14 +117,14 @@ impl Form {
         }
     }
 
-    fn draw(&mut self, u: &mut Ui) -> Option<Value> {
+    fn fields(&mut self, u: &mut Ui) {
         u.label(RichText::new(if self.preset{"个人预设"}else if self.id.is_empty(){"新建模型连接"}else{"编辑模型连接"}).font(crate::ui::heading(24.)));
         small_note(u,if self.preset{"服务信息已填好，输入 API Key 即可保存。"}else{"保存仅更新本机配置。连接测试可在保存后单独进行。"});
         u.add_space(6.);
         let old_base=self.base.clone();
         settings_card(u,|u|{
             section_title(u,"stack","服务信息");
-            if u.available_width()>=470.{
+            if u.available_width()>=334.{
                 u.columns(2,|cols|{
                     field(&mut cols[0],"连接名称",&mut self.name,"例如  我的模型",false,2048);
                     field(&mut cols[1],"模型 ID",&mut self.model,"服务商提供的模型名称",false,2048);
@@ -114,7 +133,7 @@ impl Form {
                 field(u,"连接名称",&mut self.name,"例如  我的模型",false,2048);
                 field(u,"模型 ID",&mut self.model,"服务商提供的模型名称",false,2048);
             }
-            field(u,"服务地址  ·  Base URL",&mut self.base,"https://example.com/v1",false,2048);
+            field(u,"服务地址（Base URL）",&mut self.base,"https://example.com/v1",false,2048);
             if old_base!=self.base{
                 self.actor.clear();self.key.clear();self.preset=false;self.confirm_key=false;
             }
@@ -130,23 +149,24 @@ impl Form {
             u.horizontal_wrapped(|u|{
                 section_title(u,"lock","访问凭据");
                 u.add_space(5.);
-                if u.checkbox(&mut self.anonymous,RichText::new("无需鉴权").size(13.)).on_hover_text("仅适用于明确支持匿名访问的服务").changed(){
+                if u.add(crate::ui::option_switch(&mut self.anonymous,"无需鉴权",true)).on_hover_text("仅适用于明确支持匿名访问的服务").changed(){
                     self.key.clear();
                 }
             });
             if !self.anonymous{
                 field(u,"API Key",&mut self.key,if self.id.is_empty(){"输入密钥，仅在本机加密保存"}else{"编辑连接需重新输入密钥"},true,4096);
             }
-            let title=if self.actor.is_empty(){"高级设置"}else{"高级设置  ·  已配置附加请求头"};
+            let title=if self.actor.is_empty(){"高级设置"}else{"高级设置（已配置请求头）"};
             egui::CollapsingHeader::new(RichText::new(title).color(muted(u)).size(14.)).id_salt("actor").show(u,|u|{
                 field(u,"x-openai-actor-authorization",&mut self.actor,"可选，编辑时需重新填写",true,128);
                 small_note(u,"远端需使用 HTTPS。本机支持 http://127.0.0.1 加端口。");
             });
             if !self.id.is_empty()&&!self.anonymous{
-                u.checkbox(&mut self.confirm_key,RichText::new("地址变更后，允许在新地址复用本次输入的密钥").size(13.));
+                u.add(crate::ui::option_switch(&mut self.confirm_key,"地址变更后，允许在新地址复用本次输入的密钥",false));
             }
         });
-        u.add_space(5.);
+    }
+    fn save_footer(&self,u:&mut Ui)->Option<Value>{
         let mut save=false;
         u.allocate_ui_with_layout(vec2(u.available_width(),40.),Layout::right_to_left(Align::Center),|u|{
             save=u.add_sized([116.,38.],primary(u,"保存连接",false)).clicked();
@@ -178,6 +198,7 @@ pub(super) struct Desk {
     batch_label: String,
     quick: bool,
     chat_tab: bool,
+    folded: bool,
     focus_input: bool,
     scene: Scene,
     form: Form,
@@ -185,10 +206,14 @@ pub(super) struct Desk {
     album: String,
     note: String,
     delete: String,
-    agreed: bool,
+    remember_tools:bool,
+    tool_choice:Option<(Id,bool)>,
     pictures: Vec<String>,
     previews: Vec<TextureHandle>,
-    consent: bool,
+    remember_photos: bool,
+    photo_choice: Option<Id>,
+    // Set only for a user-submitted chat with explicit attachments, consumed at review.
+    photo_request: Option<(Id,usize)>,
     grant: String,
     checks: std::collections::HashMap<String,Value>,
     checking: String,
@@ -204,6 +229,9 @@ pub(super) struct Desk {
     was_here: bool,
     direct: bool,
     streaming: bool,
+    outgoing: Option<String>,
+    editing: Option<usize>,
+    prior_draft: String,
     partial: String,
     partial_rx: Option<mpsc::Receiver<Value>>,
     partial_at: Option<Instant>,
@@ -239,30 +267,67 @@ impl Desk {
         self.scene = scene;
         self.quick = false;
         self.previews.clear();
-        self.consent = false;
+        self.remember_photos = false;
         self.delete.clear();
-        self.agreed = false;
+        self.remember_tools=false;
         self.budget.clear();
         self.cap.clear();
         self.form = Form::default();
         self.note.clear();
+    }
+    fn start_edit(&mut self, index:usize, text:String) {
+        if self.editing.is_none() { self.prior_draft=std::mem::take(&mut self.draft); }
+        self.editing=Some(index);
+        self.draft=text;
+        self.pictures.clear();
+        self.focus_input=true;
+        self.saving=None;
+    }
+    fn cancel_edit(&mut self) {
+        self.editing=None;
+        self.draft=std::mem::take(&mut self.prior_draft);
+        self.saving=Some(Instant::now());
+        self.focus_input=true;
+    }
+    fn annotate_edit(&self, body:&mut Value) {
+        if let Some(i)=self.editing {
+            let turns=&self.state["chat"]["turns"];
+            body["editIndex"]=json!(i);
+            body["editOriginal"]=turns[i]["text"].clone();
+            body["editLength"]=json!(arr(turns).len());
+        }
+    }
+    fn recover_question(&mut self) {
+        if let Some(old)=self.outgoing.take() {
+            if self.draft.is_empty() { self.draft=old; }
+            else { self.editing=None; self.prior_draft.clear(); }
+            self.saving=Some(Instant::now());
+        }
     }
     fn send(&mut self, c: &Context, token: &str, mut body: Value) {
         if self.pending.is_some() {
             return;
         }
         let action = st(&body["action"]);
+        if matches!(action.as_str(),"new"|"resume"|"select"|"save"|"disable"|"remove"|"import_proposal"){self.tool_choice=None;self.photo_choice=None;}
         if action=="check_models"{self.checking=st(&body["id"]);}
         if matches!(action.as_str(),"save"|"remove"|"disable"){self.checks.remove(&st(&body["id"]));}
         let sid = st(&self.state["chat"]["sid"]);
         body["sid"] = json!(sid);
+        if matches!(action.as_str(),"open"|"new") {body["currentOnly"]=json!(true);}
+        if action=="chat" {self.annotate_edit(&mut body);}
         if action == "chat" && !flag(&body["offline"]) {
             body["stream"] = json!(true);
         }
         self.direct = action=="chat" && !flag(&body["offline"]) && arr(&body["pictures"]).is_empty()
             && self.state["chat"]["budget"].is_null() && self.active().is_some_and(|m|m["id"]==self.state["chat"]["provider"]);
+        self.photo_request=if action=="chat" && !flag(&body["offline"])
+            && !self.pictures.is_empty() && body["pictures"]==json!(self.pictures) {
+            self.photo_scope().map(|scope|(scope,self.pictures.len()))
+        } else {None};
         self.streaming = action == "approve" && flag(&self.state["review"]["stream"]);
         if self.streaming || self.direct {
+            if self.streaming {self.pictures.clear();self.previews.clear();}
             self.scene = Scene::Chat;
             self.chat_tab = true;
             self.follow = true;
@@ -272,15 +337,20 @@ impl Desk {
             self.partial_at = None;
         }
         let text = self.draft.clone();
-        let prior = (!sid.is_empty()
+        if (self.direct || self.streaming) && self.outgoing.is_none() {
+            self.outgoing=Some(if self.direct {st(&body["text"])} else {st(&self.state["review"]["question"])});
+            self.draft.clear();
+            self.focus_input=true;
+        }
+        let prior = (!sid.is_empty() && self.editing.is_none()
             && !matches!(
                 action.as_str(),
                 "batch_state" | "stop_batch" | "ideas" | "ignore"
             )
             && text != st(&self.state["chat"]["draft"])
-            && !matches!(action.as_str(), "draft" | "approve" | "open"))
+            && !matches!(action.as_str(), "draft" | "approve" | "open" | "keep_results" | "cancel_review"))
         .then(|| json!({"action":"draft","sid":sid,"text":text}));
-        self.saving = None;
+        if action!="approve" { self.saving=None; }
         if action != "draft" {
             self.note.clear();
         }
@@ -302,7 +372,7 @@ impl Desk {
         });
     }
     pub(super) fn flush(&self, token: &str) {
-        if !self.loaded || self.draft == st(&self.state["chat"]["draft"]) {
+        if self.editing.is_some() || !self.loaded || self.draft == st(&self.state["chat"]["draft"]) {
             return;
         }
         if self.pending.as_ref().is_some_and(|j| j.action != "draft") {
@@ -322,10 +392,106 @@ impl Desk {
             && !st(&r["ticket"]).is_empty() && self.active().is_some_and(|m|
                 m["id"]==self.state["chat"]["provider"] && m["url"]==r["url"] && m["model"]==r["model"])
     }
+    fn tool_result(r:&Value)->bool{
+        flag(&r["localOnly"]) || (flag(&r["chat"]) && flag(&r["hasResults"])
+            && !flag(&r["probe"]) && !st(&r["ticket"]).is_empty())
+    }
+    // Memory only. A new session, provider, endpoint, model or budget invalidates consent.
+    fn tool_scope(&self)->Option<Id>{
+        let r=&self.state["review"];let chat=&self.state["chat"];
+        if !Self::tool_result(r)||flag(&r["localOnly"])||flag(&r["local"])||!chat["budget"].is_null()
+            ||r["count"]!=0||!r["pictures"].as_array().is_some_and(Vec::is_empty)
+            ||st(&chat["sid"]).is_empty()||st(&r["url"]).is_empty()||st(&r["model"]).is_empty(){return None}
+        let a=self.active()?;
+        if a["id"]!=chat["provider"]||a["url"]!=r["url"]||a["model"]!=r["model"]{return None}
+        Some(Id::new((st(&chat["sid"]),st(&a["id"]),st(&a["url"]),st(&a["model"]))))
+    }
+    fn photo_scope(&self)->Option<Id>{
+        let chat=&self.state["chat"];
+        let sid=chat["sid"].as_str().filter(|s|!s.is_empty())?;
+        let a=self.active()?;
+        if !chat["budget"].is_null() || a["id"]!=chat["provider"] || a["enabled"]!=true
+            || ["id","url","model"].iter().any(|k|st(&a[*k]).is_empty()) {return None;}
+        Some(Id::new(("photo consent",sid,st(&a["id"]),st(&a["url"]),st(&a["model"]),st(&a["protocol"]))))
+    }
+    fn photo_review(&self)->Option<(Id,usize)>{
+        let scope=self.photo_scope()?;
+        let r=&self.state["review"];
+        let a=self.active()?;
+        let pics=r["pictures"].as_array()?;
+        if r["chat"]!=true || r["stream"]!=true || r["hasResults"]!=false
+            || r["probe"]!=false || r["local"]!=false || flag(&r["test"]) || flag(&r["localOnly"])
+            || r["toolCount"]!=0 || r["url"]!=a["url"] || r["model"]!=a["model"]
+            || st(&r["ticket"]).is_empty() || !(1..=3).contains(&pics.len()) || r["count"]!=pics.len()
+            || pics.iter().any(|v|!v.as_str().is_some_and(|p|!p.is_empty()&&p.len()<=6_000_000&&p.len()%2==0&&p.bytes().all(|x|x.is_ascii_hexdigit()))){
+            return None;
+        }
+        Some((scope,pics.len()))
+    }
+    fn photo_auto_approval(&mut self)->Option<Value>{
+        let submitted=self.photo_request.take()?;
+        if self.scene!=Scene::Review || self.photo_choice!=Some(submitted.0)
+            || self.photo_review()!=Some(submitted) {return None;}
+        Some(json!({"action":"approve","ticket":self.state["review"]["ticket"],"agree":true,
+            "imageConsent":true,"noBudget":true}))
+    }
+    fn finish_tools(&mut self,forward:bool)->Value{
+        let ticket=self.state["review"]["ticket"].clone();
+        self.scene=Scene::Chat;
+        self.remember_tools=false;
+        if forward{json!({"action":"approve","ticket":ticket,"agree":true,"noBudget":true})}
+        else{json!({"action":"keep_results","ticket":ticket})}
+    }
+    fn tool_prompt(&mut self,c:&Context,key:Id)->Option<Value>{
+        let r=&self.state["review"];
+        let mut choice=None;
+        let frame=Frame::popup(&c.style()).corner_radius(21).inner_margin(22);
+        let modal=egui::Modal::new(Id::new("tool decision")).frame(frame)
+            .backdrop_color(Color32::from_black_alpha(if c.style().visuals.dark_mode{97}else{65}))
+            .show(c,|u|{
+                u.set_width((c.screen_rect().width()-80.).clamp(240.,438.));
+                u.spacing_mut().item_spacing=vec2(9.,12.);
+                u.spacing_mut().button_padding=vec2(14.,9.);
+                u.label(RichText::new("继续分析这些结果？").font(crate::ui::heading(21.)));
+                let summary=st(&r["summary"]);
+                if !summary.is_empty(){
+                    u.label(RichText::new(summary).color(accent(u)).strong());
+                }
+                let host=st(&r["url"]);
+                let server=host.split("://").last().unwrap_or("").split('/').next().unwrap_or("");
+                u.label(format!("继续会把工具返回的文字发给 {server} 的 {}，可能计费。不发送照片。",st(&r["model"])));
+                CollapsingHeader::new("查看发送内容").id_salt(("details",st(&r["ticket"]))).show(u,|u|{
+                    ScrollArea::vertical().max_height(112.).show(u,|u|{u.weak(host);u.label(st(&r["text"]));});
+                });
+                u.add(crate::ui::option_switch(&mut self.remember_tools,"本次对话不再提醒",false));
+                u.weak("勾选后，后续工具结果会沿用这次选择。新对话重新询问。");
+                u.horizontal_wrapped(|u|{
+                    if u.button("仅在本机查看").clicked(){choice=Some(false);}
+                    if u.add(primary(u,"继续分析",false)).clicked(){choice=Some(true);}
+                });
+            });
+        if choice.is_none()&&modal.should_close(){return Some(self.finish_tools(false))}
+        choice.map(|forward|{
+            if self.remember_tools{self.tool_choice=Some((key,forward));}
+            self.finish_tools(forward)
+        })
+    }
     fn advance(&mut self,ctx:&Context,token:&str)->bool {
         let changed=self.poll(ctx);
-        if changed && self.scene==Scene::Review && flag(&self.state["review"]["localOnly"]){
-            self.send(ctx,token,json!({"action":"keep_results","ticket":self.state["review"]["ticket"]}));
+        if self.pending.is_none() {
+            if changed {
+                if let Some(body)=self.photo_auto_approval(){self.send(ctx,token,body);}
+            }
+            self.photo_request=None;
+        }
+        if changed && self.scene==Scene::Review && Self::tool_result(&self.state["review"]){
+            let r=&self.state["review"];
+            let choice=if flag(&r["localOnly"])||flag(&r["local"]){Some(false)}
+                else{self.tool_scope().and_then(|key|self.tool_choice.filter(|p|p.0==key).map(|p|p.1))};
+            if let Some(forward)=choice{
+                let cmd=self.finish_tools(forward);
+                self.send(ctx,token,cmd);
+            }
         }
         if self.pending.is_none() && self.direct {
             if changed && self.scene==Scene::Review && self.direct_text(&self.state["review"]){
@@ -352,6 +518,7 @@ impl Desk {
         self.partial_rx = None;
         self.partial_at = None;
         if job.stopped {
+            self.recover_question();
             self.state["review"] = Value::Null;
             self.switch(Scene::Chat);
             self.note = "已停止。已发出的请求可能仍会计费。".into();
@@ -359,6 +526,7 @@ impl Desk {
         }
         match result {
             Err(err) => {
+                self.recover_question();
                 if job.action == "approve" {
                     self.switch(Scene::Chat);
                 }
@@ -370,6 +538,7 @@ impl Desk {
                 }
                 if job.action == "approve" {
                     self.state["review"] = Value::Null;
+                    self.photo_choice=None;
                 }
                 self.note = if job.action == "draft" {
                     format!("草稿未保存 · {err}")
@@ -430,11 +599,16 @@ impl Desk {
                     self.chat_tab = true;
                 }
                 let sid_changed = value["chat"]["sid"] != self.state["chat"]["sid"];
+                if sid_changed || matches!(action, "chat" | "approve" | "keep_results") && !value["review"].is_object() && (value["chat"]["rows"]!=self.state["chat"]["rows"] || value["chat"]["plan"]!=self.state["chat"]["plan"]) {
+                    self.folded=false;
+                }
                 if sid_changed {
+                    self.tool_choice=None;
+                    self.photo_choice=None;
                     self.batch = Value::Null;
                     self.batch_image = None;
                 }
-                if self.draft == job.text || sid_changed {
+                if sid_changed || (self.outgoing.is_none() && self.draft == job.text && self.editing.is_none()) {
                     self.draft = st(&value["chat"]["draft"]);
                 }
                 if sid_changed
@@ -448,7 +622,21 @@ impl Desk {
                             | "confirm_favorites"
                     )
                 {
-                    self.pictures.clear();
+                    if action!="chat" || !value["review"].is_object(){self.pictures.clear();}
+                }
+                if sid_changed {
+                    self.editing=None;
+                    self.prior_draft.clear();
+                    self.outgoing=None;
+                } else if action=="cancel_review" {
+                    self.recover_question();
+                } else if matches!(action,"chat"|"keep_results"|"approve") && !value["review"].is_object() {
+                    let was_generating=self.outgoing.take().is_some();
+                    if self.editing.take().is_some() && (self.draft.is_empty() || !was_generating && self.draft==job.text) {
+                        self.draft=std::mem::take(&mut self.prior_draft);
+                    }
+                    self.prior_draft.clear();
+                    self.saving=(self.draft!=st(&value["chat"]["draft"])).then(Instant::now);
                 }
                 if action == "omit" {
                     self.pictures
@@ -511,9 +699,9 @@ impl Desk {
                     _ => Scene::Chat,
                 });
                 self.note = match action {
-                    "grant" => "已开启 10 分钟授权。展开「外部 MCP 客户端」复制临时令牌。".into(),
+                    "grant" => "已开启 10 分钟授权。展开「外部 MCP 访问」复制临时令牌。".into(),
                     "revoke" => "已撤销临时授权".into(),
-                    "save" => "连接已保存。选择「使用」后可测试文字。".into(),
+                    "save" => "连接已保存。可测试连接或选择「使用」。".into(),
                     "select" => "已切换。旧对话不会自动发送。".into(),
                     _ => st(&value["note"]),
                 };
@@ -570,6 +758,24 @@ impl Desk {
             });
         }
     }
+    fn sharing_settings(&mut self,u:&mut Ui) {
+        if self.photo_choice.is_none() && self.tool_choice.is_none(){return;}
+        settings_card(u,|u|{
+            section_title(u,"lock","本次对话");
+            if self.photo_choice.is_some() {
+                u.horizontal_wrapped(|u|{
+                    small_note(u,"主动发图时直接发送");
+                    if u.button("恢复发图提醒").clicked(){self.photo_choice=None;}
+                });
+            }
+            if let Some((_,forward))=self.tool_choice{
+                u.horizontal_wrapped(|u|{
+                    small_note(u,if forward{"工具结果继续分析"}else{"工具结果只在本机查看"});
+                    if u.button("恢复工具提醒").clicked(){self.tool_choice=None;}
+                });
+            }
+        });
+    }
     fn settings(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
         let mut cmd = None;
         let editing=self.scene==Scene::Edit;
@@ -578,24 +784,10 @@ impl Desk {
             return None;
         }
         u.add_space(5.);
-        ScrollArea::vertical().id_salt(("assistant settings",editing,st(&data["review"]["ticket"]))).show(u,|u|{
+        let space=(u.available_height()-if editing{52.}else{0.}).max(60.);
+        ScrollArea::vertical().id_salt(("assistant settings",editing,st(&data["review"]["ticket"])))
+            .max_height(space).auto_shrink([false,!editing]).show(u,|u|{
             match self.scene{
-                Scene::History=>{
-                    u.heading("本机对话");
-                    u.weak("删除对话会清除它的草稿和选片记录，已建相册与照片不受影响。");
-                    for r in arr(&data["sessions"]){
-                        u.separator();
-                        let id=st(&r["sid"]);
-                        u.push_id(&id,|u|{
-                            u.strong(st(&r["name"]));
-                            u.horizontal_wrapped(|u|{
-                                u.weak(st(&r["label"]));
-                                if u.button("继续").clicked(){cmd=Some(json!({"action":"resume","id":id}));}
-                                if self.delete_button(u,&id){cmd=Some(json!({"action":"erase","id":id}));}
-                            });
-                        });
-                    }
-                }
                 Scene::Connections=>{
                     u.horizontal_wrapped(|u|{
                         u.label(RichText::new("模型连接").font(crate::ui::heading(24.)));
@@ -614,7 +806,7 @@ impl Desk {
                             }
                         });
                     });
-                    small_note(u,"切换模型会新建对话。文字直接发送，分享图片或工具结果前会再询问。");
+                    small_note(u,"切换连接会新建对话。");
                     u.add_space(6.);
                     let mut rows=arr(&data["connections"]).iter().collect::<Vec<_>>();
                     rows.sort_by_key(|r|!flag(&r["active"]));
@@ -623,23 +815,10 @@ impl Desk {
                         let enabled=flag(&r["enabled"]);
                         let active=flag(&r["active"])&&data["chat"]["provider"]==r["id"];
                         u.push_id(&id,|u|settings_card(u,|u|{
-                            u.horizontal(|u|{
-                                let (rct,_)=u.allocate_exact_size(Vec2::splat(42.),Sense::hover());
-                                u.painter().rect_filled(rct,13,layer(u,Layer::Message));
-                                glyph(u.painter(),rct.center(),"stack",accent(u),24.);
-                                u.vertical(|u|{
-                                    u.set_width((u.available_width()-80.).max(90.));
-                                    u.spacing_mut().item_spacing.y=2.;
-                                    u.add(Label::new(RichText::new(st(&r["name"])).font(crate::ui::heading(18.))).truncate()).on_hover_text(st(&r["name"]));
-                                    u.add(Label::new(RichText::new(format!("{}   ·   {}",st(&r["model"]),if r["protocol"]=="responses"{"Responses"}else{"Chat Completions"})).color(muted(u)).size(14.)).truncate()).on_hover_text(st(&r["model"]));
-                                });
-                                if active{
-                                    let color=accent(u);
-                                    Frame::new().fill(layer(u,Layer::Message)).corner_radius(12).inner_margin(Margin::symmetric(9,4)).show(u,|u|{u.label(RichText::new("使用中").size(13.).color(color));});
-                                }else if enabled{
-                                    if u.add(primary(u,"使用",false)).clicked(){cmd=Some(json!({"action":"select","id":id}));}
-                                }else{small_note(u,"已停用");}
-                            });
+                            let detail=format!("{}   {}",st(&r["model"]),if r["protocol"]=="responses"{"Responses"}else{"Chat Completions"});
+                            if connection_row(u,"stack",&st(&r["name"]),&detail,active,enabled){
+                                cmd=Some(json!({"action":"select","id":id}));
+                            }
                             u.add(Label::new(RichText::new(st(&r["url"])).color(muted(u)).size(13.)).truncate()).on_hover_text(st(&r["url"]));
                             if self.checking==id{
                                 u.horizontal(|u|{u.spinner();small_note(u,"正在读取模型列表…");});
@@ -647,8 +826,8 @@ impl Desk {
                                 let ink=match status["state"].as_str(){
                                     Some("ok")=>accent(u),Some("missing")=>u.visuals().warn_fg_color,_=>u.visuals().error_fg_color
                                 };
-                                let http=status["status"].as_u64().map(|v|format!("   ·   HTTP {v}")).unwrap_or_default();
-                                u.label(RichText::new(format!("{}{}   ·   {} ms",st(&status["message"]),http,n(&status["ms"]))).color(ink).size(14.));
+                                let http=status["status"].as_u64().map(|v|format!("   HTTP {v}")).unwrap_or_default();
+                                u.label(RichText::new(format!("{}{}   {} ms",st(&status["message"]),http,n(&status["ms"]))).color(ink).size(14.));
                             }
                             u.add_space(3.);
                             u.horizontal_wrapped(|u|{
@@ -656,25 +835,14 @@ impl Desk {
                                     .on_hover_text("仅 GET /models 查询模型列表，不发送问题，不调用推理").clicked(){
                                     cmd=Some(json!({"action":"check_models","id":id}));
                                 }
-                                if u.add(Button::new(RichText::new(if enabled{"编辑连接"}else{"编辑并启用"}).color(accent(u)).size(14.)).frame(false)).clicked(){
+                                if u.add(Button::new(RichText::new(if enabled{"编辑连接"}else{"编辑并启用"}).color(accent(u)).size(14.)).fill(layer(u,Layer::Message)).corner_radius(9)).clicked(){
                                     self.switch(Scene::Edit);self.form=Form::edit(r);
                                 }
-                                u.menu_button(RichText::new("更多操作").color(muted(u)).size(14.),|u|{
+                                u.menu_button(RichText::new("更多操作").color(muted(u)).size(14.),|u|crate::ui::menu_body(u,|u|{
                                     if enabled&&u.button("停用连接").clicked(){cmd=Some(json!({"action":"disable","id":id}));u.close_menu();}
                                     if u.button(RichText::new("删除连接").color(u.visuals().error_fg_color)).clicked(){self.delete=id.clone();u.close_menu();}
-                                });
+                                }));
                             });
-                            if active && enabled {
-                                u.collapsing(RichText::new("模型能力测试").size(14.).color(muted(u)),|u|{
-                                    small_note(u,"使用合成内容，确认后才会调用模型，可能产生费用。");
-                                    u.horizontal(|u|{
-                                        let w=(u.available_width()-2.*u.spacing().item_spacing.x)/3.;
-                                        if test_link(u,"book","测试文字",w){cmd=Some(json!({"action":"prepare","test":true}));}
-                                        if test_link(u,"settings","测试工具",w){cmd=Some(json!({"action":"probe","kind":"tools"}));}
-                                        if test_link(u,"image","测试看图",w){cmd=Some(json!({"action":"probe","kind":"image"}));}
-                                    });
-                                });
-                            }
                             if self.delete==id{
                                 u.horizontal_wrapped(|u|{
                                     u.label("删除此连接及本机保存的凭据？");
@@ -685,79 +853,118 @@ impl Desk {
                         u.add_space(4.);
                     }
                     settings_card(u,|u|{
-                        u.horizontal(|u|{
-                            section_title(u,"lock","本机模式");
-                            u.with_layout(Layout::right_to_left(Align::Center),|u|{
-                                if data["chat"]["provider"].is_null(){small_note(u,"使用中");}
-                                else if u.button("只用本机").clicked(){cmd=Some(json!({"action":"select"}));}
-                            });
-                        });
-                        small_note(u,"使用电脑上的筛选与整理功能，不向外部服务发送内容。");
+                        if connection_row(u,"lock","本机模式","仅在电脑上筛选和整理",data["chat"]["provider"].is_null(),true){
+                            cmd=Some(json!({"action":"select"}));
+                        }
                     });
                     u.add_space(7.);
-                    u.collapsing("外部 MCP 客户端 · 仅限可信的本机程序",|u|{
-                        u.label("允许程序读取当前范围内的脱敏统计、主题和候选，并提出草稿。它可能将这些信息转交其他服务。令牌仅在本机有效，10 分钟后过期。请勿发给他人。");
-                        if u.button("启用 MCP · 10 分钟").clicked(){cmd=Some(json!({"action":"grant"}));}
-                        if !self.grant.is_empty() && u.button("复制临时令牌").clicked(){u.ctx().copy_text(self.grant.clone());}
-                        u.weak("使用 python -B assistant_mcp.py 启动标准输入输出桥，临时环境变量 SHIGUANG_MCP_TOKEN。");
-                        if u.button("接收草稿并复核").clicked(){cmd=Some(json!({"action":"import_proposal"}));}
-                        if u.button("撤销授权").clicked(){cmd=Some(json!({"action":"revoke"}));}
+                    self.sharing_settings(u);
+                    let open=u.id().with("mcp open");
+                    let help=u.id().with("mcp help");
+                    let mut expanded=u.data(|d|d.get_temp::<bool>(open).unwrap_or(false));
+                    let mut pinned=u.data(|d|d.get_temp::<bool>(help).unwrap_or(false));
+                    u.horizontal(|u|{
+                        let label="外部 MCP 访问";
+                    let font=TextStyle::Button.resolve(u.style());
+                    let galley=u.painter().layout_no_wrap(label.into(),font,u.visuals().text_color());
+                    let (r,hit)=u.allocate_exact_size(vec2(galley.size().x+48.,34.),Sense::click());
+                    let hit=hit.on_hover_cursor(CursorIcon::PointingHand);
+                    hit.widget_info(||WidgetInfo::labeled(WidgetType::Button,u.is_enabled(),label));
+                    let style=u.style().interact(&hit);
+                    let ink=style.fg_stroke.color;
+                    u.painter().rect(r,13,style.weak_bg_fill,style.bg_stroke,StrokeKind::Inside);
+                    let turn=motion::value(u.ctx(),open.with("turn"),expanded as u8 as f32,0.15);
+                    let rotate=emath::Rot2::from_angle(turn*std::f32::consts::FRAC_PI_2);
+                    let center=r.left_center()+vec2(17.,0.);
+                    let points=[vec2(-2.5,-5.),vec2(2.5,0.),vec2(-2.5,5.)].map(|p|center+rotate*p);
+                    u.painter().add(Shape::line(points.to_vec(),Stroke::new(1.65_f32,ink)));
+                    u.painter().galley_with_override_text_color(r.left_center()+vec2(32.,-galley.size().y*0.5),galley,ink);
+                    if hit.clicked(){
+                            expanded=!expanded;
+                            if !expanded{pinned=false;}
+                        }
+                        let info=u.add_sized([32.,32.],Button::new(RichText::new("?").size(16.)).corner_radius(16));
+                        if info.clicked(){pinned=!pinned;}
+                        if !pinned {info.on_hover_ui(|u|{u.set_max_width(300.);mcp_notes(u);});}
                     });
-                }
-                Scene::Edit=>cmd=self.form.draw(u),
-                Scene::Review=>{
-                    let r=&data["review"];
-                    u.heading(if flag(&r["hasResults"]){"是否让模型继续分析？"}else if flag(&r["probe"]){"测试连接 · 仅使用合成样本"}else if flag(&r["test"]){"测试连接 · 合成文字"}else if flag(&r["chat"]){"发送前核对 · 对话"}else{"发送前核对 · 选片与命名"});
-                    u.label(RichText::new(format!("{}    {}",st(&r["model"]),st(&r["url"]))).color(accent(u)).size(14.));
-                    if !st(&r["question"]).is_empty(){
-                        u.add_space(6.);
-                        u.add(Label::new(RichText::new(st(&r["question"])).size(18.).strong()).wrap().selectable(true));
-                        let mut detail=format!("{}    附带 {} 轮对话、{} 个工具说明",st(&r["purpose"]),n(&r["history"]),n(&r["toolCount"]));
-                        if arr(&r["pictures"]).is_empty(){detail.push_str("，不含图片");}
-                        else{detail.push_str(&format!("，含 {} 张小图",arr(&r["pictures"]).len()));}
-                        u.label(RichText::new(detail).color(muted(u)).size(14.));
-                    }
-                    if flag(&r["hasResults"]) {
-                        u.label(RichText::new(st(&r["summary"])).color(accent(u)).size(16.));
-                        if u.button("只在本机查看结果，不回传").clicked(){
-                            cmd=Some(json!({"action":"keep_results","ticket":r["ticket"]}));
-                        }
-                    }
-                    let pics=arr(&r["pictures"]);
-                    if flag(&r["chat"]){
-
-                        if !pics.is_empty(){
-                            if self.previews.is_empty(){
-                                for p in pics{
-                                    let bytes:Option<Vec<u8>>=p.as_str().unwrap_or_default().as_bytes().chunks_exact(2)
-                                        .map(|x|u8::from_str_radix(std::str::from_utf8(x).ok()?,16).ok()).collect();
-                                    if let Some(im)=bytes.and_then(|b|image::load_from_memory(&b).ok()){
-                                        let size=[im.width() as usize,im.height() as usize];
-                                        self.previews.push(u.ctx().load_texture("approval",ColorImage::from_rgba_unmultiplied(size,im.to_rgba8().as_raw()),TextureOptions::LINEAR));
-                                    }
-                                }
-                            }
-                            for im in &self.previews{u.add(egui::Image::new(im).max_width(u.available_width()));}
-                            u.checkbox(&mut self.consent,"仅允许本次发送以上小图，图中可能仍能辨认人脸和文字");
-                        }
-                    }else{u.label(format!("{} 项  ·  仅发下方文字，不含图片或对话记录",n(&r["count"])));}
-                    u.add_space(6.);
-                    small_note(u,"主题可能透露隐私，服务商可能保留请求。");
-                    u.collapsing("查看请求全文",|u|{
-                    Frame::new().fill(layer(u,Layer::Code)).stroke(outline(u,layer(u,Layer::Code),false)).inner_margin(12).corner_radius(12).show(u,|u|{
-                        ScrollArea::vertical().id_salt(("request",st(&r["ticket"]))).max_height(90.).show(u,|u|{
-                            u.add(Label::new(RichText::new(st(&r["text"])).color(muted(u)).size(13.)).wrap().selectable(true));
+                    u.data_mut(|d|{d.insert_temp(open,expanded);d.insert_temp(help,pinned);});
+                    if pinned{settings_card(u,mcp_notes);}
+                    if expanded {
+                        small_note(u,"仅授权可信程序。相册信息可能被转发。");
+                        u.horizontal_wrapped(|u|{
+                            if u.button("授权 10 分钟").clicked(){cmd=Some(json!({"action":"grant"}));}
+                            if !self.grant.is_empty() && u.button("复制临时令牌").clicked(){u.ctx().copy_text(self.grant.clone());}
+                            if u.button("接收草稿").on_hover_text("先复核，再决定是否应用").clicked(){cmd=Some(json!({"action":"import_proposal"}));}
+                            if u.button("撤销授权").clicked(){cmd=Some(json!({"action":"revoke"}));}
                         });
-                    });
-                    });
-                    u.add_space(9.);
-                    if flag(&r["probe"]){u.weak("测试只需一次请求，不会读取图库内容或携带对话。");}
-                    u.strong(st(&r["cost"]));
-                    if flag(&r["stream"]) { u.weak("流式回复 · 完整接收后才执行工具"); }
-                    let chat=&data["chat"];
-                    let mut changed=false;
+                    }
+                }
+                Scene::Edit=>self.form.fields(u),
+                _=>{}
+            }
+        });
+        if editing && self.scene==Scene::Edit {
+            cmd=self.form.save_footer(u);
+        }
+        cmd
+    }
+    fn review_prompt(&mut self,u:&mut Ui,data:&Value)->Option<Value>{
+        let r=&data["review"];
+        let pics=arr(&r["pictures"]);
+        let photos=!pics.is_empty();
+        let chat=&data["chat"];
+        let local=flag(&r["local"]);
+        let mut cmd=None;
+        let mut valid=false;
+        let title=if photos{format!("发送这 {} 张小图？",pics.len())}
+            else if flag(&r["hasResults"]){"继续分析结果？".into()}else{"发送前核对".into()};
+        u.label(RichText::new(title).font(crate::ui::heading(22.)));
+        let url=st(&r["url"]);
+        let host=url.split("://").last().unwrap_or("").split('/').next().unwrap_or("");
+        u.add(Label::new(RichText::new(format!("{}    {host}",st(&r["model"]))).size(14.).color(muted(u))).truncate()).on_hover_text(&url);
+        let room=(u.ctx().screen_rect().height()-208.).clamp(78.,525.);
+        ScrollArea::vertical().id_salt(("outgoing review",st(&r["ticket"])))
+            .max_height(room).auto_shrink([false,true]).show(u,|u|{
+            u.set_width(u.available_width());
+            if photos{
+                if self.previews.is_empty(){
+                    self.previews=pics.iter().filter_map(|p|decode_preview(u.ctx(),p.as_str()?)).collect();
+                }
+                let side=((u.available_width()-22.)/3.).min(140.);
+                u.horizontal(|u|{
+                    for im in &self.previews{
+                        let (tile,_)=u.allocate_exact_size(Vec2::splat(side),Sense::hover());
+                        u.painter().rect_filled(tile,12,layer(u,Layer::Code));
+                        let size=im.size_vec2();
+                        let fit=Rect::from_center_size(tile.center(),size*(tile.size()/size).min_elem());
+                        egui::Image::new(im).corner_radius(10).paint_at(u,fit);
+                    }
+                });
+                if self.previews.len()!=pics.len(){u.colored_label(u.visuals().error_fg_color,"无法读取全部预览，请取消后重选。");}
+            }
+            if !st(&r["question"]).is_empty(){
+                u.add(Label::new(RichText::new(st(&r["question"])).size(16.)).wrap().selectable(true));
+            }
+            if flag(&r["hasResults"]){
+                u.label(st(&r["summary"]));
+                if u.button("仅在本机查看").clicked(){cmd=Some(json!({"action":"keep_results","ticket":r["ticket"]}));}
+            }
+            if photos{
+                small_note(u,if local{"在本机分析小图。"}else{"只发送选中的小图，不发送原图。图中可能包含人脸或文字。"});
+            }else if !flag(&r["chat"]){
+                small_note(u,&format!("仅发送 {} 项的文字信息，不含照片。",n(&r["count"])));
+            }
+            if n(&r["history"])>0 || n(&r["toolCount"])>0{
+                small_note(u,&format!("附带 {} 轮对话和 {} 个工具说明。",n(&r["history"]),n(&r["toolCount"])));
+            }
+            if !local{small_note(u,&format!("服务商可能保留请求并收费。已调用 {} / {} 次。",n(&chat["calls"]),n(&data["maxCalls"])));}
+            CollapsingHeader::new("查看完整请求").id_salt(("request",st(&r["ticket"]))).show(u,|u|{
+                u.label(&url);
+                u.add(Label::new(RichText::new(st(&r["text"])).size(13.)).wrap().selectable(true));
+            });
+
                     if !flag(&r["local"]){
-                        u.label(format!("本对话已调用 {} / {} 次。每次最多输出 512 tokens。",n(&chat["calls"]),n(&data["maxCalls"])));
+
                         let fixed = !chat["budget"].is_null();
                         egui::CollapsingHeader::new("金额预算（选填）")
                             .id_salt(("budget", st(&chat["sid"])))
@@ -766,30 +973,37 @@ impl Desk {
                                 u.label(RichText::new(format!("按服务端上限填写人民币分，已预留 {} 分。超时也会预留。",n(&chat["reserved"]))).size(14.).color(muted(u)));
                                 u.horizontal_wrapped(|u|{
                                     u.label("对话预算");
-                                    changed|=u.add_enabled(!fixed,TextEdit::singleline(&mut self.budget).desired_width(72.).char_limit(7)).changed();
+                                    u.add_enabled(!fixed,TextEdit::singleline(&mut self.budget).desired_width(72.).char_limit(7)).changed();
                                     u.label("单次上限");
-                                    changed|=u.add(TextEdit::singleline(&mut self.cap).desired_width(72.).char_limit(7)).changed();
+                                    u.add(TextEdit::singleline(&mut self.cap).desired_width(72.).char_limit(7)).changed();
                                 });
                             });
                     }
-                    if changed{self.agreed=false;}
+
                     let budget=if flag(&r["local"]){Some(0)}else{self.budget.parse::<u32>().ok()};
                     let cap=if flag(&r["local"]){Some(0)}else{self.cap.parse::<u32>().ok()};
                     let unbounded=!flag(&r["local"]) && chat["budget"].is_null() && self.budget.is_empty() && self.cap.is_empty();
                     let fits=unbounded || budget.zip(cap).is_some_and(|(b,v)|b<=1_000_000 && v as usize+n(&chat["reserved"])<=b as usize);
                     if !fits {u.label("请核对金额，单次上限不能超过剩余预算。");}
-                    u.add_space(7.);
-                    u.checkbox(&mut self.agreed,if flag(&r["local"]){"我已核对本次内容"}else if unbounded{"我已核对目的地和内容，本次不设金额上限，可能扣费"}else{"我已核对目的地、内容和服务端的费用上限"});
-                    u.horizontal_wrapped(|u|{
-                        if u.add_enabled(self.agreed && fits && (pics.is_empty() || self.consent && pics.len()==self.previews.len()),primary(u,"仅发送这一次",false)).clicked(){
-                            cmd=Some(json!({"action":"approve","ticket":r["ticket"],"agree":true,"imageConsent":self.consent,"cap":cap,"budget":budget,"noBudget":unbounded}));
-                            self.agreed=false;
-                        }
-                        if u.button("取消").clicked(){self.switch(Scene::Chat);}
-                    });
-                }
-                _=>{}
+
+            if photos && unbounded && self.photo_review().is_some(){
+                u.add(crate::ui::option_switch(&mut self.remember_photos,"本次对话不再提醒",false));
+                small_note(u,"之后向此模型主动发送小图时直接发送。可在模型连接中恢复提醒。");
+            }else{
+                self.remember_photos=false;
             }
+            valid=fits && (!photos || pics.len()==self.previews.len() && pics.len()<=3);
+        });
+        u.add_space(4.);
+        u.allocate_ui_with_layout(vec2(u.available_width(),38.),Layout::right_to_left(Align::Center),|u|{
+            if u.add_enabled(valid,primary(u,"确认发送",false)).clicked(){
+                let unbounded=!local && chat["budget"].is_null() && self.budget.is_empty() && self.cap.is_empty();
+                let cap=if local{Some(0)}else{self.cap.parse::<u32>().ok()};
+                let budget=if local{Some(0)}else{self.budget.parse::<u32>().ok()};
+                if photos && unbounded && self.remember_photos{self.photo_choice=self.photo_review().map(|x|x.0);}
+                cmd=Some(json!({"action":"approve","ticket":r["ticket"],"agree":true,"imageConsent":photos,"cap":cap,"budget":budget,"noBudget":unbounded}));
+            }
+            if u.button("取消").clicked(){self.switch(Scene::Chat);}
         });
         cmd
     }
@@ -831,10 +1045,11 @@ impl Desk {
         let model = self.model_label(data);
         u.horizontal_centered(|u| {
             u.spacing_mut().item_spacing.x = 5.;
-            if home||self.scene!=Scene::Chat||busy||u.available_width()<=340. {
+            let generating=self.streaming||self.direct;
+            if home||self.scene!=Scene::Chat||busy && !generating||u.available_width()<=340. {
                 u.label(RichText::new("时光助手").font(crate::ui::heading(18.)));
             }
-            if busy {
+            if busy && !generating {
                 u.spinner();
                 if !self.streaming && !self.direct && self.pending.as_ref().is_some_and(|j| {
                     matches!(j.action.as_str(), "chat" | "ask" | "exclude" | "approve")
@@ -852,22 +1067,24 @@ impl Desk {
                         .sense(Sense::click()),
                 )
                 .on_hover_text("连接设置")
-                .clicked()
+                .clicked() && !busy
                 {
                     self.switch(Scene::Connections);
                 }
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 u.add_enabled_ui(!busy, |u| {
+                    if self.folded && self.scene==Scene::Chat && u.max_rect().width()>410. && (!arr(&data["chat"]["rows"]).is_empty() || data["chat"]["proposal"]=="plan") {
+                        let count=arr(&data["chat"]["rows"]).len();
+                        if u.button(format!("展开候选（{count}）")).clicked(){self.folded=false;self.chat_tab=false;}
+                    }
                     for (key, title) in [
                         ("settings", "连接设置"),
-                        ("time", "历史"),
                         ("new", "新对话"),
                     ] {
                         if icon_button(u, key, title, 36.).clicked() {
                             match key {
                                 "settings" => self.switch(Scene::Connections),
-                                "time" => self.switch(Scene::History),
                                 _ => cmd = Some(json!({"action":"new"})),
                             }
                         }
@@ -901,8 +1118,8 @@ impl Desk {
         );
         p.rect_filled(r, radius, surface(u));
         let input = Rect::from_min_max(
-            r.min + vec2(18., if compact { 2. } else { 10. }),
-            r.right_bottom() - vec2(18., if compact { 40. } else { 53. }),
+            r.min + vec2(18., if compact { 12. } else { 17. }),
+            r.right_bottom() - vec2(18., if compact { 43. } else { 51. }),
         );
         let mut text = region(u, "input", input);
         let send_key = text.input(|i| {
@@ -930,14 +1147,14 @@ impl Desk {
                         "继续调整，或输入新要求"
                     }).color(hint)))
             }).inner;
-        if self.focus_input {
+        if self.focus_input && u.is_enabled() {
             edit.request_focus();
             self.focus_input = false;
         }
         if edit.changed() {
             self.saving = Some(Instant::now());
         }
-        let enter = edit.has_focus() && send_key;
+        let enter = u.is_enabled() && edit.has_focus() && send_key;
         if !edit.has_focus() { self.composing = false; }
         p.rect_stroke(
             r,
@@ -950,29 +1167,23 @@ impl Desk {
             r.right_bottom() - vec2(12., if compact { 3. } else { 10. }),
         );
         let mut controls = region(u, "controls", row);
-        let ready = !self.draft.trim().is_empty();
+        let generating=self.streaming || self.direct;
+        let stopping=self.pending.as_ref().is_some_and(|j| j.stopped);
+        let ready = !generating && !self.draft.trim().is_empty();
         controls.horizontal_centered(|u| {
             u.spacing_mut().item_spacing.x = 5.;
-            if icon_button(u, "plus", "全部指令", 32.).clicked() {
+            if self.editing.is_some() && !generating {
+                if u.button("取消编辑").clicked() { self.cancel_edit(); }
+            } else if u.add_enabled_ui(!generating, |u| icon_button(u, "plus", &if label.is_empty(){"全部指令".to_owned()}else{format!("全部指令\n检索范围　{}",label.replace(" · ","　"))}, 32.)).inner.clicked() {
                 self.quick = !self.quick;
                 self.chat_tab = self.quick;
             }
-            u.separator();
-            let (slot, _) = u.allocate_exact_size(vec2(22., 24.), Sense::hover());
-            glyph(&p, slot.center(), "stack", hint, 19.);
-            let space = (u.available_width() - if home && !narrow { 297. } else { 143. })
-                .clamp(45., if label.chars().count() < 4 { 45. } else { 152. });
-            u.add_sized(
-                [space, 28.],
-                Label::new(RichText::new(&label).size(14.).color(hint)).truncate(),
-            )
-            .on_hover_text(&label);
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 let (circle, send) = u.allocate_exact_size(
                     Vec2::splat(if compact { 33. } else { 38. }),
                     Sense::click(),
                 );
-                let fill = if ready { accent(u) } else { hint.gamma_multiply(0.55) };
+                let fill = if generating && !stopping { u.visuals().text_color() } else if ready { accent(u) } else { hint.gamma_multiply(0.55) };
                 p.circle_filled(
                     circle.center(),
                     circle.width() / 2.,
@@ -982,11 +1193,19 @@ impl Desk {
                         fill
                     },
                 );
-                glyph(&p, circle.center(), "up", u.visuals().panel_fill, 21.);
+                if generating {
+                    p.rect_filled(Rect::from_center_size(circle.center(),Vec2::splat(13.)),3,u.visuals().panel_fill);
+                } else {
+                    glyph(&p, circle.center(), "up", u.visuals().panel_fill, 21.);
+                }
                 let send = send
-                    .on_hover_text("Enter 发送 · Shift+Enter 换行")
+                    .on_hover_text(if generating {if stopping {"正在停止"} else {"停止生成"}}
+                        else if self.editing.is_some() {"重新发送并替换这一轮及后续回复"}
+                        else {"Enter 发送 · Shift+Enter 换行"})
                     .on_hover_cursor(CursorIcon::PointingHand);
-                if ready && (send.clicked() || enter) {
+                if generating && !stopping && send.clicked() {
+                    cmd=Some(json!({"action":"stop"}));
+                } else if ready && (send.clicked() || enter) {
                     cmd = Some(json!({"action":"chat","text":self.draft,"pictures":self.pictures}));
                 }
                 u.add_space(9.);
@@ -1012,6 +1231,11 @@ impl Desk {
                 if home && !narrow {
                     u.add_space(13.);
                 }
+                if generating { return; }
+                if self.editing.is_some() {
+                    u.label(RichText::new(if narrow {"重发"} else {"重发将替换此处及后续回复"}).size(12.).color(hint));
+                    return;
+                }
                 if u.add_enabled(
                     ready && self.pictures.is_empty(),
                     Button::new(RichText::new("本机选片").size(14.).color(hint)).frame(false),
@@ -1030,7 +1254,7 @@ impl Desk {
         let area = u.max_rect();
         let small = area.height() < 360. || area.width() < 540.;
         let width = (area.width() - 20.).clamp(280., 678.);
-        let height = if small { 86. } else { 110. };
+        let height = if small { 86. } else { 96. };
         let x = area.center().x;
         let y = area.top() + ((area.height() - if small { 218. } else { 264. }) * 0.43).max(0.);
         let ink = u.visuals().text_color();
@@ -1159,6 +1383,8 @@ impl Desk {
             .show(u, |u| {
                 u.set_width(u.available_width());
                 if self.quick {
+                    let t=motion::appear(u.ctx(),Id::new("attachment tools"),0.19);
+                    u.multiply_opacity(0.6+0.4*t);
                     if u.button("‹ 返回对话").clicked() {
                         self.quick = false;
                     }
@@ -1273,11 +1499,8 @@ impl Desk {
                     });
                     u.with_layout(Layout::right_to_left(Align::TOP), |u| {
                         u.spacing_mut().item_spacing.x = 3.;
-                        if !saved && !self.streaming && message_action(u, "pencil", "修改后重发").clicked() {
-                            self.draft=st(&turn["text"]);
-                            self.pictures.clear();
-                            self.focus_input=true;
-                            self.saving=Some(Instant::now());
+                        if !saved && !self.streaming && !self.direct && message_action(u, "pencil", "修改后重发").clicked() {
+                            self.start_edit(turn_index,st(&turn["text"]));
                         }
                         markdown::copy(u,"复制原文",&st(&turn["text"]));
                     });
@@ -1290,10 +1513,27 @@ impl Desk {
                     if !st(&turn["delta"]).is_empty() {
                         u.label(RichText::new(st(&turn["delta"])).size(14.).color(muted(u)));
                     }
+                    if turn_index+1==arr(&chat["turns"]).len() && !flag(&turn["pending"]){
+                        let pictures=arr(&turn["pictureOrder"]);
+                        if !pictures.is_empty(){
+                            u.horizontal_wrapped(|u|{
+                                for (i,id) in pictures.iter().take(3).enumerate(){
+                                    if !arr(&chat["rows"]).iter().any(|row|row["id"]==*id){continue;}
+                                    let r=u.button(format!("{}第 {} 张",if turn["suggested"]==*id{"推荐 · "}else{""},i+1));
+                                    if r.hovered()||r.has_focus()||r.clicked(){
+                                        u.ctx().data_mut(|d|d.insert_temp(Id::new("reply target"),st(id)));
+                                        if r.clicked(){self.folded=false;self.chat_tab=false;}
+                                    }
+                                }
+                            });
+                        }
+                    }
                     let tools = arr(&turn["tools"]);
                     if !tools.is_empty() {
                         egui::CollapsingHeader::new(RichText::new(format!("已调用 {} 个相册工具",tools.len())).color(muted(u)).size(14.))
-                            .id_salt(("tools", turn_index)).show(u, |u| {
+                            .id_salt(("tools", turn_index)).default_open(turn_index+1==arr(&chat["turns"]).len()).show(u, |u| {
+                                let t=motion::appear(u.ctx(),u.id().with("tool steps"),0.22);
+                                u.multiply_opacity(0.45+t*0.55);
                                 for tool in tools {
                                     u.horizontal(|u|{
                                         let (r,_)=u.allocate_exact_size(Vec2::splat(18.),Sense::hover());
@@ -1474,14 +1714,14 @@ impl Desk {
                 } else if clips {
                     "视频"
                 } else {
-                    "草稿"
+                    "选片结果"
                 };
                 let galley = u.painter().layout_no_wrap(
                     title.clone(),
                     crate::ui::heading(21.),
                     u.visuals().text_color(),
                 );
-                let max_width = (u.available_width() - 79.).max(60.);
+                let max_width = (u.available_width() - 147.).max(55.);
                 u.add_sized(
                     [galley.size().x.min(max_width), 31.],
                     Label::new(RichText::new(&title).font(crate::ui::heading(21.))).truncate(),
@@ -1494,6 +1734,9 @@ impl Desk {
                     .show(u, |u| {
                         u.label(RichText::new(tag).size(13.).color(accent(u)));
                     });
+                u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                    if u.button("收起 ›").on_hover_text("保留当前候选和勾选").clicked(){self.folded=true;}
+                });
             });
         }
         head.horizontal(|u| {
@@ -1534,6 +1777,7 @@ impl Desk {
             pos2(x, area.top() + h),
             pos2(x + width, (area.bottom() - foot).max(area.top() + h + 24.)),
         );
+        let target=u.ctx().data_mut(|d|d.remove_temp::<String>(Id::new("reply target")));
         let mut grid_ui = region(u, "candidate gallery", grid);
         grid_ui.spacing_mut().item_spacing = vec2(11., 11.);
         ScrollArea::vertical()
@@ -1562,6 +1806,8 @@ impl Desk {
                                 vec2(size, (size * 0.765).min(if compact { 140. } else { 325. })),
                                 Sense::hover(),
                             );
+                            let focus=target.as_ref()==Some(&id);
+                            if focus && !u.clip_rect().contains_rect(tile){u.scroll_to_rect(tile,Some(Align::Center));}
                             if !u.is_rect_visible(tile) {
                                 continue;
                             }
@@ -1569,6 +1815,10 @@ impl Desk {
                                 images.versions.get(&id).is_some_and(|v| r["version"] == *v);
                             if valid {
                                 thumb(u, images, &id, tile, None);
+                                if focus {
+                                    let t=motion::appear(u.ctx(),u.id().with(("reference",&id)),0.15);
+                                    u.painter().rect_stroke(tile,crate::ui::thumb_radius(tile,false),Stroke::new(2.+t*2.,accent(u)),StrokeKind::Inside);
+                                }
                             } else {
                                 u.painter().rect_filled(
                                     tile,
@@ -1595,11 +1845,12 @@ impl Desk {
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(st(&r["reason"]));
                             let p = u.painter().clone();
+                            if valid && preview.hovered(){crate::ui::glow(u,tile,1.,crate::ui::thumb_radius(tile,false));}
                             if valid && preview.clicked() {
                                 open = Some(id.clone());
                             }
                             if !checked {
-                                p.rect_filled(tile, 18, Color32::from_black_alpha(112));
+                                p.rect_filled(tile, crate::ui::thumb_radius(tile,false), Color32::from_black_alpha(112));
                             }
                             p.rect_filled(
                                 Rect::from_center_size(badge, vec2(28., 22.)),
@@ -1752,7 +2003,7 @@ impl Desk {
                         cmd = Some(json!({"action":"dismiss_plan"}));
                     }
                 } else if !self.pictures.is_empty() {
-                    if u.button(format!("清空待发小图 · {}", self.pictures.len()))
+                    if u.button(format!("清空 {} 张小图", self.pictures.len()))
                         .clicked()
                     {
                         self.pictures.clear();
@@ -1821,11 +2072,11 @@ impl Desk {
             .map(|r| st(&r["id"]))
             .collect();
 
-        let room = u.available_height();
+        let room = u.ctx().screen_rect().height()-82.;
         ScrollArea::vertical()
             .id_salt(("check", st(&chat["sid"])))
-            .auto_shrink([false, false])
-            .max_height((room - 105.).max(60.))
+            .auto_shrink([false, true])
+            .max_height((room - 116.).clamp(62.,380.))
             .show(u, |u| {
                 if planned {
                     u.heading("核对操作");
@@ -1834,10 +2085,10 @@ impl Desk {
                         u.strong(format!("将处理下方 {} 张照片", chosen.len()));
                     }
                 } else if star {
-                    u.heading(format!("核对收藏 · {} 张", chosen.len()));
+                    u.heading(format!("核对收藏（{} 张）", chosen.len()));
                 } else {
-                    u.heading(format!("核对入册照片 · {} 张", chosen.len()));
-                    u.label("只创建虚拟相册，原件留在原处。手机需连接电脑更新预览。");
+                    u.label(RichText::new("创建相册确认").font(crate::ui::heading(22.)));
+                    small_note(u,&format!("将 {} 张照片加入新相册，原文件保留在原位置。",chosen.len()));
                 }
                 let columns = ((u.available_width() + 10.) / 160.).floor().clamp(1., 5.) as usize;
                 let w = ((u.available_width() - u.spacing().item_spacing.x * (columns - 1) as f32)
@@ -1885,8 +2136,8 @@ impl Desk {
                                     );
                                     if !valid {
                                         u.weak("已变化，请重选");
-                                    } else {
-                                        u.weak(st(&r["reason"]));
+                                    } else if !st(&r["reason"]).is_empty() {
+                                        u.add(Label::new(RichText::new(st(&r["reason"])).size(13.).color(muted(u))).truncate()).on_hover_text(st(&r["reason"]));
                                     }
                                 })
                             });
@@ -1894,15 +2145,17 @@ impl Desk {
                     });
                 }
             });
-        u.separator();
+        u.add_space(6.);
         u.horizontal_wrapped(|u| {
-                if !star && !planned{u.label("相册名");
+                if !star && !planned{u.label("相册名称");
                 u.add(
                     TextEdit::singleline(&mut self.album)
                         .char_limit(64)
                         .desired_width(206.),
                 );
                 }
+            });
+            u.allocate_ui_with_layout(vec2(u.available_width(),38.),Layout::right_to_left(Align::Center),|u|{
                 if u.button("返回调整").clicked() {
                     self.switch(Scene::Chat);
                 }
@@ -1926,11 +2179,17 @@ impl Desk {
         let field_color = layer(u, Layer::Input);
         u.visuals_mut().extreme_bg_color = field_color;
         let was_review = self.scene == Scene::Review;
+        let prompt=if was_review{self.tool_scope()}else{None};
         let mut data = self.state.clone();
-        if self.streaming || self.direct {
+        if prompt.is_some()||self.streaming || self.direct || self.pending.as_ref().is_some_and(|p|p.action=="keep_results"){
             let question = st(&data["review"]["question"]);
-            let text = if self.draft.trim().is_empty() {question} else {self.draft.clone()};
+            let text = self.outgoing.clone().unwrap_or(question);
+            if self.editing.is_some() {
+                data["chat"]["rows"]=json!([]);
+                data["chat"]["proposal"]=Value::Null;
+            }
             if let Some(turns) = data["chat"]["turns"].as_array_mut() {
+                if let Some(i)=self.editing {turns.truncate(i);}
                 turns.push(json!({"text":text,"reply":self.partial,"pending":true}));
             }
         }
@@ -1946,14 +2205,19 @@ impl Desk {
             u.spinner();
             return None;
         }
-        let results = self.scene == Scene::Chat
+        let settings=matches!(self.scene,Scene::Connections|Scene::Edit);
+        let confirm=self.scene==Scene::Confirm;
+        let popup=confirm||was_review;
+        let results = !settings
             && (!arr(&chat["rows"]).is_empty() || chat["proposal"] == "plan");
         let home =
-            self.scene == Scene::Chat && !results && !self.quick && arr(&chat["turns"]).is_empty();
+            !results && !self.quick && arr(&chat["turns"]).is_empty();
         let mut open = None;
         let area = u.available_rect_before_wrap();
-        let split = results && area.width() >= 696. && area.height() > 305.;
-        let x = if split {
+        let wide = area.width() >= 696. && area.height() > 305.;
+        let split = results && wide && !self.folded;
+        let drawer=if wide{(area.width()*0.46).clamp(354.,482.).min(area.width()-332.)}else{area.width()};
+        let x = if settings && wide {area.right()-drawer-14.}else if split {
             area.left() + (area.width() * 0.512).floor()
         } else {
             area.right()
@@ -1961,7 +2225,7 @@ impl Desk {
         let pad = if x - area.left() < 415. { 10. } else { 20. };
         let head = Rect::from_min_max(area.min + vec2(pad, 0.), pos2(x - pad, area.top() + 55.));
         // Fade only the artwork behind the toolbar, preserving a single continuous canvas.
-        if u.visuals().widgets.inactive.weak_bg_fill.a()<255 {
+        if !frost::active(u) && u.visuals().widgets.inactive.weak_bg_fill.a()<255 {
             let mut mesh=Mesh::default();
             let panel=u.visuals().panel_fill;
             let w=u.ctx().screen_rect();
@@ -1973,7 +2237,9 @@ impl Desk {
             for a in [0,2]{mesh.add_triangle(a,a+1,a+2);mesh.add_triangle(a+1,a+2,a+3);}
             u.painter().add(Shape::mesh(mesh));
         }
-        let mut cmd = self.header(&mut region(u, "header", head), &data, home, busy, token);
+        let mut bar=region(u,"header",head);
+        if settings||popup{bar.disable();}
+        let mut cmd=if settings&&!wide {None}else{self.header(&mut bar,&data,home,busy,token)};
         if !self.loaded {
             let mut part = region(
                 u,
@@ -1991,7 +2257,7 @@ impl Desk {
             return None;
         }
         let mut top = head.bottom() + 5.;
-        if !self.note.is_empty() {
+        if !self.note.is_empty() && !settings && !popup {
             let mut note = region(
                 u,
                 "notice",
@@ -2003,12 +2269,13 @@ impl Desk {
                 .height();
             top += height + 6.;
         }
-        let inset = if !results && !home && self.scene == Scene::Chat {
+        let inset = if (!results || wide && !split) && !home {
             ((x - area.left() - 800.) / 2.).max(pad)
         } else {pad};
         let left = Rect::from_min_max(pos2(area.left() + inset, top), pos2(x - inset, area.bottom()));
-        if self.scene == Scene::Chat {
+        if !settings || wide {
             let mut body = region(u, "main", left);
+            if settings||popup{body.disable();}
             if busy && !self.streaming && !self.direct {
                 body.disable();
             }
@@ -2025,13 +2292,22 @@ impl Desk {
                     82.
                 } else {
                     let lines = self.draft.lines().count().max(self.draft.chars().count() / 32 + 1);
-                    112. + (lines.saturating_sub(2).min(3) as f32 * 20.).min((left.height()-370.).max(0.))
+                    96. + (lines.saturating_sub(1).min(4) as f32 * 20.).min((left.height()-370.).max(0.))
                 };
-                let compose = Rect::from_min_size(
+                let mut compose = Rect::from_min_size(
                     pos2(left.left(), left.bottom() - compose_height - 7.),
                     vec2(left.width(), compose_height),
                 );
-                if results && !split {
+                if !saved&&!tiny&&!self.pictures.is_empty()&&(wide||self.chat_tab){
+                    let t=motion::appear(u.ctx(),Id::new("composer attachments"),0.19);
+                    let y=compose.top()-29.+(1.-t)*10.;
+                    for (i,id) in self.pictures.iter().take(3).enumerate(){
+                        let tile=Rect::from_center_size(pos2(compose.left()+25.+i as f32*52.,y),Vec2::splat(46.));
+                        thumb(&body,images,id,tile,None);
+                    }
+                    compose.min.y-=56.;
+                }
+                if results && !wide {
                     let tabs = Rect::from_min_size(left.min, vec2(left.width(), 34.));
                     let mut tabs = region(&mut body, "tabs", tabs);
                     tabs.horizontal(|u| {
@@ -2057,70 +2333,82 @@ impl Desk {
                     pos2(left.left(), top),
                     pos2(left.right(), compose.top() - 7.),
                 );
-                if split || !results || self.chat_tab {
+                if wide || !results || self.chat_tab {
                     let mut pane = region(&mut body, "dialogue", content);
                     if let Some(v) = self.thread(&mut pane, &data) {
                         cmd = Some(v);
                     }
                 }
-                if results && (split || !self.chat_tab) {
+                if results && (split || !wide && !self.chat_tab) {
                     let gallery = if split {
                         Rect::from_min_max(pos2(x, area.top()), area.max)
                     } else {
                         content
                     };
                     let mut pane = region(u, "candidates", gallery);
-                    if busy {
+                    if busy||popup {
                         pane.disable();
                     }
-                    let (action, id) = self.draw_candidates(&mut pane, images, &data, !split);
-                    if action.is_some() {
-                        cmd = action;
-                    }
-                    open = id;
-                }
-                if self.streaming || self.direct {
-                    let mut bar = region(&mut body, "generating", compose);
-                    bar.horizontal_centered(|u| {
-                        u.spinner();
-                        u.weak(if self.partial.is_empty() {"正在等待模型回复…"} else {"正在生成…"});
-                        u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                            let stopped = self.pending.as_ref().is_some_and(|j|j.stopped);
-                            if u.add_enabled(!stopped,Button::new(if stopped {"正在停止"}else{"停止生成"})).clicked() { self.stop(token); }
-                        });
+                    motion::reveal(&mut pane,Id::new("candidate drawer"),if split{24.}else{0.},if split{0.}else{20.},|pane|{
+                        let (action,id)=self.draw_candidates(pane,images,&data,!split);
+                        if action.is_some(){cmd=action}
+                        open=id;
                     });
-                } else if !saved {
+                }
+                if !saved {
+                    compose.min.y=compose.max.y-compose_height;
                     let mut field = region(&mut body, "compose", compose);
                     if let Some(v) = self.composer(&mut field, &data, false) {
                         cmd = Some(v);
                     }
                 }
             }
-        } else {
-            let w = left.width().min(752.);
-            let rect = Rect::from_center_size(left.center(), vec2(w, left.height()));
-            let fill = u.visuals().panel_fill;
-            u.painter().rect_filled(rect, 16, fill);
-            u.painter().rect_stroke(rect, 16, outline(u,fill,false),StrokeKind::Inside);
-            let mut page = region(u, "assistant details", rect.shrink(if w<500. {8.} else {15.}));
-            if busy {
-                page.disable();
+        }
+        if settings{
+            let rect=Rect::from_min_max(pos2(area.right()-drawer,area.top()),area.max);
+            let mut pane=region(u,"connection drawer",rect);
+            let margin=if drawer<390.{14.}else{21.};
+            if busy{pane.disable();}
+            motion::reveal(&mut pane,Id::new("assistant connections"),30.,0.,|pane|{
+                let fill=layer(pane,Layer::Panel);
+                pane.painter().rect(rect,22,fill,outline(pane,fill,false),StrokeKind::Inside);
+                let mut page=region(pane,"connection body",rect.shrink(margin));
+                if !self.note.is_empty(){let ink=accent(&page);page.colored_label(ink,&self.note);}
+                cmd=self.settings(&mut page,&data);
+            });
+            if !busy&&cmd.is_none()&&u.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape)){
+                self.switch(if self.scene==Scene::Edit{Scene::Connections}else{Scene::Chat});
             }
-            if self.scene == Scene::Confirm {
-                let (action, id) = self.confirmation(&mut page, images, &data);
-                if action.is_some() {
-                    cmd = action;
-                }
-                open = id;
-            } else if let Some(action) = self.settings(&mut page, &data) {
-                cmd = Some(action);
-            }
+        }
+        if let Some(key)=prompt{
+            cmd=self.tool_prompt(u.ctx(),key);
+            open=None;
+        }else if popup {
+            let c=u.ctx();
+            let width=(c.screen_rect().width()-84.).clamp(250.,if confirm{528.}else{465.});
+            let pad=if c.screen_rect().height()<460.{14}else{22};
+            let frame=Frame::popup(&c.style()).corner_radius(22).inner_margin(pad);
+            let modal=egui::Modal::new(Id::new(("assistant confirmation",confirm))).frame(frame)
+                .backdrop_color(Color32::from_black_alpha(if c.style().visuals.dark_mode{95}else{64}))
+                .show(c,|u|{
+                    u.set_width(width);
+                    u.spacing_mut().button_padding=vec2(14.,9.);
+                    u.spacing_mut().item_spacing=vec2(9.,9.);
+                    if busy{u.disable();}
+                    frost::lined(u,pad as f32,22,|u|{
+                        if !self.note.is_empty(){small_note(u,&self.note);}
+                        if confirm{(cmd,open)=self.confirmation(u,images,&data);}
+                        else{cmd=self.review_prompt(u,&data);}
+                    });
+                });
+            if !busy && cmd.is_none() && open.is_none() && modal.should_close(){self.switch(Scene::Chat);}
         }
         if was_review && self.scene != Scene::Review && cmd.is_none() {
             cmd = Some(json!({"action":"cancel_review"}));
         }
         if let Some(body) = cmd {
-            if self.pending.is_none() {
+            if body["action"]=="stop" {self.stop(token);}
+            else if self.pending.is_none() {
                 self.send(u.ctx(), token, body);
             } else {
                 self.note = "正在保存草稿，请再点一次".into();
@@ -2167,23 +2455,75 @@ impl App {
         if !idea.is_object() {
             return;
         }
-        let code = idea["code"].clone();
-        let label = format!(
-            "成册建议 · {} · {} 张",
-            st(&idea["title"]),
-            arr(&idea["ids"]).len()
-        );
-        if u.button(label).on_hover_text(format!("依据{}，仅在电脑本地分析。点击查看并调整选片。", st(&idea["source"]))).clicked() {
-            self.assistant.scope = Some(json!({"action":"new","idea":code}));
-            self.assistant.idea = Value::Null;
-            self.go(Assistant);
-        } else if u.small_button("忽略建议").clicked() {
-            self.assistant.send(
-                u.ctx(),
-                &self.preview_token,
-                json!({"action":"ignore","code":code}),
-            );
+        if u.button("成册建议").on_hover_text("先预览本机推荐的照片，关闭后保留建议").clicked(){
+            let code=st(&idea["code"]);
+            self.dialog("成册建议");
+            self.dialog.choice=code;
         }
+    }
+    pub(super) fn idea_preview(&mut self,u:&mut Ui){
+        let idea=&self.assistant.idea;
+        let ids=arr(&idea["ids"]);
+        if self.assistant.ideas_revision.as_ref()!=Some(&self.revision)
+            || self.dialog.choice.is_empty() || idea["code"]!=self.dialog.choice || ids.is_empty()
+            || ids.iter().any(|k|!self.index.contains_key(k.as_str().unwrap_or_default())) {
+            u.label("图库已更新，请关闭后重新查看建议。");
+            return;
+        }
+        let code=idea["code"].clone();
+        let width=u.available_width();
+        let gap=7.;
+        let cols=6;
+        let tile=((width-gap*(cols-1) as f32)/cols as f32).floor();
+        let rows=ids.len().div_ceil(cols);
+        let film_height=rows as f32*(tile+gap);
+        let height=(u.ctx().screen_rect().height()-246.-film_height).clamp(96.,width*0.54);
+        let title=st(&idea["title"]).replace(" · ","  ");
+        let source=st(&idea["source"]);
+        let ink=muted(u);
+        u.horizontal(|u|{
+            let (title_rect,hit)=u.allocate_exact_size(vec2(width-85.,30.),Sense::hover());
+            let mut job=egui::text::LayoutJob::simple_singleline(title.clone(),crate::ui::heading(18.),u.visuals().text_color());
+            job.wrap.max_width=title_rect.width();job.wrap.max_rows=1;job.wrap.break_anywhere=true;
+            let text=u.painter().layout_job(job);
+            u.painter().galley(title_rect.left_center()-vec2(0.,text.size().y*0.5),text,u.visuals().text_color());
+            hit.on_hover_text(title);
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                u.colored_label(ink,format!("{} 张",ids.len()));
+            });
+        });
+        let current=self.dialog.option.min(ids.len()-1);
+        let (hero,_)=u.allocate_exact_size(vec2(width,height),Sense::hover());
+        thumb(u,&mut self.images,&st(&ids[current]),hero,None);
+        let (film,_)=u.allocate_exact_size(vec2(width,film_height),Sense::hover());
+        for (i,k) in ids.iter().enumerate(){
+            let r=Rect::from_min_size(film.min+vec2((i%cols) as f32,(i/cols) as f32)*(tile+gap),Vec2::splat(tile));
+            let hit=u.interact(r,u.id().with(("idea tile",i)),Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            thumb(u,&mut self.images,&st(k),r,None);
+            if current==i {
+                u.painter().rect_stroke(r,12,Stroke::new(3_f32,accent(u)),StrokeKind::Inside);
+            }else if hit.hovered(){crate::ui::glow(u,r,1.,12);}
+            if hit.clicked(){self.dialog.option=i;u.ctx().request_repaint();}
+        }
+        u.label(RichText::new(format!("根据{source}推荐")).size(13.).color(ink));
+        u.add_space(4.);
+        u.horizontal(|u|{
+            if self.assistant.pending.is_some(){u.disable();}
+            if u.button("忽略这组").clicked(){
+                self.assistant.send(u.ctx(),&self.preview_token,json!({"action":"ignore","code":code}));
+                self.dialog=Default::default();
+            }
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                if u.add(primary(u,"去选片",false).min_size(vec2(85.,35.))).on_hover_text("在助手里调整草稿，核对后再建相册").clicked(){
+                    self.assistant.scope=Some(json!({"action":"new","idea":code}));
+                    self.assistant.idea=Value::Null;
+                    self.assistant.ideas_revision=None;
+                    self.dialog=Default::default();
+                    self.go(Assistant);
+                }
+                if u.button("稍后再看").clicked(){self.dialog=Default::default();}
+            });
+        });
     }
     pub(super) fn enter_assistant(&mut self) {
         self.go(Assistant);
@@ -2242,7 +2582,7 @@ impl App {
             } else if here && self.assistant.loaded && self.assistant.scope.is_some() {
                 let body = self.assistant.scope.take().unwrap();
                 self.assistant.send(c, &self.preview_token, body);
-            } else if let Some(at) = self.assistant.saving {
+            } else if let Some(at) = self.assistant.saving.filter(|_|self.assistant.editing.is_none() && self.assistant.scene!=Scene::Review) {
                 let wait = Duration::from_millis(450).saturating_sub(at.elapsed());
                 if wait.is_zero() {
                     let body = json!({"action":"draft","text":self.assistant.draft});
@@ -2283,6 +2623,14 @@ enum Layer { Panel, Message, Input, Code }
 
 fn layer(u: &Ui, kind: Layer) -> Color32 {
     let dark = u.visuals().dark_mode;
+    if frost::active(u) {
+        return match kind {
+            Layer::Panel=>frost::tint(dark,145),
+            Layer::Input=>frost::tint(dark,190),
+            Layer::Message=>if dark {Color32::from_rgb(96,95,99).gamma_multiply(0.56)}else{Color32::from_rgb(218,217,216).gamma_multiply(0.77)},
+            Layer::Code=>frost::tint(dark,155),
+        };
+    }
     let base = u.visuals().panel_fill;
     let tint = accent(u);
     let mix = match (kind, dark) {
@@ -2299,6 +2647,7 @@ fn layer(u: &Ui, kind: Layer) -> Color32 {
 }
 
 fn outline(u: &Ui, color: Color32, strong: bool) -> Stroke {
+    if frost::active(u) {return Stroke::new(1_f32,frost::rim(u.visuals().dark_mode));}
     let amount = match (strong, u.visuals().dark_mode) {
         (true, true) => 0.24,
         (true, false) => 0.23,
@@ -2681,7 +3030,7 @@ mod tests {
     fn narrow_chat_keeps_composer_and_confirmation_accessible() {
         for (w, h) in [(900., 600.), (1280., 800.)] {
             for scale in [1., 1.25] {
-                for (aurora, theme) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
+                for (aurora, theme, glass) in [(true, 1, false), (true, 2, false), (false, 1, false), (false, 2, false), (false, 1, true), (false, 2, true)] {
                     let ctx = Context::default();
                     let mut fonts = FontDefinitions::default();
                     if let Ok(b) = fs::read(r"C:\Windows\Fonts\msyh.ttc") {
@@ -2700,6 +3049,7 @@ mod tests {
                     );
                     ctx.set_fonts(fonts);
                     App::palette(&ctx, aurora, theme);
+                    frost::style(&ctx, glass);
                     ctx.set_pixels_per_point(scale);
                     let (w, h) = (w / scale - 230., h / scale - 98.);
                     let rect = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
@@ -2719,11 +3069,11 @@ mod tests {
                         "整理成册",
                         "挑选佳作",
                         "描述照片",
-                        "全库",
                         "本机选片",
                     ] {
                         pos(&out, word, rect);
                     }
+                    assert!(!out.shapes.iter().any(|s|matches!(&s.shape,epaint::Shape::Text(t) if t.galley.text().contains("全库"))));
                     desk.state["chat"]["turns"] = json!([{"text":"海边日落","reply":"找到 12 张"}]);
                     desk.state["chat"]["rows"] = json!((0..12)
                         .map(|i| json!({"id":format!("sample-{i}"),"version":"a"}))
@@ -2736,10 +3086,24 @@ mod tests {
                     if rect.width() - 16. >= 696. {
                         let reply = pos(&out, "找到 12 张", rect);
                         assert!(reply.x < rect.center().x && chosen.x > rect.center().x);
+                        for (button,expected) in [("收起 ›",true),("展开候选",false)] {
+                            draw(&mut desk,vec![]);
+                            let p=pos(&draw(&mut desk,vec![]),button,rect);
+                            draw(&mut desk,vec![Event::PointerMoved(p)]);
+                            for pressed in [true,false] {
+                                draw(&mut desk,vec![Event::PointerButton{pos:p,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE}]);
+                            }
+                            assert_eq!(desk.folded,expected);
+                            let after=draw(&mut desk,vec![]);
+                            pos(&after,"海边日落",rect);
+                            pos(&after,"找到 12 张",rect);
+                            assert_eq!(arr(&desk.state["chat"]["rows"]).len(),12);
+                        }
+                        draw(&mut desk,vec![]);
                     } else {
                         pos(&out, "候选 · 12", rect);
                     }
-                    let p = pos(&out, "核对成册", rect);
+                    let p = pos(&draw(&mut desk,vec![]), "核对成册", rect);
                     draw(&mut desk, vec![Event::PointerMoved(p)]);
                     for pressed in [true, false] {
                         draw(
@@ -2753,14 +3117,16 @@ mod tests {
                         );
                     }
                     assert!(desk.scene == Scene::Confirm && desk.pending.is_none());
+                    draw(&mut desk, vec![]);
                     let out = draw(&mut desk, vec![]);
                     pos(&out, "返回调整", rect);
                     pos(&out, "确认成册", rect);
                     desk.switch(Scene::Review);
                     desk.state["review"] = json!({"text":"synthetic item","url":"http://127.0.0.1:1234/v1/responses","count":1});
+                    draw(&mut desk, vec![]);
                     let out = draw(&mut desk, vec![]);
                     pos(&out, "发送前核对", rect);
-                    assert!(!desk.agreed && desk.pending.is_none());
+                    assert!(!desk.remember_photos && desk.pending.is_none());
                 }
             }
         }
@@ -2797,7 +3163,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_action_keeps_markdown_and_edit_only_fills_composer() {
+    fn copy_action_keeps_markdown_and_pencil_starts_edit() {
         let ctx = Context::default();
         let mut fonts = FontDefinitions::default();
         fonts.families.insert(FontFamily::Name("heading".into()),fonts.families[&FontFamily::Proportional].clone());
@@ -2841,6 +3207,33 @@ mod tests {
         assert_eq!(buttons.len(),3);
         assert_eq!(desk.draft,"question");
         assert!(desk.focus_input && desk.pending.is_none());
+        assert_eq!(desk.editing,Some(0));
+        desk.cancel_edit();
+        assert_eq!(desk.draft,"");
+    }
+
+    #[test]
+    fn edit_generation_preserves_next_input() {
+        let ctx=Context::default();
+        let mut d=Desk{loaded:true,state:json!({"chat":{"sid":"s","turns":[{"text":"old","reply":"obsolete"}]}}),draft:"other".into(),..Default::default()};
+        d.start_edit(0,"old".into());
+        d.draft="edited".into();
+        let mut body=json!({"action":"chat","text":d.draft});
+        d.annotate_edit(&mut body);
+        assert_eq!(body["editIndex"],0);assert_eq!(body["editOriginal"],"old");
+        d.outgoing=Some(std::mem::take(&mut d.draft));
+        d.streaming=true;d.focus_input=true;
+        for events in [vec![],vec![Event::Text("next".into())],vec![Event::Key{key:Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE}]] {
+            let _=ctx.run(RawInput{events,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(480.,132.))),..Default::default()},|ctx|{
+                CentralPanel::default().show(ctx,|u|assert!(d.composer(u,&json!({"chat":{"label":"all"}}),false).is_none()));
+            });
+        }
+        assert_eq!(d.draft,"next");
+        let(tx,rx)=mpsc::channel();
+        tx.send(Ok(json!({"chat":{"sid":"s","draft":"","turns":[{"text":"edited","reply":"new"}]}}))).unwrap();
+        d.pending=Some(Job{action:"approve".into(),text:"next".into(),result:rx,stopped:false});
+        assert!(d.poll(&ctx));assert_eq!(d.draft,"next");
+        assert!(d.outgoing.is_none() && d.editing.is_none() && d.saving.is_some());
     }
 
     #[test]
@@ -2904,6 +3297,50 @@ mod tests {
     }
 
     #[test]
+    fn tool_results_stay_here_and_image_approval_stays_explicit(){
+        let mut v=json!({"chat":true,"ticket":"x","hasResults":true});
+        assert!(Desk::tool_result(&v));
+        v["hasResults"]=json!(false);v["pictures"]=json!(["one"]);
+        assert!(!Desk::tool_result(&v));
+        v["probe"]=json!(true);v["hasResults"]=json!(true);
+        assert!(!Desk::tool_result(&v));
+    }
+    #[test]
+    fn result_prompt_renders_over_chat_without_sending(){
+        let ctx=Context::default();
+        let mut fonts=FontDefinitions::default();
+        fonts.families.insert(FontFamily::Name("heading".into()),fonts.families[&FontFamily::Proportional].clone());
+        ctx.set_fonts(fonts);
+        App::palette(&ctx,false,2);
+        let mut images=Images::new(ctx.clone());
+        let mut d=Desk{scene:Scene::Review,loaded:true,..Default::default()};
+        d.state=json!({"chat":{"sid":"one","provider":"p","turns":[],"rows":[]},"connections":[{"active":true,"id":"p","model":"m","url":"url"}],
+            "review":{"question":"查找海边日落","summary":"检索照片 · 30 张","chat":true,"hasResults":true,"count":0,"pictures":[],"model":"m","url":"url","ticket":"one"}});
+        let area=Rect::from_min_size(Pos2::ZERO,vec2(890.,550.));
+        for _ in 0..3{screen(&ctx,&mut d,&mut images,area,vec![]);}
+        let out=screen(&ctx,&mut d,&mut images,area,vec![]);
+        pos(&out,"本次对话不再提醒",area);pos(&out,"仅在本机查看",area);
+        pos(&out,"继续分析",area);pos(&out,"查找海边日落",area);
+        assert!(d.scene==Scene::Review&&d.pending.is_none()&&!d.remember_tools);
+    }
+    #[test]
+    fn remember_tools_only_for_matching_text_followups(){
+        let mut d=Desk::default();
+        d.state=json!({"chat":{"sid":"one","provider":"p"},"connections":[{"active":true,"id":"p","model":"m","url":"url"}],
+            "review":{"chat":true,"hasResults":true,"count":0,"pictures":[],"model":"m","url":"url","ticket":"one"}});
+        let original=d.tool_scope().unwrap();
+        d.state["chat"]["sid"]=json!("two");assert_ne!(d.tool_scope(),Some(original));
+        d.state["chat"]["sid"]=json!("one");d.state["review"]["ticket"]=json!("two");
+        assert_eq!(d.tool_scope(),Some(original));
+        for (k,v) in [("count",json!(1)),("pictures",json!(["photo"])),("model",json!("m2")),("url",json!("elsewhere")),("localOnly",json!(true))]{
+            let old=d.state["review"][k].clone();d.state["review"][k]=v;
+            assert_eq!(d.tool_scope(),None);d.state["review"][k]=old;
+        }
+        d.state["chat"]["budget"]=json!(5);assert_eq!(d.tool_scope(),None);
+        assert_eq!(d.finish_tools(false)["action"],"keep_results");
+        assert_eq!(d.finish_tools(true)["ticket"],"two");
+    }
+    #[test]
     fn direct_send_only_accepts_the_current_plain_text_turn() {
         let mut d=Desk::default();
         d.state=json!({"connections":[{"active":true,"id":"a","url":"url","model":"m"}],"chat":{"provider":"a"}});
@@ -2915,12 +3352,53 @@ mod tests {
             let mut bad=r.clone();bad[k]=v;assert!(!d.direct_text(&bad));
         }
     }
+    fn pending_photos() -> Desk {
+        let mut d=Desk::default();
+        d.switch(Scene::Review);
+        d.state=json!({
+            "chat":{"sid":"chat1","provider":"p","budget":null},
+            "connections":[{"id":"p","active":true,"enabled":true,"model":"m","protocol":"responses","url":"https://example.invalid"}],
+            "review":{"ticket":"t","stream":true,"chat":true,"hasResults":false,"toolCount":0,"probe":false,"local":false,
+                "model":"m","url":"https://example.invalid","pictures":["ffd8ffd9"],"count":1}
+        });
+        d.photo_request=Some((d.photo_scope().unwrap(),1));
+        d
+    }
+    #[test]
+    fn only_explicit_photos_can_skip_a_repeat_prompt() {
+        let mut d=pending_photos();
+        assert!(d.photo_auto_approval().is_none());
+        d.photo_choice=d.photo_scope();
+        assert!(d.photo_auto_approval().is_none());
+        d.photo_request=d.photo_review();
+        let cmd=d.photo_auto_approval().unwrap();
+        assert_eq!(cmd["ticket"],"t");
+        assert_eq!(cmd["imageConsent"],true);
+        assert!(d.photo_auto_approval().is_none());
+    }
+    #[test]
+    fn photo_reminder_is_scoped_to_one_chat_model_and_request_type() {
+        for (path,v) in [
+            ("/chat/sid",json!("other")),("/chat/budget",json!(100)),("/chat/provider",json!("other")),
+            ("/connections/0/enabled",json!(false)),("/connections/0/model",json!("new")),
+            ("/connections/0/protocol",json!("chat")),("/connections/0/url",json!("https://other.invalid")),
+            ("/review/url",json!("https://other.invalid")),("/review/model",json!("other")),
+            ("/review/chat",json!(false)),("/review/stream",json!(false)),("/review/local",json!(true)),
+            ("/review/probe",json!(true)),("/review/hasResults",json!(true)),("/review/toolCount",json!(1)),
+            ("/review/pictures",json!(["not hex"])),("/review/count",json!(2)),("/review/ticket",json!(""))
+        ]{
+            let mut d=pending_photos();
+            d.photo_choice=d.photo_scope();
+            *d.state.pointer_mut(path).unwrap()=v;
+            assert!(d.photo_auto_approval().is_none(),"{path}");
+        }
+    }
     #[test]
     fn switching_views_forgets_key_and_approval() {
         let mut d = Desk::default();
-        d.agreed = true;
+        d.remember_photos = true;
         d.form.key = "dummy-test".into();
         d.switch(Scene::Chat);
-        assert!(d.form.key.is_empty() && !d.agreed);
+        assert!(d.form.key.is_empty() && !d.remember_photos);
     }
 }

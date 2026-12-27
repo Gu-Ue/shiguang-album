@@ -39,6 +39,19 @@ with tempfile.TemporaryDirectory() as directory:
     before=snapshot()
     a=before['groups'][0]
     b=next(g for g in before['groups'][1:] if len(set(a['ids'])-set(g['ids']))>1)
+    pair=[a['id'],b['id']]
+    union=ids(before,a)|ids(before,b)
+    for params in [dict(target=None),dict(target='absent'),dict(target=a['id'],deleteGroup=True)]:
+        try:correct(sources=pair,ids=list(union),**params)
+        except ValueError:pass
+        else:raise AssertionError('invalid batch')
+    merged=correct(sources=pair,ids=list(union),target=b['id'])
+    assert not ids(merged,a) and ids(merged,b)==union
+    assert correct(undo=True)==before
+    dropped=correct(sources=pair,ids=list(union),deleteGroup=True)
+    assert not ids(dropped,a) and not ids(dropped,b)
+    assert all(ids(before,g)==ids(dropped,g) for g in before['groups'] if g['id'] not in pair)
+    assert correct(undo=True)==before
     shared=next(k for k in a['ids'] if any(k in g['ids'] for g in before['groups'][1:]))
     after=correct(source=a['id'],ids=[shared],target=None)
     assert shared not in ids(after,a)

@@ -193,6 +193,7 @@ class Turn:
     def __init__(self, desk, chat, item, text, image_ids, local=False):
         self.desk=desk
         self.chat=deepcopy(chat)
+        self.before=selection_snapshot(chat)
         self.item=item
         self.local=local
         self.stop=desk.stop
@@ -200,7 +201,9 @@ class Turn:
         previous = chat["turns"][-1] if chat["turns"] else {}
         related = any("人物" in tool or "合影" in tool for tool in previous.get("tools", []))
         context = text + (" 人物" if related else "")
-        self.tools=actions.route(self.server.start(),context)
+        available=self.server.start()
+        overview=re.search(r"功能|能力|能做|能帮|能干|能如何|怎么操作|如何操作|可以做|支持什么|能操作|会什么|有哪些工具|使用方式",text)
+        self.tools=actions.route(available,context + (" 人物" if overview else ""))
         self.server.tools={t['name']:t for t in self.tools}
         self.text=text.strip()
         self.ids=image_ids
@@ -218,8 +221,13 @@ class Turn:
         self.probe=None
         self.usage=[]
         self.messages=[dict(role='system',content=SYSTEM+f" 当前年份为 {__import__('datetime').date.today().year}。")]
+        if overview:
+            catalog="、".join(NAMES[t["name"]] for t in available)
+            self.messages[0]["content"] += (
+                "本设备已授权的功能包括："+catalog+"。工具按问题动态加载，本轮列表不是全部能力。"
+                "仅咨询能力时直接分类简述，无需读取图库。以当前权限为准，纠正先前回答中的遗漏。")
         if any(t["name"]=="review_person" for t in self.tools):
-            self.messages[0]["content"] += "整理人物先用 list_people 或 review_person，不能宣称某张一定认错。用户明确原组和候选编号后才提议移出或改归，漏分可提议补入，合影用 people_together。不能推断真实身份。"
+            self.messages[0]["content"] += "明确说明可复核人物错分，拟定移出、改归或补入草稿，由用户在电脑核对确认后应用。整理人物先用 list_people 或 review_person，不能宣称某张一定认错。用户明确原组和候选编号后才提议移出或改归，漏分可提议补入，合影用 people_together。不能推断真实身份。"
         for t in chat['turns'][-4:]:
             if t.get('channel') == ('local' if local else item.url) and not t.get('images'):
                 self.messages.extend([dict(role='user',content=t.get('sent',t['text'])),
@@ -485,7 +493,7 @@ class Turn:
         before={r['id'] for r in self.start_rows}
         now={r['id'] for r in self.chat['rows']}
         delta=f"增加 {len(now-before)} 张，移出 {len(before-now)} 张" if before!=now else ''
-        self.chat['turns']=(self.chat['turns']+[dict(text=self.text,reply=text,sent=self.sent,delta=delta,usage=" / ".join(self.usage),
+        self.chat['turns']=(self.chat['turns']+[dict(before=self.before,text=self.text,reply=text,sent=self.sent,delta=delta,usage=" / ".join(self.usage),
             channel=None if private else 'local' if self.local else self.item.url,tools=trace,images=len(self.images))])[-40:]
         if self.images:
             self.chat['turns'][-1]['pictureOrder'] = list(self.ids)
@@ -534,7 +542,7 @@ def local_command(desk,chat,text):
     """Small, explicit offline command set. No language-model claims."""
     import assistant_desk as core
     chats=deepcopy(desk.chats)
-    c=chats[0]
+    c=chats[0]=deepcopy(chat)
     server=Server(desk.app,c,desk.stop,private=True,mobile=bool(desk.mobile))
     server.start()
     number=re.search(r"第\s*([0-9]+|[一二三四五六七八九十])\s*张",text)
@@ -578,13 +586,41 @@ def local_command(desk,chat,text):
         reply=f"找到 {r['候选数量']} 张已收藏照片。"
     else:
         try:
-            return desk.command('ask',dict(action='ask',sid=c['sid'],text=text))
+            return desk.command('ask',dict(action='ask',sid=c['sid'],text=text),branch=chats)
         except ValueError as exc:
             raise ValueError(f"{exc}。本机指令可输入「帮助」，自由聊天需设置模型连接。") from None
     core.check(desk.stop)
     c['draft']=''
-    c['turns']=(c['turns']+[dict(text=text,reply=reply,tools=[NAMES[k] for k in server.trace])])[-40:]
+    c['turns']=(c['turns']+[dict(before=selection_snapshot(chat),text=text,reply=reply,tools=[NAMES[k] for k in server.trace])])[-40:]
     return desk.commit(chats,focus=server.focus,ui=server.ui)
+
+
+def selection_snapshot(chat):
+    # Only the selection, never approvals, credentials, usage or mutating plans.
+    return deepcopy({k:chat[k] for k in ("filters","rows","title","subset") if k in chat})
+
+
+def edited_chat(chat,body):
+    index=body.get("editIndex")
+    if index is None:
+        return chat
+    turns=chat["turns"]
+    if (type(index) is not int or not 0<=index<len(turns)
+            or turns[index]["text"]!=body.get("editOriginal")
+            or len(turns)!=body.get("editLength")):
+        raise ValueError("对话已变化，请重新选择要编辑的消息")
+    branch=deepcopy(chat)
+    branch.update(turns=branch["turns"][:index],filters={},rows=[],title="",subset=None,
+                  proposal="",plan=None,album_members=[])
+    branch.update(deepcopy(turns[index].get("before",{})))
+    excluded=set(chat["filters"].get("excluded",[]))
+    if excluded:
+        from assistant_selection import Selection
+        filters=branch["filters"] or Selection([]).filters()
+        filters["excluded"]=sorted(set(filters.get("excluded",[]))|excluded)
+        branch["filters"]=filters
+    branch["rows"]=[r for r in branch["rows"] if r["id"] not in chat["omitted"] and r["id"] not in excluded]
+    return branch
 
 
 def begin(desk,body):
@@ -593,6 +629,7 @@ def begin(desk,body):
     text=body.get('text','')
     if not isinstance(text,str) or not 1<=len(text.strip())<=1000 or chat['saved']:
         raise ValueError("请输入问题，或新建对话")
+    chat=edited_chat(chat,body)
     if body.get('offline') is True and not body.get('pictures'):
         return local_command(desk,chat,text.strip())
     local=not chat['provider']

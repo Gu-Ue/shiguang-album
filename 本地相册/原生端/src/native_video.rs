@@ -54,6 +54,26 @@ pub struct Status {
     pub playing: bool,
     pub muted: bool,
     pub rate: f32,
+    pub aspect: f32,
+}
+impl Status {
+    // Match the visible frame instead of rounding only the black letterbox.
+    pub fn fit(&self, [x,y,w,h]: [i32;4]) -> [i32;4] {
+        if !self.aspect.is_finite() || self.aspect<=0. {return [x,y,w,h];}
+        let width=((h as f32*self.aspect).round() as i32).clamp(1,w.max(1));
+        let height=((w as f32/self.aspect).round() as i32).clamp(1,h.max(1));
+        [x+(w-width)/2,y+(h-height)/2,width,height]
+    }
+}
+#[test]
+fn video_frame_fits_without_stretching_or_covering_controls() {
+    let area=[85,75,1750,780];
+    let mut status=Status{aspect:4./3.,..Default::default()};
+    assert_eq!(status.fit(area),[440,75,1040,780]);
+    status.aspect=0.5;
+    assert_eq!(status.fit(area),[765,75,390,780]);
+    status.aspect=2.5;
+    assert_eq!(status.fit(area),[85,115,1750,700]);
 }
 #[derive(Debug, PartialEq)]
 pub enum Failure {
@@ -86,7 +106,7 @@ pub struct Session {
     tx: Sender<Command>,
     rx: Receiver<Outcome>,
     pub state: Status,
-    bounds: Option<[i32; 4]>,
+    bounds: Option<crate::video_host::Surface>,
     cancel: Arc<AtomicBool>,
     compatible: Arc<AtomicBool>,
 }
@@ -238,7 +258,8 @@ fn play_file(
         }
     }
     let length = p.duration().filter(|v| *v > 0.).ok_or(Decoder)?;
-    if !p.video() || !p.mute(true) {
+    let aspect=p.aspect().ok_or(Decoder)?;
+    if !p.mute(true) {
         return Err(Decoder);
     }
     p.volume(volume);
@@ -249,6 +270,8 @@ fn play_file(
     let mut first = true;
     let mut last_paint = Instant::now();
     let mut previous = 0.;
+    let mut ended = false;
+    let mut armed = false;
     loop {
         com.pump();
         let state = p.state().ok_or(Decoder)?;
@@ -263,16 +286,27 @@ fn play_file(
             return Err(Decoder);
         }
         if !first {
+            // Stop on the last displayed frame, before MFPlay clears its surface.
+            // Do not arm again until an asynchronous replay/seek has completed.
+            let rate=p.rate();
+            let tail = (0.036_f64 * f64::from(rate.max(1.))).min(length * 0.25);
+            if !ended && state == 2 && position < length-tail {armed=true;}
+            if armed && (state == 1 || state == 2 && position >= length-tail) {
+                ended=true;
+                armed=false;
+                if state == 2 {p.pause();}
+                p.seek((length-0.045).max(0.));
+            }
             if state != 2 && last_paint.elapsed() > Duration::from_millis(350) {
                 p.refresh();
                 last_paint = Instant::now();
             }
             let status = Status {
-                position: if state == 1 { length } else { position },
+                position: if ended { length } else { position },
                 length,
-                playing: state == 2,
+                playing: !ended && state == 2,
                 muted,
-                rate: p.rate(),
+                rate, aspect,
             };
             if matches!(
                 tx.try_send(Ok(status)),
@@ -289,7 +323,9 @@ fn play_file(
             thread::sleep(Duration::from_millis(3));
             continue;
         }
-        match rx.recv_timeout(Duration::from_millis(if state == 2 {
+        match rx.recv_timeout(Duration::from_millis(if state == 2 && length-position<0.20 {
+            3
+        } else if state == 2 {
             24
         } else {
             65
@@ -297,16 +333,22 @@ fn play_file(
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => continue,
             Ok(Command::Toggle) => {
-                if state == 2 {
+                if state == 2 && !ended {
                     p.pause()
                 } else {
-                    if position >= length - 0.02 {
+                    if ended || position >= length - 0.02 {
+                        ended=false;
                         p.seek(0.);
                     }
                     p.play();
                 }
             }
-            Ok(Command::Seek(t)) => p.seek(t.clamp(0., length)),
+            Ok(Command::Seek(t)) => {
+                ended=t>=length;
+                armed=false;
+                if ended && state==2 {p.pause();}
+                p.seek(t.clamp(0., (length-0.045).max(0.)));
+            }
             Ok(Command::Volume(v)) => p.volume(v),
             Ok(Command::Mute(on)) => {
                 if p.mute(on) {
@@ -392,7 +434,7 @@ impl Session {
         }
         Ok(())
     }
-    pub fn layout(&mut self, rect: Option<[i32; 4]>) {
+    pub fn layout(&mut self, rect: Option<crate::video_host::Surface>) {
         if self.bounds != rect {
             if let Some(bounds) = rect {
                 self.host.show(bounds);

@@ -421,14 +421,14 @@ def movie_input(p):
         return ['-protocol_whitelist','file','-f','mov','-threads','2','-i',str(p)]
     return ['-i',str(p)]
 
-def write_thumbnail(p, video, out, *, edge=480, quality=82):
+def write_thumbnail(p, video, out, *, edge=480, quality=82, raw_preview=False):
     if video:
         import imageio_ffmpeg
         result=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', *movie_input(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
         if result.returncode or not out.is_file() or not out.stat().st_size:
             raise ValueError('无法生成视频封面')
         return
-    with Image.open(io.BytesIO(visual_search.preview(p)) if p.suffix.lower()=='.nef' else p) as im:
+    with Image.open(io.BytesIO(visual_search.preview(p)) if raw_preview or p.suffix.lower()=='.nef' else p) as im:
         # A square bound commutes with EXIF rotation. Let Pillow draft JPEGs
         # before exif_transpose loads a full-resolution copy into memory.
         if im.format=='JPEG':
@@ -443,6 +443,69 @@ def write_thumbnail(p, video, out, *, edge=480, quality=82):
             else: bg.paste(im.convert('RGB'))
             im = bg
         im.save(out, 'JPEG', quality=quality)
+
+def trash_rows():
+    # The library no longer contains these ids. Preserve the classification
+    # captured at deletion, including when the active index was rebuilt.
+    import trash_cleanup as tr
+    rows = album_batch.trash_entries(TRASH)
+    if not rows:
+        return rows
+    by_id = {row['trashId']: row for row in rows}
+    try:
+        flags = json.loads((DATA/'证件保护.json').read_text('utf8'))
+    except (OSError, ValueError):
+        flags = {}
+    for row in rows:
+        row['document'] = isinstance(flags, dict) and flags.get(catalog.tag(row)) == 1
+    marks = DATA/'已删除指纹'
+    if marks.is_dir() and marks.resolve() == marks:
+        for mark in marks.glob('*.skip'):
+            rid = mark.stem.rsplit('.', 1)[-1]
+            if rid not in by_id or by_id[rid]['document']:
+                continue
+            try:
+                if tr.ordinary(mark) and mark.stat().st_size:
+                    by_id[rid]['document'] = json.loads(mark.read_text('utf8')).get('doc') == 1
+            except (OSError, ValueError, AttributeError):
+                by_id[rid]['document'] = True
+    return rows
+
+
+def trash_preview(rid, expected, large):
+    # Never use the recorded source path for I/O or leave a copy in the
+    # library's thumbnail directory after a restore or the 30-day expiry.
+    with (FIT_SLOTS if large else THUMBS):
+        row, stamp, ticket = album_batch.trash_item(TRASH, rid)
+        if ticket != expected:
+            raise ValueError('回收站记录已变化，请刷新')
+        src = TRASH/rid/'原文件'
+        edge = 2560 if large else 240
+        with fv.Pin(src, row['id'], stamp, modify=False) as pin:
+            pin.verify()
+            suffix = Path(row['name']).suffix.lower()
+            if row.get('video') or suffix in VIDEOS:
+                import imageio_ffmpeg
+                fmt = ['-f', 'mov'] if suffix in PHONE_MOVIES else []
+                edge = min(edge, 1600)
+                command = [imageio_ffmpeg.get_ffmpeg_exe(), '-nostdin', '-v', 'error',
+                           '-protocol_whitelist', 'file', *fmt, '-threads', '2', '-i', str(src),
+                           '-frames:v', '1', '-vf', f'scale={edge}:{edge}:force_original_aspect_ratio=decrease',
+                           '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '3', 'pipe:1']
+                data = subprocess.check_output(command, timeout=15, stderr=subprocess.DEVNULL,
+                                               creationflags=0x08000000)
+                if not data:
+                    raise ValueError('无法生成视频封面')
+            else:
+                with io.BytesIO() as buf:
+                    write_thumbnail(src, False, buf, edge=edge, quality=94 if large else 83,
+                                    raw_preview=suffix == '.nef')
+                    data = buf.getvalue()
+            pin.verify()
+            if album_batch.trash_item(TRASH, rid)[2] != ticket:
+                raise ValueError('回收站记录已变化，请刷新')
+            return data
+
 
 def checked_item(key, expected=None):
     it = item(key)
@@ -602,7 +665,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:start_search()
                 return self.serve_file(APP/'index.html','text/html; charset=utf-8')
             if path == '/api/people' and ENGINE:
-                return self.send_json(people.visible_groups(INDEX.copy()))
+                return self.send_json(people.desktop_groups(INDEX.copy()))
             if path == '/api/status':
                 if not SCANNING and time.monotonic()-LAST_SCAN>45:
                     threading.Thread(target=scan,daemon=True).start()
@@ -633,7 +696,19 @@ class Handler(BaseHTTPRequestHandler):
                     if not offset:result.update(token=TOKEN,enhanced=scenery_saved.index(SimpleNamespace(DATA=DATA,INDEX=INDEX)),sceneryModel=(DATA/'models'/'realesr-general-x4v3.pth').is_file(),documents=document_ids(),favorites=favorite_ids(),guideVideo=guide_available(),root=str(ROOT),missing=__import__("insights").check(DATA))
                 return self.send_json(result)
             if path == '/api/trash':
-                return self.send_json(album_batch.trash_entries(TRASH))
+                return self.send_json(trash_rows())
+            trashed = re.fullmatch(r'/(thumb/trash-|trash-preview/)([0-9a-f]{32})', path)
+            if trashed:
+                if self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}':
+                    self.send_error(403)
+                    return
+                data = trash_preview(trashed[2], expected, trashed[1] == 'trash-preview/')
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
             enhanced = urllib.parse.parse_qs(address.query, keep_blank_values=True).get("enhanced")
             if enhanced is not None:
                 media = re.fullmatch(r"/(thumb|media|compare|fit/[0-9]{3,4}x[0-9]{3,4})/([a-f0-9]{24})", path)
@@ -806,7 +881,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/rescan':
                 threading.Thread(target=scan,kwargs={'resume_search':True},daemon=True).start()
                 return self.send_json({'ok':True})
-            if self.path not in ('/api/delete','/api/move','/api/restore'):
+            if self.path not in ('/api/delete','/api/move','/api/rename','/api/restore'):
                 raise ValueError('无效操作')
             with LOCK:
                 if SCANNING or not READY:
@@ -827,7 +902,7 @@ class Handler(BaseHTTPRequestHandler):
                                            completed=results,remaining=[]),409)
             self.send_json({'ok':True,'completed':results})
         except fv.Conflict as e:
-            if self.path in ('/api/delete','/api/move','/api/restore') and not SCANNING:
+            if self.path in ('/api/delete','/api/move','/api/rename','/api/restore') and not SCANNING:
                 try:scan()
                 except Exception:pass
             self.send_json(e.result,409)

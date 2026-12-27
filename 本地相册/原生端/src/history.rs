@@ -57,6 +57,32 @@ fn shortcut(c: &Context) -> bool {
     c.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Z))
 }
 
+fn comparison_row(u:&mut Ui,left:&str,from:&str,right:&str,to:&str){
+    let width=((u.available_width()-36.)*0.5).floor();
+    let ink=u.visuals().text_color();
+    let quiet=crate::ui::muted(u);
+    let tint=accent(u);
+    let make=|s:&str,size,color|{
+        let mut job=egui::text::LayoutJob::simple(s.to_owned(),FontId::proportional(size),color,(width-14.).max(20.));
+        job.halign=Align::Center;
+        u.painter().layout_job(job)
+    };
+    let titles=[make(left,12.,quiet),make(right,12.,quiet)];
+    let values=[make(from,15.,ink),make(to,15.,tint)];
+    let h=titles[0].size().y.max(titles[1].size().y);
+    let body=values[0].size().y.max(values[1].size().y);
+    let (area,_)=u.allocate_exact_size(vec2(u.available_width(),h+body+28.),Sense::hover());
+    if !u.is_rect_visible(area){return;}
+    let p=u.painter();
+    for i in 0..2{
+        let r=Rect::from_min_size(area.min+vec2(i as f32*(width+36.),0.),vec2(width,area.height()));
+        p.rect_filled(r,13,ink.gamma_multiply(0.061));
+        p.galley(pos2(r.center().x,r.top()+10.),titles[i].clone(),quiet);
+        p.galley(pos2(r.center().x,r.top()+17.+h),values[i].clone(),ink);
+    }
+    p.text(area.center(),Align2::CENTER_CENTER,"→",FontId::proportional(18.),quiet);
+}
+
 impl App {
     pub fn history_open(&mut self, token: &str, page: usize) {
         if !self.busy.is_empty() {
@@ -111,9 +137,10 @@ impl App {
         let mut open = false;
         let mut focus = false;
         let mut dismiss = false;
+        let appear=motion::appear(c,Id::new(("undo card",&card.text)),0.21);
         let r = Area::new("history-notice".into())
             .order(Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(inset, -26.))
+            .anchor(Align2::CENTER_BOTTOM, vec2(inset, -26.+(1.-appear)*18.))
             .movable(false)
             .show(c, |u| {
                 Frame::popup(u.style())
@@ -173,7 +200,7 @@ impl App {
             u.label("最新操作排在前面，按顺序撤销 · 最多 100 条");
             let mut chosen = None;
             for (i, item) in list.iter().enumerate() {
-                u.separator();
+                u.add_space(6.);
                 u.horizontal(|u| {
                     u.label(
                         RichText::new(format!(
@@ -209,49 +236,79 @@ impl App {
         let meta = &d["meta"];
         let reason = st(&d["reason"]);
         u.spacing_mut().item_spacing.y = 6.;
-        let back = u
-            .horizontal(|u| {
-                let back = u.button("‹ 全部记录").clicked();
-                u.label(
-                    RichText::new(format!(
-                        "{}   ·   {}",
-                        st(&meta["time"]),
-                        st(&meta["source"])
-                    ))
-                    .color(crate::ui::muted(u)),
-                );
-                back
-            })
-            .inner;
-        if back {
-            self.history_open("", 0);
-            return;
-        }
-        u.add(Label::new(RichText::new(st(&meta["title"])).strong()).wrap());
-        if !reason.is_empty() {
-            u.label(&reason);
-        } else {
-            u.colored_label(accent(u), st(&d["effect"]));
-        }
-        for x in arr(&d["items"]) {
-            u.separator();
-            u.horizontal_top(|u| {
-                let id = st(&x["photo"]);
-                if !id.is_empty()
-                    && !self.docs.contains(&id)
-                    && self.images.versions.get(&id) == Some(&st(&x["version"]))
-                {
-                    let (r, _) = u.allocate_exact_size(vec2(50., 50.), Sense::hover());
-                    if u.is_rect_visible(r) {
-                        thumb(u, &mut self.images, &id, r, None);
-                    }
-                }
-                u.vertical(|u| {
-                    u.set_max_width(u.available_width());
-                    u.add(Label::new(RichText::new(st(&x["name"])).strong()).wrap());
-                    u.add(Label::new(st(&x["detail"])).wrap());
-                });
+        let tint=accent(u);
+        let quiet=crate::ui::muted(u);
+        let back=u.horizontal_wrapped(|u|{
+            let back=u.add(Button::new("←  全部记录").frame(false)).clicked();
+            u.with_layout(Layout::right_to_left(Align::Center),|u|{
+                u.label(RichText::new(format!("{} · {}",st(&meta["time"]),st(&meta["source"]))).size(12.).color(quiet));
             });
+            back
+        }).inner;
+        if back { self.history_open("",0);return; }
+        u.add_space(7.);
+        let items=arr(&d["items"]);
+        let single=items.iter().filter(|x|!st(&x["photo"]).is_empty()).count()==1;
+        let lead=if single{items.iter().find(|x|!st(&x["photo"]).is_empty())}else{None};
+        let safe=|x:&Value| {
+            let id=st(&x["photo"]);
+            !id.is_empty()&&!self.docs.contains(&id)&&self.images.versions.get(&id)==Some(&st(&x["version"]))
+        };
+        let first=lead.filter(|x|safe(x));
+        let preview:Vec<bool>=items.iter().map(safe).collect();
+        u.horizontal(|u|{
+            if let Some(item)=first {
+                let (r,_)=u.allocate_exact_size(Vec2::splat(48.),Sense::hover());
+                if u.is_rect_visible(r){thumb(u,&mut self.images,&st(&item["photo"]),r,None);}
+            }
+            u.vertical(|u|{
+                u.set_max_width(u.available_width());
+                u.add(Label::new(RichText::new(st(&meta["title"])).font(crate::ui::heading(17.))).wrap());
+                if let Some(x)=first{u.add(Label::new(RichText::new(st(&x["name"])).size(13.).color(quiet)).wrap());}
+            });
+        });
+        if !reason.is_empty(){u.colored_label(crate::panels::warning_color(u),&reason);}
+        let mut extras=vec![];
+        for (i,x) in items.iter().enumerate() {
+            let values=arr(&x["values"]);
+            if values.is_empty() {extras.push(x);continue;}
+            u.add_space(6.);
+            if !single||st(&x["photo"]).is_empty(){
+                u.horizontal(|u|{
+                    if preview[i] {
+                        let (r,_)=u.allocate_exact_size(Vec2::splat(38.),Sense::hover());
+                        if u.is_rect_visible(r){thumb(u,&mut self.images,&st(&x["photo"]),r,None);}
+                    }
+                    u.add(Label::new(RichText::new(st(&x["name"])).strong()).wrap());
+                });
+            }
+            for value in values{
+                let label=st(&value["label"]);
+                let before=st(&value["previous"]);
+                let after=st(&value["result"]);
+                let undo=if reason.is_empty(){"撤销后"}else{"操作前"};
+                let recorded=if reason.is_empty(){"当前"}else{"操作后"};
+                comparison_row(u,&format!("{recorded}{label}"),&after,undo,&before);
+            }
+        }
+        for x in extras {
+            u.add_space(5.);
+            let name=st(&x["name"]);
+            let detail=st(&x["detail"]);
+            if name=="新增相册"&&detail.starts_with("撤销将移除") {
+                let names=detail.split_once('\n').map_or("",|(_,s)|s);
+                u.add(Label::new(RichText::new(format!("同时移除本次新建的相册「{names}」。")).color(quiet)).wrap());
+            }else{
+                u.add(Label::new(RichText::new(name).strong()).wrap());
+                u.add(Label::new(RichText::new(detail).color(quiet)).wrap());
+            }
+        }
+        if reason.is_empty(){
+            u.add_space(5.);
+            let effect=st(&d["effect"]);
+            u.colored_label(tint,if effect=="将恢复左侧原值，原文件不变"{
+                if items.iter().any(|v|v["values"].is_array()){"✓  原照片保留在原位置"}else{"✓  恢复操作前的状态，原照片保留"}
+            }else{effect.as_str()});
         }
     }
 
@@ -264,7 +321,7 @@ impl App {
         let page = n(&d["page"]);
         let reason = st(&d["reason"]);
         let mut go = None;
-        u.separator();
+        u.add_space(6.);
         if page > 0 || flag(&d["more"]) {
             u.horizontal(|u| {
                 if page > 0 && u.button("上一页").clicked() {
@@ -284,6 +341,14 @@ impl App {
             vec2(u.available_width(), 38.),
             Layout::right_to_left(Align::Center),
             |u| {
+                if reason.is_empty()
+                    && !token.is_empty()
+                    && u.add(crate::panels::primary(u,"确认撤销",false))
+                        .clicked()
+                {
+                    self.work_call(json!({"action":"undo","token":token}));
+                }
+                u.add_space((u.available_width()-92.).max(0.));
                 if u.button(if reason.is_empty() {
                     "取消"
                 } else {
@@ -293,13 +358,6 @@ impl App {
                 {
                     self.dialog = Default::default();
                     return;
-                }
-                if reason.is_empty()
-                    && !token.is_empty()
-                    && u.button(RichText::new("确认撤销").color(accent(u)).strong())
-                        .clicked()
-                {
-                    self.work_call(json!({"action":"undo","token":token}));
                 }
             },
         );

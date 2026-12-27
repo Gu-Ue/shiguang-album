@@ -117,13 +117,12 @@ impl<'a> Player<'a> {
         let mut value = 0;
         (unsafe { (self.methods().state)(self.p, &mut value) } >= 0).then_some(value)
     }
-    pub fn video(&self) -> bool {
+    pub fn aspect(&self) -> Option<f32> {
         let mut size = [0; 2];
-        unsafe {
-            (self.methods().size)(self.p, &mut size, std::ptr::null_mut()) >= 0
-                && size[0] > 0
-                && size[1] > 0
-        }
+        let mut display = [0; 2];
+        if unsafe {(self.methods().size)(self.p, &mut size, &mut display)} < 0 {return None;}
+        let [w,h]=if display.iter().all(|&v|v>0){display}else{size};
+        (w>0 && h>0).then(||w as f32 / h as f32)
     }
     pub fn play(&self) -> bool {
         unsafe { (self.methods().play)(self.p) >= 0 }

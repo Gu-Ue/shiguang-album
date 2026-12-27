@@ -20,9 +20,11 @@ mod ui;
 mod work;
 mod history;
 mod aurora;
+mod frost;
 mod motion;
 mod mosaic;
 mod viewer;
+mod collections_ui;
 mod enhance;
 mod assistant;
 mod video_host;
@@ -117,6 +119,13 @@ fn date_label(d: &str) -> String {
     if d == yesterday(&today) {
         return "昨天".into();
     }
+    if d.get(..5)==today.get(..5) {
+        if let Some((m,day))=d.get(5..).and_then(|x|x.split_once('-')) {
+            if let (Ok(m),Ok(day))=(m.parse::<u8>(),day.parse::<u8>()){
+                return format!("{m} 月 {day} 日");
+            }
+        }
+    }
     format!("{}日", d.replacen('-', "年", 1).replace('-', "月"))
 }
 struct Photo {
@@ -197,6 +206,19 @@ impl Photo {
             source: st(&v["dateSource"]),
         }
     }
+}
+fn same_selection<'a>(selected:&HashSet<String>,ids:impl Iterator<Item=&'a str>)->bool {
+    if selected.is_empty() {return false;}
+    let done=ids.collect::<HashSet<_>>();
+    done.len()==selected.len() && selected.iter().all(|id|done.contains(id.as_str()))
+}
+#[test]
+fn only_the_completed_batch_can_end_selection(){
+    let ids=HashSet::from(["a".to_string(),"b".to_string()]);
+    assert!(same_selection(&ids,["b","a"].into_iter()));
+    assert!(!same_selection(&ids,["a","a"].into_iter()));
+    assert!(!same_selection(&ids,["a"].into_iter()));
+    assert!(!same_selection(&ids,["a","c"].into_iter()));
 }
 fn filter_group(word: &str) -> usize {
     match word {
@@ -340,6 +362,7 @@ struct LayoutData {
 }
 #[derive(Default)]
 struct Dialog {
+    field_focused: bool,
     editor: work::Editor,
     cross: Value,
     phone_tab: usize,
@@ -376,6 +399,7 @@ struct App {
     hidden: HashSet<String>,
     previous_pages: Option<HashSet<String>>,
     aurora: bool,
+    frost: bool,
     searching: bool,
     mode: Mode,
     album: String,
@@ -385,16 +409,28 @@ struct App {
     rank: Option<std::sync::Arc<Vec<String>>>,
     person: String,
     singles: bool,
+    people_log: bool,
     groups: Value,
     trash: Value,
     phone: Value,
     status: Value,
     backup: Value,
     host: String,
+    arrival:Option<(String,String,usize,Instant)>,
+    undo_person:Option<(Value,Instant)>,
+    undo_request:bool,
+    returning_photo:Option<(String,String,Instant)>,
+    flow: motion::Reflow,
+    filter_fade:Option<(Instant,Vec<(String,Rect)>)>,
     layout: LayoutData,
     selecting: bool,
+    batch_favorite: bool,
     anchor_pick: Option<String>,
     selection: HashSet<String>,
+    zoom_motion: Option<viewer::ZoomMotion>,
+    picking_people: bool,
+    picked_people: Vec<String>,
+    album_aliases: HashMap<String,String>,
     sort: usize,
     density: f32,
     layouts: [mosaic::Style; 2],
@@ -430,6 +466,7 @@ struct App {
     movie_full: bool,
     movie_volume: f32,
     details: bool,
+    clean_view: bool,
     nav: navigation::Navigation,
     tour: usize,
     saved: Option<guide::Saved>,
@@ -500,15 +537,21 @@ impl App {
             ),
             TextureOptions::LINEAR,
         );
+        let frost_preview=benchmark && std::env::args().any(|s|s=="--frost");
         let mut a = Self {
             brand,
             light_field:aurora::texture(c),
             hidden:navigation::read_hidden(&pref["hiddenPages"]),
             previous_pages:None,
-            aurora:!flag(&pref["classic"]),
+            aurora:!(benchmark && std::env::args().any(|s|s=="--classic")) && !flag(&pref["classic"]) && !flag(&pref["frost"]) && !frost_preview,
+            frost:flag(&pref["frost"]) || frost_preview,
             searching: false,
             client,
-            images: Images::new(c.clone()),
+            images: {
+                let mut images=Images::new(c.clone());
+                images.mask_docs=pref["maskDocuments"].as_bool().unwrap_or(true);
+                images
+            },
             photos: vec![],
             index: Default::default(),
             docs: Default::default(),
@@ -532,16 +575,24 @@ impl App {
             rank: None,
             person: empty(),
             singles: false,
+            people_log: false,
             groups: Value::Null,
             trash: Value::Null,
             phone: Value::Null,
             status: Value::Null,
             backup: Value::Null,
             host: empty(),
+            arrival:None,undo_person:None,undo_request:false,returning_photo:None,
+            flow: Default::default(),filter_fade:None,
             layout: Default::default(),
             selecting: false,
+            batch_favorite: false,
             anchor_pick: None,
             selection: Default::default(),
+            zoom_motion: None,
+            picking_people: false,
+            picked_people: vec![],
+            album_aliases: serde_json::from_value(pref["albumAliases"].clone()).unwrap_or_default(),
             sort: n(&pref["sort"]).min(2),
             album_width: pref["albumWidth"]
                 .as_f64()
@@ -550,7 +601,7 @@ impl App {
             collapsed: flag(&pref["collapsed"]),
             layouts: ["timelineLayout","albumLayout"].map(|key| mosaic::Style::read(&pref[key])),
             fit_tiles: flag(&pref["fitTiles"]),
-            density: pref["density"].as_f64().unwrap_or(180.).clamp(115., 320.) as f32,
+            density: pref["density"].as_f64().unwrap_or(155.).clamp(115., 320.) as f32,
             theme: n(&pref["theme"]).min(2),
             inside: flag(&pref["inside"]),
             dialog: Default::default(),
@@ -580,6 +631,7 @@ impl App {
             movie_full: false,
             movie_volume: pref["movieVolume"].as_f64().unwrap_or(0.70).clamp(0.,1.) as f32,
             details: false,
+            clean_view: false,
             nav: Default::default(),
             tour: 0,
             saved: None,
@@ -592,8 +644,10 @@ impl App {
     }
     fn appearance(&mut self, c: &Context) {
         Self::palette(c, self.aurora, self.theme);
+        frost::style(c,self.frost);
     }
     fn palette(c:&Context, aurora:bool, theme:usize) {
+        c.data_mut(|d|d.insert_temp(Id::new("aurora-mode"),aurora));
         c.all_styles_mut(|s| {
             let v = &mut s.visuals;
             let dark = v.dark_mode;
@@ -625,8 +679,8 @@ impl App {
                 (false, true) => Color32::from_rgb(137,219,208),
                 (false, false) => Color32::from_rgb(32,106,99),
             };
-            v.window_fill = if dark && aurora {
-                Color32::from_rgb(22,27,52)
+            v.window_fill = if aurora {
+                if dark {Color32::from_rgb(29,34,68)} else {Color32::from_rgb(242,243,255)}
             } else if dark {
                 Color32::from_rgb(30, 37, 42)
             } else {
@@ -642,9 +696,12 @@ impl App {
             };
             v.window_stroke = Stroke::new(1_f32, main);
             v.window_shadow.color = Color32::from_black_alpha(if dark { 65 } else { 22 });
-            v.popup_shadow.color = v.window_shadow.color;
+            v.popup_shadow=Shadow::NONE;
+            v.indent_has_left_vline=false;
             v.window_corner_radius = 19.into();
             v.menu_corner_radius = 15.into();
+            v.widgets.noninteractive.bg_fill = main;
+            v.widgets.noninteractive.weak_bg_fill = main;
             v.widgets.noninteractive.fg_stroke.color = fg;
             v.widgets.noninteractive.bg_stroke.color = main;
             for w in [
@@ -700,7 +757,7 @@ impl App {
     }
     fn save_settings(&self) {
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"timelineLayout":self.layouts[0].key(),"albumLayout":self.layouts[1].key(),"fitTiles":self.fit_tiles,"hiddenPages":self.hidden,"classic":!self.aurora,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
+            let _=fs::write(prefs(),json!({"albumAliases":self.album_aliases,"timelineLayout":self.layouts[0].key(),"albumLayout":self.layouts[1].key(),"fitTiles":self.fit_tiles,"maskDocuments":self.images.mask_docs,"hiddenPages":self.hidden,"classic":!self.aurora,"frost":self.frost,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {
@@ -726,6 +783,7 @@ impl App {
         }
         self.favorites = arr(&v["favorites"]).iter().map(st).collect();
         self.docs = arr(&v["documents"]).iter().map(st).collect();
+        self.images.documents.clone_from(&self.docs);
         self.images.enhanced = v["enhanced"].as_object().into_iter().flatten()
             .filter_map(|(k,t)| t.as_str().map(|s| (k.clone(),s.to_owned()))).collect();
         self.images.versions = self.photos.iter().map(|p| (p.id.clone(), p.version.clone())).collect();
@@ -784,6 +842,9 @@ impl App {
             && (self.mode != People || !self.person.is_empty())
     }
     fn rebuild(&mut self) {
+        self.picking_people=false;
+        self.picked_people.clear();
+        self.filter_fade=None;
         let query = self.search.to_lowercase();
         let today = day();
         let terms = search_terms(&query, &today);
@@ -801,7 +862,7 @@ impl App {
                 && (self.mode != Docs || self.docs.contains(&p.id))
                 && self.work.matches(p, &self.favorites)
                 && terms.iter().all(|term| term.matches(p, &self.favorites)
-                    || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s)))
+                    || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s) || self.album_alias(&p.album).to_lowercase().contains(*s)))
         };
         self.filtered = if self.mode == Assistant {
             self.assistant.indices(&self.index)
@@ -841,7 +902,10 @@ impl App {
     }
     fn reset_navigation(&mut self,m:Mode){
         self.work.clear_scope();
+        self.arrival=None;
+        self.returning_photo=None;
         self.mode = m;
+        self.people_log=false;
         self.searching = false;
         self.folder.clear();
         self.album.clear();
@@ -856,10 +920,11 @@ impl App {
             self.client.get("trash")
         }
     }
-    fn toggle_favorites(&mut self, ids: Vec<String>) {
+    fn toggle_favorites(&mut self, ids: Vec<String>,batch:bool) {
         if ids.is_empty() || self.tour != 0 || !self.busy.is_empty() { return; }
         let value = ids.iter().any(|key| !self.favorites.contains(key));
         self.post("favorites", json!({"ids":ids, "value":value}));
+        self.batch_favorite=batch && self.busy=="favorites";
     }
     fn post(&mut self, k: &str, mut b: Value) {
         if self.busy.is_empty() {
@@ -869,7 +934,7 @@ impl App {
                 b["versions"] = row_versions(&self.trash, "trashId", "trashVersion");
             } else if k == "cross-review" && b["action"] == "remove" {
                 b["versions"] = row_versions(&self.dialog.cross["items"], "key", "version");
-            } else if matches!(k, "studio" | "favorites" | "move" | "delete" | "person-sample" | "person-correct") {
+            } else if matches!(k, "studio" | "favorites" | "rename" | "move" | "delete" | "person-sample" | "person-correct") {
                 b["versions"] = selected_versions(&self.images.versions, &b);
             }
             if b["versions"].is_object() {
@@ -886,6 +951,7 @@ impl App {
             let route=if k=="studio" && b["action"]=="edit" && self.dialog.kind=="标签与备注" {
                 "annotation"
             } else {k};
+            if k=="person-correct"{self.undo_request=flag(&b["undo"]);}
             self.busy = route.into();
             self.client.post(route, b);
         }
@@ -900,6 +966,7 @@ impl App {
             if busy {
                 self.busy.clear()
             }
+            let batch_favorite=busy && op=="favorites" && std::mem::take(&mut self.batch_favorite);
             let v = match res {
                 Ok(v) => v,
                 Err(err) => {
@@ -914,7 +981,7 @@ impl App {
                     if self.ready || busy {
                         self.say(err)
                     }
-                    if busy && matches!(op.as_str(), "move" | "delete" | "restore" | "cross-review" | "person-sample" | "person-correct" | "person-name") {
+                    if busy && matches!(op.as_str(), "rename" | "move" | "delete" | "restore" | "cross-review" | "person-sample" | "person-correct" | "person-name") {
                         self.close_view();
                         self.dialog = Default::default();
                         self.selection.clear();
@@ -927,7 +994,7 @@ impl App {
             };
             match op.as_str() {
                 "cross-review" => {
-                    if self.dialog.kind == "跨设备删除同步" {
+                    if self.dialog.kind == "相册管理" && self.dialog.option==4 {
                         self.dialog.cross = v;
                         self.dialog.targets.clear();
                         self.dialog.confirm = false;
@@ -958,7 +1025,12 @@ impl App {
                     }
                     self.status = v
                 }
-                "trash" if self.dialog.kind != "恢复文件" => self.trash = v,
+                "trash" if self.dialog.kind != "恢复文件" => {
+                    self.trash=v;
+                    if let Some(items)=self.trash.as_array_mut(){
+                        items.sort_by(|a,b|b["deletedAt"].as_str().cmp(&a["deletedAt"].as_str()));
+                    }
+                },
                 "backup-status" => self.backup = v,
                 "phone" => {
                     if flag(&self.phone["running"]) && !flag(&v["running"]) {
@@ -974,6 +1046,10 @@ impl App {
                     self.phone = v
                 }
                 "people" => {
+                    if self.groups["revision"]!=v["revision"] && !self.picked_people.is_empty(){
+                        self.picked_people.clear();
+                        self.say("人物分组已更新，请重新选择");
+                    }
                     self.groups = v;
                     if !self.person.is_empty() && !self.selecting && self.view.is_none() && self.compare.is_none() && self.slides.is_none() {
                         self.rebuild()
@@ -984,6 +1060,10 @@ impl App {
                     for id in arr(&v["ids"]).iter().map(st) {
                         if added { self.favorites.insert(id); } else { self.favorites.remove(&id); }
                     }
+                    if batch_favorite && self.selecting && self.view.is_none() && self.compare.is_none()
+                        && self.slides.is_none() && same_selection(&self.selection,arr(&v["ids"]).iter().filter_map(Value::as_str)) {
+                        self.finish_selection();
+                    }
                     // Keep an open comparison or viewer stable until the user leaves.
                     if self.revision == v["previous"] {
                         self.revision = v["revision"].clone();
@@ -991,8 +1071,10 @@ impl App {
                     if self.favorite_filter() && self.view.is_none() && self.compare.is_none() && self.slides.is_none() {
                         self.rebuild();
                     }
-                    self.say(if added {"已加入个人收藏"} else {"已取消收藏"});
-                    self.until = Instant::now() + Duration::from_millis(1050);
+                    if self.view.is_none() || arr(&v["ids"]).len()>1 {
+                        self.say(if added {"已收藏"} else {"已取消收藏"});
+                        self.until = Instant::now() + Duration::from_millis(950);
+                    }
                 }
                 "annotation" => self.annotation_saved(v),
                 "studio" => self.work_response(v),
@@ -1015,8 +1097,10 @@ impl App {
                     self.show_original = false;
                     self.images.clear_large();
                     self.images.retry();
-                    self.zoom = 1.;
-                    self.pan = Vec2::ZERO;
+                    if v["action"] == "save" {
+                        self.zoom = 1.;
+                        self.pan = Vec2::ZERO;
+                    }
                     c.request_repaint();
                 }
                 "guide-video" => self.say("已打开演示视频"),
@@ -1031,14 +1115,14 @@ impl App {
                     self.say("正在检查新文件");
                     self.revision = Value::Null
                 }
-                "move" | "delete" | "restore" => {
+                "rename" | "move" | "delete" | "restore" => {
                     self.close_view();
                     self.dialog = Default::default();
                     self.selection.clear();
                     self.selecting = false;
                     self.client.get("library");
                     self.client.get("trash");
-                    self.say(format!("已处理 {} 项", arr(&v["completed"]).len()))
+                    if op=="rename"{self.say("✓ 已保存文件名")}else{self.say(format!("已处理 {} 项", arr(&v["completed"]).len()))}
                 }
                 "person-name" | "person-sample" | "person-correct" => {
                     if flag(&v["confirm"]) {
@@ -1056,6 +1140,9 @@ impl App {
                             self.person = id.to_owned();
                         }
                     } else if op == "person-correct" {
+                        if std::mem::take(&mut self.undo_request) && self.mode==People && motion::enabled(){
+                            self.returning_photo=restored_member(&self.groups,&v).map(|(gid,id)|(gid,id,Instant::now()));
+                        }
                         self.groups = v
                     }
                     if !self.person.is_empty() && self.group().is_none() {
@@ -1063,7 +1150,12 @@ impl App {
                     }
                     self.client.get("people");
                     self.rebuild();
-                    self.say("人物资料已更新，原文件未移动")
+                    self.undo_person=None;
+                    if op=="person-correct" && flag(&self.groups["canUndo"]) && !self.groups["revision"].is_null(){
+                        self.until=Instant::now();
+                        self.undo_person=Some((self.groups["revision"].clone(),Instant::now()));
+                    }else{self.say("人物资料已更新，原文件未移动")}
+
                 }
                 _ => {}
             }
@@ -1131,6 +1223,7 @@ impl eframe::App for App {
         self.assistant_tick(c);
         self.images.update(c);
         self.draw_navigable(c);
+        motion::show_hint(c);
         self.images.finish_frame();
         if let Some(mut run) = self.bench.take() {
             run.step(self, c);
@@ -1286,4 +1379,28 @@ mod version_tests {
         images.versions.insert("a".into(),"2".into());
         assert_ne!(first,images.versioned("a"));
     }
+}
+
+// Compare confirmed membership only. A rename, failed undo, or missing
+// binding must never animate an arbitrary photo into somebody's group.
+fn restored_member(before:&Value,after:&Value)->Option<(String,String)>{
+    let old:HashMap<_,_>=arr(&before["groups"]).iter().filter_map(|g|Some((g["id"].as_str()?,g))).collect();
+    for group in arr(&after["groups"]){
+        let Some(gid)=group["id"].as_str() else{continue};
+        let previous=old.get(gid).map(|g|arr(&g["ids"])).unwrap_or_default();
+        if previous.len()>=arr(&group["ids"]).len(){continue}
+        let known:HashSet<_>=previous.iter().filter_map(Value::as_str).collect();
+        if let Some(id)=arr(&group["ids"]).iter().filter_map(Value::as_str).find(|id|!known.contains(id)){
+            return Some((gid.into(),id.into()))
+        }
+    }
+    None
+}
+#[test]
+fn undo_animation_only_uses_returned_members(){
+    let old=json!({"groups":[{"id":"p","ids":["a"]}]});
+    let new=json!({"groups":[{"id":"p","ids":["a","b"]}]});
+    assert_eq!(restored_member(&old,&new),Some(("p".into(),"b".into())));
+    assert_eq!(restored_member(&new,&old),None);
+    assert_eq!(restored_member(&old,&old),None);
 }
