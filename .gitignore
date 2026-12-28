@@ -145,3 +145,4 @@ devices.json
 !/本地相册/手机端/tests/TileLayoutTest.java
 !/本地相册/手机端/tests/UpdateResumeTest.java
 !/本地相册/手机端/tests/DocumentSelectionTest.java
+!/本地相册/手机端/tests/StickyDateTest.java

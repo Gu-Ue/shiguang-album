@@ -1157,7 +1157,7 @@ public class Main extends Activity {
   progress.setOnClickListener(v->{taskExpanded=!taskExpanded;note(taskLabel);((Motion.Task)progress).expand();});
   FrameLayout stack=new FrameLayout(this);stack.setMotionEventSplittingEnabled(false);add(deck.timeline,stack,-1,0,1,0);
   if(grid==null)grid=new PinchGrid();
-  grid.setClipToPadding(false);grid.setForeground(new Mist(dp(34)));grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
+  grid.setClipToPadding(false);grid.setForeground(new Mist());grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
   // MonthRail overlays the list and only intercepts its handle while visible.
   grid.setVerticalScrollBarEnabled(false);grid.setPadding(0,selection.active?0:dp(34),0,dp(2)+dockInset);
   colButton.setContentDescription(GridScale.title(cols)+"，调整网格");if(grid.getAdapter()!=adapter)grid.setAdapter(adapter);
@@ -1173,7 +1173,9 @@ public class Main extends Activity {
   emptyScroll.setPadding(0,dp(32),0,dp(82));emptyScroll.addView(message);stack.addView(emptyScroll);grid.setEmptyView(emptyScroll);
   pinned=new FrameLayout(this);
   pinned.setClickable(true);pinned.setVisibility(View.GONE);
-  pinned.setClipToPadding(false);pinned.setPadding(dp(4),0,dp(4),dp(14));
+  pinned.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+   if(b-t!=ob-ot||r-l!=or-ol)pinDay();
+  });
   FrameLayout.LayoutParams dateParams=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP);
   dateParams.topMargin=dp(32);stack.addView(pinned,dateParams);
   months=new MonthRail(this,stack);
@@ -1405,11 +1407,9 @@ public class Main extends Activity {
   }
   @Override protected void dispatchDraw(Canvas canvas){
    int save=canvas.save();
-   // Clip moving rows under the summary without painting a solid strip over the theme.
-   if(!selection.active){
-    int top=photoHeader&&pinned.getVisibility()==VISIBLE?headerFadeEnd():dp(32);
-    canvas.clipRect(0,top,getWidth(),getHeight());
-   }
+   // Clip the rows before zooming, including the original heading behind its pinned copy.
+   int top=visibleRowsTop();
+   if(top>0)canvas.clipRect(0,getScrollY()+top,getWidth(),getScrollY()+getHeight());
    if(zoomFactor!=1)canvas.scale(zoomFactor,zoomFactor,focusX,focusY);
    super.dispatchDraw(canvas);
    long elapsed=SystemClock.uptimeMillis()-signalTime;
@@ -1753,9 +1753,7 @@ public class Main extends Activity {
  int dockInset;
  boolean featuredGrid,photoHeader;
  int headerIndex=-1;
- // Rows and the sticky date scrim must meet at the end of the same fade.
  static final int HEADER_FADE_DP=12;
- int headerFadeEnd(){return dp(32)+dp(HEADER_FADE_DP);}
  // A compact two-photo backdrop is independent of the scrolling list.
  // Only reuse in-memory thumbnails. Never request originals or unmask IDs.
  final class HeaderPhotos extends Drawable{
@@ -1905,7 +1903,7 @@ public class Main extends Activity {
       &&MeasureSpec.getSize(w)>=dp(340)&&MeasureSpec.getSize(h)>dp(480);
     boolean cover=floating&&chosenLayout()==Mosaic.GRID&&cols==3&&MeasureSpec.getSize(w)/cols>=dp(112);
     updateCover(floating,cover);
-    int overlap=selection.active?0:dp(32);
+    int overlap=summaryInset();
     ((LinearLayout.LayoutParams)strip.getLayoutParams()).bottomMargin=-overlap;
     if(floating)syncHeaderPhotos();
     ((FrameLayout.LayoutParams)pinned.getLayoutParams()).topMargin=overlap;
@@ -1915,27 +1913,15 @@ public class Main extends Activity {
    super.onMeasure(w,h);
   }
  }
- // Two narrow, cached gradients. No layer, backdrop blur or frame timer.
+ // The timeline background continues through the date. Only the bottom dock needs a fade.
  final class Mist extends Drawable{
-  final int depth;
-  final GradientDrawable bottom,date;
-  Mist(int size){
-   depth=size;
+  final GradientDrawable bottom;
+  Mist(){
    int clear=bg&0xffffff;
-   date=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{bg,clear|0xda000000,clear|0xc8000000,clear|0xb0000000,clear});
    bottom=new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,new int[]{clear|0xb0000000,clear|0x58000000,clear});
   }
   @Override public void draw(Canvas c){
    Rect b=getBounds();
-   if(photoHeader&&getCallback()==grid){
-    if(pinned.getVisibility()==View.VISIBLE){
-     int y=b.top+headerFadeEnd();
-     date.setBounds(b.left,y,b.right,b.top+dp(32)+pinned.getHeight());date.draw(c);
-    }
-   }else if(depth>0&&getCallback()==grid&&pinned!=null&&pinned.getVisibility()==View.VISIBLE){
-    int y=b.top+(selection.active?0:grid.getPaddingTop());
-    date.setBounds(b.left,y,b.right,y+pinned.getHeight());date.draw(c);
-   }
    if(dockInset>0){
     bottom.setBounds(b.left,b.bottom-dockInset,b.right,b.bottom);bottom.draw(c);
    }
@@ -1959,7 +1945,7 @@ public class Main extends Activity {
    super(Main.this);faces=portraits;pref=faces?"peopleColumns":"albumColumns";
    choice=vault.pref.getInt(pref,0);
    setTag("directory");setVerticalScrollBarEnabled(false);setClipToPadding(false);
-   setForeground(new Mist(0));
+   setForeground(new Mist());
   }
   void attach(LinearLayout body){
    if(faces)control=directoryAction(body,"grid","人物排列",this::picker);
@@ -2444,16 +2430,28 @@ public class Main extends Activity {
    deck.timeline.invalidate();
   }
  }
+ int summaryInset(){return selection.active?0:dp(32);}
+ int visibleRowsTop(){
+  int top=summaryInset();
+  if(pinned!=null&&pinned.getVisibility()==View.VISIBLE)
+   top+=Math.max(0,pinned.getHeight()+Math.round(pinned.getTranslationY()));
+  return top;
+ }
+ // Later days include extra space above the text. Hand off at the text baseline,
+ // not the start of that space, so neither heading jumps as the next day arrives.
+ int dateAnchor(View row){return row.getTop()+row.getPaddingTop()-dp(6);}
+ final Rect dateClip=new Rect();
  void pinDay(){
   if(pinned==null)return;
   int first=grid.getFirstVisiblePosition();
   List<GridAdapter.DayRow> rows=adapter.rows;
   int start=0;
   if(photoHeader)syncHeaderPhotos();
-  while(start+1<grid.getChildCount()&&grid.getChildAt(start).getBottom()<=(selection.active?0:dp(32)))start++;
+  int inset=summaryInset();
+  while(start+1<grid.getChildCount()&&grid.getChildAt(start).getBottom()<=inset)start++;
   first+=start;
   if(tab==4||first<0||first>=rows.size()||grid.getChildCount()==0||
-     rows.get(first).heading&&grid.getChildAt(start).getTop()>=(selection.active?0:dp(32))){
+     rows.get(first).heading&&dateAnchor(grid.getChildAt(start))>=inset){
    pinned.setVisibility(View.GONE);return;
   }
   int header=rows.get(first).header;
@@ -2461,15 +2459,29 @@ public class Main extends Activity {
   if(pinnedIndex!=header){
    pinnedIndex=header;
    LinearLayout v=(LinearLayout)adapter.getView(header,pinned.getChildAt(0),grid);
-   v.setPadding(dp(12),dp(6),dp(GridScale.compact(cols)?28:20),dp(8));
+   v.setPadding(v.getPaddingLeft(),dp(6),v.getPaddingRight(),v.getPaddingBottom());
    if(v.getParent()==null)pinned.addView(v,new FrameLayout.LayoutParams(-1,-2));
   }
   pinned.setVisibility(View.VISIBLE);
+  // ListView can publish its first scroll while the parent is already laying out.
+  // In that pass the previously GONE sibling has skipped measurement.
+  if(pinned.getMeasuredHeight()==0&&grid.getWidth()>0){
+   pinned.measure(View.MeasureSpec.makeMeasureSpec(grid.getWidth(),View.MeasureSpec.EXACTLY),
+     View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+  }
   int shift=0;
   for(int j=1;start+j<grid.getChildCount()&&first+j<rows.size();j++){
-   if(rows.get(first+j).heading){shift=Math.min(0,grid.getChildAt(start+j).getTop()-(selection.active?0:dp(32))-pinned.getHeight()+dp(14));break;}
+   if(rows.get(first+j).heading){
+    shift=Math.min(0,dateAnchor(grid.getChildAt(start+j))-inset-pinned.getMeasuredHeight());break;
+   }
   }
+  // Finish fading within the top padding, before the departing glyphs get cut in half.
+  int padding=pinned.getChildAt(0).getPaddingTop();
+  pinned.setAlpha(shift==0?1f:Math.max(0f,1f+shift/(float)Math.max(1,padding)));
   pinned.setTranslationY(shift);
+  // The outgoing date can slide under the summary, but never paint over its controls.
+  if(shift<0)dateClip.set(0,-shift,pinned.getMeasuredWidth(),pinned.getMeasuredHeight());
+  pinned.setClipBounds(shift<0?dateClip:null);
  }
  // Reuse the same preview across grid, film strip and adjacent viewer pages.
  // No ImageView operations run on workers. Stale subscribers are pruned before IO.
