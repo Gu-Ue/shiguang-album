@@ -8,23 +8,23 @@ import android.provider.OpenableColumns;
 import java.io.*;
 import java.util.UUID;
 
-/** Grant a read-only URI to a single exported JPEG. No access to the gallery. */
+/** Grants are per-file and read-only. Never expose a gallery path. */
 public final class ShareFile extends ContentProvider {
  static final String AUTH="org.shiguang.album.export";
  public boolean onCreate(){return true;}
  private File resolve(Uri uri){
   String name=uri.getLastPathSegment();
-  if(!AUTH.equals(uri.getAuthority())||uri.getPathSegments().size()!=1||name==null||!name.matches("[a-f0-9-]{36}\\.jpg"))
+  if(!AUTH.equals(uri.getAuthority())||uri.getPathSegments().size()!=1||name==null||!name.matches("[a-f0-9-]{36}\\.(jpg|apk)"))
    throw new IllegalArgumentException();
-  File file=new File(new File(getContext().getCacheDir(),"outgoing"),name);
-  if(!file.isFile()||System.currentTimeMillis()-file.lastModified()>3600000)throw new IllegalArgumentException();
+  File file=new File(name.endsWith(".apk")?AppUpdate.folder(getContext()):new File(getContext().getCacheDir(),"outgoing"),name);
+  if(!AppUpdate.fresh(file))throw new IllegalArgumentException();
   return file;
  }
- public String getType(Uri uri){return "image/jpeg";}
+ public String getType(Uri uri){return resolve(uri).getName().endsWith(".apk")?AppUpdate.MIME:"image/jpeg";}
  public Cursor query(Uri uri,String[] columns,String selection,String[] args,String sort){
   File f=resolve(uri);
   MatrixCursor c=new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE});
-  c.addRow(new Object[]{"时光分享.jpg",f.length()});return c;
+  c.addRow(new Object[]{f.getName().endsWith(".apk")?"时光相册.apk":"时光分享.jpg",f.length()});return c;
  }
  public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
   if(!"r".equals(mode))throw new FileNotFoundException();

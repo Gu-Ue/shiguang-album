@@ -10,7 +10,7 @@ final class GridScale {
  static boolean compact(int count){return count>=8;}
  static int precision(int count){return count>=16?4:compact(count)?7:10;}
  static String title(int count){
-  return count+" 列"+(count>=16?"  ·  年度总览":compact(count)?"  ·  月度总览":"");
+  return count+" 列"+(count>=16?"    年度总览":compact(count)?"    月度总览":"");
  }
  static int choose(int initial,int current,float from,float span){
   if(from<=0||span<=0||!Float.isFinite(span)||!Float.isFinite(from))return current;

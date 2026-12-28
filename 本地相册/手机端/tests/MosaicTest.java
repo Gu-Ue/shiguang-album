@@ -140,4 +140,15 @@ public class MosaicTest {
    visible(target);
   }
  }
+ @Test public void monthFloatHidesAndDoesNotBlockGrid(){
+  layout(); MonthRail r=m.months;
+  assertTrue(r.offsets.size()>3);assertFalse(r.revealed);
+  android.view.MotionEvent e=android.view.MotionEvent.obtain(1,1,0,r.getWidth()-8,r.y(3),0);
+  assertFalse(r.onTouchEvent(e));r.scroll(true);assertTrue(r.revealed);
+  assertTrue(r.onTouchEvent(e));assertEquals(3,r.index);
+  e.setAction(3);r.onTouchEvent(e);e.recycle();
+  assertFalse(r.sliding);Shadows.shadowOf(Looper.getMainLooper()).idleFor(1200,TimeUnit.MILLISECONDS);
+  assertFalse(r.revealed);
+  r.scroll(true);r.reset();assertFalse(r.revealed);
+ }
 }

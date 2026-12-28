@@ -1,7 +1,7 @@
 package org.shiguang.album;
 
 import android.app.Dialog;
-import android.graphics.Bitmap;
+import android.graphics.*;
 import android.graphics.BitmapFactory;
 import android.util.Base64;
 import android.view.*;
@@ -17,7 +17,69 @@ final class Enhancement {
  final TextView note;
  final LinearLayout modes,actions;
  final ProgressBar progress;
- final ImageView photo;
+ final Comparison photo;
+ final class Comparison extends ImageView {
+  final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+  final Rect src=new Rect();final RectF dst=new RectF();
+  float split=.5f,down;boolean dragged;
+  int tilesDone=-1;
+  Comparison(){super(m);}
+  @Override protected void onDraw(Canvas c){
+   if(pair==null){
+    super.onDraw(c);
+    if(tilesDone<0||getDrawable()==null||m.shielded(item))return;
+    dst.set(getDrawable().getBounds());getImageMatrix().mapRect(dst);
+    float w=dst.width()/4,h=dst.height()/4;
+    if(w<=0||h<=0)return;
+    int save=c.save();c.translate(getPaddingLeft(),getPaddingTop());c.clipRect(dst);
+    for(int j=0;j<16;j++){
+     float x=dst.left+j%4*w,y=dst.top+j/4*h;
+     ink.setColor(j<tilesDone?0x04000000:0x73000000);c.drawRect(x,y,x+w,y+h,ink);
+     ink.setStyle(Paint.Style.STROKE);ink.setStrokeWidth(m.dp(1));
+     ink.setColor(0x55ffffff);c.drawRect(x,y,x+w,y+h,ink);
+     ink.setStyle(Paint.Style.FILL);
+    }
+    if(tilesDone<16){
+     float x=dst.left+tilesDone%4*w,y=dst.top+tilesDone/4*h;
+     ink.setStyle(Paint.Style.STROKE);ink.setStrokeWidth(m.dp(2));ink.setColor(m.green);
+     c.drawRect(x+1,y+1,x+w-1,y+h-1,ink);ink.setStyle(Paint.Style.FILL);
+    }
+    c.restoreToCount(save);return;
+   }
+   int w=pair.getWidth()/2,h=pair.getHeight();
+   float z=Math.min((float)getWidth()/w,(float)getHeight()/h);
+   float dx=(getWidth()-z*w)/2,dy=(getHeight()-z*h)/2;
+   dst.set(dx,dy,dx+z*w,dy+z*h);ink.setColor(Color.WHITE);
+   float x=dx+split*w*z;
+   for(int k=0;k<2;k++){
+    int save=c.save();c.clipRect(k==0?dx:x,dy,k==0?x:dst.right,dst.bottom);
+    src.set(k*w,0,(k+1)*w,h);c.drawBitmap(pair,src,dst,ink);c.restoreToCount(save);
+   }
+   if(split>0&&split<1){
+    ink.setStrokeWidth(m.dp(2));c.drawLine(x,dy,x,dst.bottom,ink);
+    ink.setColor(0xcf182831);c.drawCircle(x,dst.centerY(),m.dp(19),ink);
+    ink.setColor(Color.WHITE);ink.setTextAlign(Paint.Align.CENTER);ink.setTextSize(m.dp(17));
+    float y=dst.centerY(),step=m.dp(4);
+    ink.setStrokeWidth(m.dp(2));ink.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+    for(int dir=-1;dir<=1;dir+=2){
+     c.drawLine(x+dir*step,y-step,x+dir*step*2,y,ink);
+     c.drawLine(x+dir*step*2,y,x+dir*step,y+step,ink);
+    }
+   }
+  }
+  @Override public boolean onTouchEvent(MotionEvent e){
+   if(pair==null||dst.width()<=0)return super.onTouchEvent(e);
+   switch(e.getActionMasked()){
+    case MotionEvent.ACTION_DOWN:down=e.getX();dragged=false;return true;
+    case MotionEvent.ACTION_MOVE:
+     if(Math.abs(e.getX()-down)>m.dp(4))dragged=true;
+     if(dragged){split=Math.max(.02f,Math.min(.98f,(e.getX()-dst.left)/dst.width()));invalidate();}
+     return true;
+    case MotionEvent.ACTION_UP:if(!dragged)performClick();return true;
+    default:return true;
+   }
+  }
+ }
  final String pref;
  String job,mode="strong";
  int generation;
@@ -27,7 +89,7 @@ final class Enhancement {
   this.m=m;this.item=item;
   pref="enhance."+item.key();
   dialog=new Dialog(m,android.R.style.Theme_Material_NoActionBar);
-  LinearLayout page=m.row(true);page.setBackgroundColor(m.bg);m.pad(page,16,10);
+  LinearLayout page=m.row(true);m.pageSurface(page);m.pad(page,16,10);
   LinearLayout top=m.row(false);top.setGravity(Gravity.CENTER_VERTICAL);
   m.add(top,m.text("画质增强",22,m.fg,true),0,-2,1,0);
   top.addView(m.button("关闭",false,dialog::dismiss));
@@ -38,7 +100,7 @@ final class Enhancement {
   progress.setMax(100);progress.setVisibility(View.GONE);
   progress.setProgressTintList(android.content.res.ColorStateList.valueOf(m.green));
   page.addView(progress,-1,m.dp(6));
-  photo=new ImageView(m);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+  photo=new Comparison();photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
   photo.setContentDescription("原图预览");
   m.add(page,photo,-1,0,1,2);
   modes=m.row(false);page.addView(modes,-1,-2);
@@ -70,7 +132,7 @@ final class Enhancement {
  }
  void choose(){
   pending=false;pair=null;job="";m.vault.pref.edit().remove(pref).apply();
-  progress.setVisibility(View.GONE);photo.setImageDrawable(null);actions.removeAllViews();choices();
+  progress.setVisibility(View.GONE);photo.tilesDone=-1;photo.setImageDrawable(null);actions.removeAllViews();choices();
   int g=++generation;
   button(actions,"开始预览",true,()->{
    job=UUID.randomUUID().toString().replace("-","");
@@ -126,16 +188,17 @@ final class Enhancement {
   if(state.equals("running")){
    JSONObject p=r.optJSONObject("progress");
    int total=p==null?0:p.optInt("total"),pct=total==0?0:Math.min(99,p.optInt("done")*100/total);
-   progress.setVisibility(View.VISIBLE);progress.setIndeterminate(total==0);progress.setProgress(pct);
-   note.setText((total==0?"电脑正在处理":pct+"%")+(p!=null&&!p.isNull("eta")?" · 约剩 "+Math.max(1,Math.round(p.optDouble("eta")))+" 秒":" · 正在估算时间")+"\n关闭后可从同一张照片继续。");
+   photo.tilesDone=total>0?Math.max(0,(int)Math.min(16L,16L*p.optInt("done")/total)):-1;photo.invalidate();
+   progress.setVisibility(View.VISIBLE);progress.setIndeterminate(total==0);progress.setProgress(pct,Motion.enabled()&&total>0);
+   note.setText((total==0?"电脑正在处理":pct+"%")+(p!=null&&!p.isNull("eta")?"    约剩 "+Math.max(1,Math.round(p.optDouble("eta")))+" 秒":"    正在估算时间")+"\n关闭后可从同一张照片继续。");
    button(actions,"取消处理",false,()->send("cancel"));
    int g=generation;
    m.handler.postDelayed(()->{if(generation==g&&dialog.isShowing())send("status");},650);
   }else if(state.equals("ready")&&result!=null){
-   pair=result;display(true);
+   pair=result;display(true);photo.split=.5f;photo.setContentDescription("拖动分隔线对比");photo.invalidate();
    String method=r.optString("method");
    String label=method.equals("archive")?"旧照保真":method.equals("strong")?"C 细节加强":method.equals("balanced")?"B 自然增强":r.optString("message");
-   note.setText(label+" · 点图切换对比\n保存完整 2 倍图到电脑，原图保留。增强版未纳入备份。");
+   note.setText(label+"，拖动分隔线或点图切换\n保存完整 2 倍图到电脑，原图保留。增强版未纳入备份。");
    button(actions,"放弃预览",false,()->send("cancel"));
    button(actions,"确认保存到电脑",true,()->send("save"));
   }else if(state.equals("saved")){
@@ -145,7 +208,7 @@ final class Enhancement {
     if(m.viewer!=null&&m.sequence!=null&&m.sequence.get(m.at)==item){
      m.nextEnhanced=true;m.action.setEnabled(true);m.action.setText("查看增强版");
      m.enhanceButton.setVisibility(View.GONE);
-     m.message("增强版已存电脑 · 更新预览后同步缩略图");
+     m.message("增强版已存电脑，更新预览后可见");
     }
    }catch(Exception ignored){m.toast("请更新预览查看增强版");}
    dialog.dismiss();
@@ -156,12 +219,13 @@ final class Enhancement {
  }
  void display(boolean enhanced){
   if(pair==null)return;
-  int half=pair.getWidth()/2;
-  photo.setImageBitmap(Bitmap.createBitmap(pair,enhanced?half:0,0,half,pair.getHeight()));
+  photo.split=enhanced?0:1;
+  photo.invalidate();
   photo.setContentDescription(enhanced?"增强版":"普通放大");
   photo.setOnClickListener(v->display(!enhanced));
   modes.removeAllViews();
   button(modes,"普通放大",!enhanced,()->display(false));
   button(modes,"增强版",enhanced,()->display(true));
+  button(modes,"对比",false,()->{photo.split=.5f;photo.setContentDescription("拖动分隔线对比");photo.invalidate();});
  }
 }

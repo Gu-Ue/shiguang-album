@@ -11,8 +11,8 @@ PC = """album_batch app assistant_connections assistant_selection assistant_desk
 fidelity scenery scenery_gpu scenery_model scenery_worker scenery_preview scenery_saved scenery_mobile
 insights organizer_history people phone_control places recovery studio trash_cleanup
 visual_search wireless standby 一键同步 相册备份""".split()
-PHONE = "audit bridge build compact documents previews".split()
-JAVA = """Enhancement AlbumAssistant AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
+PHONE = "app_release audit bridge build compact documents previews".split()
+JAVA = """AlbumMotion AppUpdate Feedback Frost Ui Enhancement AlbumAssistant AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
 HomeDeck HomeSwipe KeepSelection Main MonthRail Mosaic Motion NavIcon PageMotion PhotoFilter
 PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wake Wireless""".split()
 FILES = (
@@ -20,7 +20,7 @@ FILES = (
     + ["使用手册.md", "index.html", "studio.html", "import-phone.ps1", "桌面端/album.ico", "桌面端/album.png"]
     + ["手机端/" + name + ".py" for name in PHONE]
     + ["手机端/src/" + name + ".java" for name in JAVA]
-    + ["手机端/AndroidManifest.xml", "手机端/res/drawable-nodpi/aurora.png",
+    + ["手机端/keep.pro", "手机端/AndroidManifest.xml", "手机端/res/drawable-nodpi/aurora.png",
        "手机端/res/drawable/mark.xml", "手机端/res/values/styles.xml",
        "手机端/res/values-night/styles.xml"]
 )

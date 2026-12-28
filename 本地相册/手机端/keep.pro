@@ -1,0 +1,9 @@
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable,Exceptions,Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keep class org.shiguang.album.Main { *; }
+-keep class org.shiguang.album.ShareFile { *; }
+-keepclasseswithmembers class * { native <methods>; }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+-keepclassmembers enum * { *; }
+-printusage build/removed.txt
+-printmapping build/mapping.txt

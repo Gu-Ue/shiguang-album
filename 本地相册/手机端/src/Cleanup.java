@@ -17,16 +17,19 @@ final class Cleanup extends Dialog {
  Cleanup(Main a,Space task){
   super(a,a.albumTheme());
   m=a;t=task;
-  LinearLayout root=m.row(true);root.setBackgroundColor(m.bg);m.pad(root,12,8);
+  LinearLayout root=m.row(true);m.pageSurface(root);m.pad(root,12,8);
   LinearLayout bar=m.row(false);root.addView(bar);
-  TextView back=btn("‹ 返回",this::dismiss),rulesButton=btn("排除规则",this::rules);
+  TextView back=btn("",this::dismiss),rulesButton=btn("排除规则",this::rules);
+  back.setContentDescription("返回");Ui.symbol(m,back,"back");
   TextView title=m.text("清理范围",18,m.fg,true);title.setGravity(Gravity.CENTER);
   int side=Math.round(rulesButton.getPaint().measureText("排除规则"))+m.dp(20);
   if(2*side+title.getPaint().measureText("清理范围")+m.dp(38)>m.getResources().getDisplayMetrics().widthPixels){
    rulesButton.setText("规则");rulesButton.setContentDescription("排除规则");
-   side=Math.round(back.getPaint().measureText("‹ 返回"))+m.dp(22);
+   side=Math.round(rulesButton.getPaint().measureText("规则"))+m.dp(22);
   }
-  m.add(bar,back,side,-2,0,1);m.add(bar,title,0,-2,1,1);m.add(bar,rulesButton,side,-2,0,1);
+  FrameLayout nav=new FrameLayout(m);
+  nav.addView(back,new FrameLayout.LayoutParams(m.dp(44),m.dp(44),Gravity.START|Gravity.CENTER_VERTICAL));
+  m.add(bar,nav,side,-2,0,1);m.add(bar,title,0,-2,1,1);m.add(bar,rulesButton,side,-2,0,1);
   // Scroll filters with the files so they cannot consume the whole list in landscape.
   LinearLayout filters=m.row(true);
   LinearLayout filterCard=Prompt.group(m,filters);
@@ -52,7 +55,7 @@ final class Cleanup extends Dialog {
   m.add(tabs,btn("批量选择",this::batch),compact?0:-2,-2,compact?1:0,3);
   summary=m.text("",14,m.green,true);m.pad(summary,5,9);filters.addView(summary);
   list=new ListView(m);list.addHeaderView(filters,null,false);list.setAdapter(adapter);
-  list.setDivider(new android.graphics.drawable.ColorDrawable(m.line));list.setDividerHeight(m.dp(1));
+  list.setDivider(null);list.setDividerHeight(0);
   m.add(root,list,-1,0,1,0);
   list.setOnItemClickListener((p,v,i,id)->{
    Space.Entry a1=(Space.Entry)p.getItemAtPosition(i);if(a1==null)return;
@@ -111,7 +114,7 @@ final class Cleanup extends Dialog {
   return kind==0||(kind==1&&!a.video)||(kind==2&&a.video);
  }
  void refresh(){
-  left.setText(start.isEmpty()?"开始日期":start);right.setText(end.isEmpty()?"结束日期":end);type.setText(kinds[kind]+" ▾");
+  left.setText(start.isEmpty()?"开始日期":start);right.setText(end.isEmpty()?"结束日期":end);type.setText(kinds[kind]);Ui.end(m,type,"down");
   picked.clear();rows.clear();for(Space.Entry a:t.candidates)if(includes(a))rows.add(a);
   list.setSelection(0);update();
  }
@@ -123,7 +126,7 @@ final class Cleanup extends Dialog {
  }
  void update(){
   long n=0;for(Space.Entry a:picked)n+=a.size;
-  summary.setText(rows.isEmpty()?"此范围没有可选项目":rows.size()+" 项可选   ·   长按保留原件");
+  summary.setText(rows.isEmpty()?"此范围没有可选项目":rows.size()+" 项可选    长按保留原件");
   total.setText("已选 "+picked.size()+" 项"+(n>0?"\n"+amount(n):""));
   next.setEnabled(n>0);next.setAlpha(n>0?1f:.4f);adapter.notifyDataSetChanged();
  }
@@ -136,18 +139,18 @@ final class Cleanup extends Dialog {
    LinearLayout line=(LinearLayout)old;
    if(line==null){
     line=m.row(false);m.pad(line,3,7);
-    ImageView iv=new ImageView(m);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);iv.setBackground(m.fill(m.placeholder,12));iv.setClipToOutline(true);m.add(line,iv,m.dp(68),m.dp(68),0,2);
+    ImageView iv=new Main.Thumbnail(m);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);iv.setBackground(m.fill(m.placeholder,12));iv.setClipToOutline(true);m.add(line,iv,m.dp(68),m.dp(68),0,2);
     LinearLayout mid=m.row(true);m.add(line,mid,0,-2,1,6);
     TextView name=m.text("",15,m.fg,true);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);mid.addView(name);
     TextView meta=m.text("",14,m.muted,false);mid.addView(meta);
     m.add(line,m.text("",23,m.green,true),-2,-2,0,4);
    }
    Space.Entry a=rows.get(i);Vault.Item x=a.item;ImageView iv=(ImageView)line.getChildAt(0);iv.setTag(x.key());
-   iv.setImageBitmap(m.fallback(x.key()));
+   m.guard(iv,x);iv.setImageBitmap(m.fallback(x.key()));
    m.requestPreview(x,false,()->isShowing()&&x.key().equals(iv.getTag()),iv::setImageBitmap);
    LinearLayout mid=(LinearLayout)line.getChildAt(1);
    ((TextView)mid.getChildAt(0)).setText(a.name);
-   ((TextView)mid.getChildAt(1)).setText(a.day+"  ·  "+(a.video?"视频":"照片")+"\n"+amount(a.size));
+   ((TextView)mid.getChildAt(1)).setText(a.day+"    "+(a.video?"视频":"照片")+"\n"+amount(a.size));
    boolean on=picked.contains(a);((TextView)line.getChildAt(2)).setText(on?"✓":"○");
    line.setBackgroundColor(on?m.pale:m.bg);return line;
   }

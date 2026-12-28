@@ -8,6 +8,7 @@ import org.json.*;
 /** Persist additions before networking. A stale phone never replaces the desktop's list. */
 final class Books {
  final Main m;
+ TextView badge;
  final Vault v;
  private static final String LOCAL="books.pending", DESKTOP="books.desktop", LAST="books.synced";
  Books(Main owner){m=owner;v=m.vault;}
@@ -36,7 +37,7 @@ final class Books {
  String status(){
   int n=read(LOCAL).length();
   String last=v.pref.getString(LAST,"");
-  return (n>0?n+" 本待同步  ·  ":"")+(last.isEmpty()?"连接电脑后可同步相册":"上次同步 "+last);
+  return (n>0?n+" 本待同步    ":"")+(last.isEmpty()?"连接电脑即可同步":"上次同步 "+last);
  }
  void save(String title,List<String> ids){
   try{
@@ -51,10 +52,19 @@ final class Books {
     if(!v.pref.edit().putString(LOCAL,queue.toString()).commit())throw new IOException();
    }
    if(m.selection.active)m.stopSelection();
+   if(!ids.isEmpty())fly(ids.get(0),title,ids.size());
    m.deck.invalidatePage(1);
    m.toast("已保存到「"+title+"」"+(m.online?"":"，等待连接电脑"));
    if(m.online)request(false);
   }catch(Exception e){m.toast("相册保存失败，请检查剩余空间");}
+ }
+ void fly(String id,String title,int count){
+  if(!Motion.enabled()||!m.root.isShown())return;
+  Vault.Item first=null;
+  for(Vault.Item item:v.list)if(item.id.equals(id)){first=item;break;}
+  if(first==null)return;
+  String shortName=title.codePointCount(0,title.length())>7?title.substring(0,title.offsetByCodePoints(0,6))+"…":title;
+  Feedback.show(m,m.root,Feedback.BOOK,false,shortName,count,first);
  }
  void create(List<String> ids){
   EditText name=new EditText(m);m.styleInput(name,"相册名称");name.setSingleLine();
@@ -67,20 +77,28 @@ final class Books {
   if(ids.isEmpty()){m.toast("请先选择照片");return;}
   List<String> names=new ArrayList<>(all().keySet());
   names.add(0,"＋ 新建相册");
-  new Prompt(m).setTitle("加入相册 · "+ids.size()+" 项").setItems(names.toArray(new String[0]),(d,i)->{
+  new Prompt(m).setTitle("加入相册    "+ids.size()+" 项").setItems(names.toArray(new String[0]),(d,i)->{
    if(i==0)create(ids);else save(names.get(i),ids);
   }).setNegativeButton("取消",null).show();
  }
  void request(boolean manual){
-  if(manual)m.toast("正在同步相册…");
+  if(manual){
+   if(badge!=null){Motion.capsule(badge,"正在同步相册…",180);badge.setTextColor(m.green);Motion.rise(badge,m.dp(6),180);}
+   else m.toast("正在同步相册…");
+  }
   m.jobs.execute(()->{
    String message;
    try{if(v.token().isEmpty())throw new IOException("请先连接电脑");
     if(manual)v.autoConnect();
     message=exchange(null);
-   }catch(Exception ex){message="本机记录已保留，连接电脑后重试";}
+   }catch(Exception ex){message=v.token().isEmpty()?"请先连接电脑":"同步中断，修改已留在本机";}
    final String result=message;
-   if(manual)m.ui(()->m.toast(result));
+   if(manual)m.ui(()->{
+    if(badge!=null&&badge.isShown()){
+     Motion.capsule(badge,result,180);
+    }
+    m.toast(result);
+   });
   });
  }
  void refresh(String job){
@@ -111,6 +129,6 @@ final class Books {
   }
   m.ui(()->m.deck.invalidatePage(1));
   if(read(LOCAL).length()>0)return "已取回电脑相册。请在电脑「连接手机 → Wi-Fi 备份」允许同步相册";
-  return "相册已同步 · "+all().size()+" 本";
+  return "相册已同步    "+all().size()+" 本";
  }
 }

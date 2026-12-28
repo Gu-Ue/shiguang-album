@@ -10,6 +10,7 @@ final class HomeDeck extends FrameLayout {
  final LinearLayout timeline;
  final View[] pages=new View[HomeSwipe.ORDER.length];
  AlbumAssistant assistant;
+ Main.AlbumDirectory albums;
  final int[] rows=new int[pages.length], tops=new int[pages.length];
  final boolean[] stale=new boolean[pages.length];
  Main.GridAnchor timelineAnchor;
@@ -62,6 +63,13 @@ final class HomeDeck extends FrameLayout {
   }
   View old=pages[i];
   if(old!=null&&!stale[i])return;
+  if(i==1&&albums!=null&&old==albums.body&&albums.reusable()){
+   stale[i]=false;
+   albums.reload();
+   albums.notifyDataSetChanged();
+   albums.list.setSelectionFromTop(rows[i],tops[i]);
+   return;
+  }
   String term="";
   if(old!=null){
    EditText input=old.findViewWithTag("query");
@@ -70,10 +78,15 @@ final class HomeDeck extends FrameLayout {
   }
   stale[i]=false;
   if(i==HomeSwipe.AI&&assistant==null)assistant=new AlbumAssistant(m,"resume",new java.util.ArrayList<>());
-  View v=i==HomeSwipe.AI?assistant.body:i==1?m.albumHome():i==2?m.peopleHome():m.managementHome();
+  if(i==1)albums=m.new AlbumDirectory();
+  View v=i==HomeSwipe.AI?assistant.body:i==1?albums.body:i==2?m.peopleHome():m.managementHome();
   pages[i]=v;addView(v);
   EditText input=v.findViewWithTag("query");
-  if(input!=null&&!term.isEmpty())input.setText(term);
+  if(input!=null&&!term.isEmpty()){
+   ((View)input.getParent()).setVisibility(VISIBLE);input.setText(term);
+   View toggle=v.findViewWithTag("toggleSearch");
+   toggle.setContentDescription("收起搜索");toggle.setBackground(m.touchSurface(m.pale,22));
+  }
   GridView grid=v.findViewWithTag("directory");
   if(grid!=null&&(rows[i]!=0||tops[i]!=0)){
    int first=rows[i],offset=tops[i];
@@ -84,6 +97,7 @@ final class HomeDeck extends FrameLayout {
  void showOnly(View v){
   for(int j=0;j<getChildCount();j++){
    View child=getChildAt(j);
+   if(child.getTag()==m.movement)continue;
    child.setTranslationX(0);child.setVisibility(child==v?VISIBLE:GONE);
   }
  }
@@ -106,6 +120,8 @@ final class HomeDeck extends FrameLayout {
   m.renderedSlot=-1;
  }
  void open(int i){
+  if(i==1&&detail==1)m.movement.unfold(true);else m.movement.stopUnfold();
+  m.movement.expandDock();
   if(i<0||i>=pages.length||(!m.visiblePage(i)&&i!=4))return;
   if(settle!=null)settle.end();
   if(next>=0)finish(false);
@@ -157,7 +173,9 @@ final class HomeDeck extends FrameLayout {
   if(e.getPointerCount()>1||m.selection.active||action==MotionEvent.ACTION_CANCEL)candidate=false;
   if(candidate&&action==MotionEvent.ACTION_MOVE){
    float dx=e.getX()-x,dy=Math.abs(e.getY()-y);
-   if(dy>slop&&dy*1.5f>=Math.abs(dx))candidate=false;
+   // A diagonal start over a settings row belongs to the vertical scroller.
+   if(slot==4&&dy>slop*.55f&&Math.abs(dx)<dy*2.2f)candidate=false;
+   else if(dy>slop&&dy*1.5f>=Math.abs(dx))candidate=false;
    else if(Math.abs(dx)>slop&&Math.abs(dx)>dy*1.5f){
     int i=HomeSwipe.target(slot,dx,m.homePages);candidate=false;
     if(i<0||i>=pages.length)return false;

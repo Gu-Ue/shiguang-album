@@ -104,12 +104,22 @@ final class Vault {
  File small(Item x){return new File(folder,x.displayKey+".jpg");}
  // The private JPEG files are replaced atomically. Only the shared offline
  // pack descriptor needs the same lock as open().
- static class Scratch {
-  byte[] data=new byte[32768];
-  final byte[] pixels=new byte[TileStore.SLOT];
-  final ByteBuffer buffer=ByteBuffer.wrap(pixels);
+ static class PreviewBuffer {
+  byte[] data;
   int length;
   boolean packed;
+  byte[] bytes(int n)throws IOException{
+   if(n<1||n>2000000)throw new IOException("预览大小无效");
+   length=n;
+   if(n>131072)return new byte[n];
+   if(data==null||n>data.length)data=new byte[n];
+   return data;
+  }
+ }
+ static class Scratch extends PreviewBuffer {
+  Scratch(){data=new byte[32768];}
+  final byte[] pixels=new byte[TileStore.SLOT];
+  final ByteBuffer buffer=ByteBuffer.wrap(pixels);
   private int[] colors;
   private boolean direct=true;
   // Some decoders supply ARGB even for opaque JPEGs. Fall back to converting
@@ -139,13 +149,7 @@ final class Vault {
    if(!write)b.setPixels(colors,0,w,0,0,w,h);
    return stride*h;
   }
-  byte[] bytes(int n)throws IOException{
-   if(n<1||n>2000000)throw new IOException("预览大小无效");
-   length=n;
-   if(n>131072)return new byte[n];
-   if(n>data.length)data=new byte[n];
-   return data;
-  }
+
  }
  private static final ThreadLocal<Scratch> scratch=ThreadLocal.withInitial(Scratch::new);
  private static TileStore store;
@@ -156,7 +160,7 @@ final class Vault {
   }
  }
  void closeTiles(){synchronized(Vault.class){if(store!=null)store.close();}}
- private byte[] previewBytes(Item x,Scratch work)throws Exception{
+ private byte[] previewBytes(Item x,PreviewBuffer work)throws Exception{
   File f=small(x);
   if(work!=null)work.packed=false;
   if(packed.isEmpty()||f.isFile()){
@@ -320,7 +324,7 @@ final class Vault {
    if(version!=null&&!x.video&&x.key().equals(x.tag+"-"+version))available.add(x.id);
   }
   List<String> result=new ArrayList<>();
-  result.add(offline?"相似照片 · 上次结果":"相似照片");
+  result.add(offline?"相似照片（上次结果）":"相似照片");
   for(String id:expected.keySet())if(available.contains(id))result.add(id);
   if(!offline)try{saveScene(file,data);}catch(IOException ignored){}
   return result;
@@ -405,6 +409,11 @@ final class Vault {
   int n=c.getResponseCode();
   if(n!=((start>=0)?206:200)){
    c.disconnect();
+   if(path.startsWith("app-update/")){
+    if(n==404)throw new IOException("电脑端尚未提供应用更新，请重启新版电脑相册");
+    if(n==409)throw new IOException("安装包已更新，请重新检查");
+    if(n==503)throw new IOException("电脑上的安装包不可用，请重新生成");
+   }
    if(path.startsWith("compat/")){
     if(n==413||n==504)throw new IOException("视频较大或转换超时，请在电脑上播放");
     if(n==429)throw new IOException("电脑正在转换其他视频，请稍后再试");
@@ -487,9 +496,8 @@ final class Vault {
   try(FileOutputStream out=new FileOutputStream(tmp)){out.write(b);}
   if(!tmp.renameTo(f))throw new IOException("空间不足，未保存");
  }
- boolean validPreview(byte[] data){
-  int n=data.length;
-  if(n<4||data[n-2]!=(byte)255||data[n-1]!=(byte)217)return false;
+ static boolean validPreview(byte[] data,int n){
+  if(n<4||n>data.length||data[n-2]!=(byte)255||data[n-1]!=(byte)217)return false;
   BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
   BitmapFactory.decodeByteArray(data,0,n,opt);
   return opt.outWidth>0&&opt.outHeight>0;
@@ -499,9 +507,14 @@ final class Vault {
   List<Item> next=parse(new String(meta,"UTF-8"));
   if(next.isEmpty()&&!list.isEmpty())throw new IOException("电脑目录为空，请重新扫描");
   List<String> need=new ArrayList<>();
+  // Only the current file length is valid when reusing the sync buffer.
+  PreviewBuffer check=new PreviewBuffer();
   for(Item x:next){
    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-   try{if(validPreview(blob(x)))continue;}catch(Exception ignored){}
+   try{
+    byte[] bytes=previewBytes(x,check);
+    if(validPreview(bytes,check.length))continue;
+   }catch(Exception ignored){}
    need.add(x.displayKey);
   }
   for(int i=0;i<need.size();i+=32){
@@ -513,10 +526,12 @@ final class Vault {
     while((entry=z.getNextEntry())!=null){
      if(!seen.add(entry.getName())||!slice.contains(entry.getName())||entry.getSize()<1||entry.getSize()>2000000)throw new IOException("预览格式不正确");
      byte[] data=new byte[(int)entry.getSize()];new DataInputStream(z).readFully(data);
-     if(!validPreview(data))throw new IOException("预览损坏，请重新同步");
+     if(!validPreview(data,data.length))throw new IOException("预览损坏，请重新同步");
      save(new File(folder,entry.getName()+".jpg"),data);
+     if(seen.size()%8==0&&seen.size()<slice.size())progress.report(i+seen.size(),need.size());
     }
     if(seen.size()!=slice.size())throw new IOException("部分预览未生成，请重试同步");
+    progress.report(i+slice.size(),need.size());
    }
   }
   save(catalog,meta);list=next;

@@ -27,22 +27,18 @@ final class Prompt extends AlertDialog.Builder {
   box.setClickable(true);box.setFocusable(true);box.setGravity(Gravity.CENTER_VERTICAL);
   box.setButtonDrawable(new Drawable(){
    final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
-   final Path tick=new Path();
-   {tick.moveTo(10,16);tick.lineTo(14,20);tick.lineTo(22,12);
-    pen.setStrokeCap(Paint.Cap.ROUND);pen.setStrokeJoin(Paint.Join.ROUND);pen.setStrokeWidth(2);}
-   @Override public int getIntrinsicWidth(){return m.dp(32);}
+   @Override public int getIntrinsicWidth(){return m.dp(44);}
    @Override public int getIntrinsicHeight(){return m.dp(32);}
    @Override public boolean isStateful(){return true;}
    @Override protected boolean onStateChange(int[] state){invalidateSelf();return true;}
    @Override public void draw(Canvas c){
-    android.graphics.Rect b=getBounds();c.save();c.translate(b.left,b.top);c.scale(b.width()/32f,b.height()/32f);
+    android.graphics.Rect b=getBounds();c.save();c.translate(b.left,b.top);c.scale(b.width()/44f,b.height()/32f);
     boolean on=box.isChecked();
-    pen.setColor(on?m.green:m.muted);pen.setAlpha(box.isEnabled()?255:102);
-    pen.setStyle(on?Paint.Style.FILL:Paint.Style.STROKE);
-    if(on){
-     c.drawRoundRect(7,7,25,25,2,2,pen);pen.setStyle(Paint.Style.STROKE);
-     pen.setColor(m.accentInk);c.drawPath(tick,pen);
-    }else c.drawRoundRect(8,8,24,24,1,1,pen);
+    pen.setColor(on?m.green:m.muted);
+    pen.setAlpha(box.isEnabled()?(on?255:100):72);
+    c.drawRoundRect(2,5,40,27,11,11,pen);
+    pen.setColor(on?m.accentInk:m.surface);
+    c.drawCircle(on?29:13,16,8,pen);
     c.restore();
    }
    @Override public void setAlpha(int a){}
@@ -57,7 +53,7 @@ final class Prompt extends AlertDialog.Builder {
  // Related settings share one inset surface. The dialog footer stays outside the scroll view.
  static LinearLayout group(Main m,LinearLayout parent){
   LinearLayout box=m.row(true);
-  box.setBackground(m.fill(m.bg,16));m.pad(box,12,6);
+  box.setBackground(m.fill(Ui.tint(m,m.night?20:12),16));m.pad(box,12,6);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
   lp.topMargin=m.dp(10);parent.addView(box,lp);return box;
  }
@@ -66,9 +62,8 @@ final class Prompt extends AlertDialog.Builder {
   text.setLineSpacing(m.dp(3),1);m.pad(text,2,5);parent.addView(text,-1,-2);
   return text;
  }
- static void divider(Main m,LinearLayout parent){
-  View rule=new View(m);rule.setBackgroundColor(m.line);
-  parent.addView(rule,-1,Math.max(1,m.dp(1)));
+ static void groupGap(Main m,LinearLayout parent){
+  parent.addView(new android.widget.Space(m),-1,m.dp(6));
  }
  private static ColorStateList tint(Main m,int on,int off){
   return new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{android.R.attr.state_checked},{}},
@@ -147,7 +142,7 @@ final class Prompt extends AlertDialog.Builder {
   }
   if(v instanceof CheckBox){
    CheckBox box=(CheckBox)v;
-   box.setButtonTintList(tint(m,m.green,m.muted));
+   if(box.getButtonDrawable()==null)box.setButtonTintList(tint(m,m.green,m.muted));
    box.setTextColor(m.fg);box.setMinHeight(m.dp(46));box.setTextSize(15);
    box.setPaddingRelative(m.dp(5),m.dp(6),m.dp(4),m.dp(6));
   }
@@ -174,7 +169,7 @@ final class Prompt extends AlertDialog.Builder {
  @Override public AlertDialog create(){
   AlertDialog d=super.create();
   Window window=d.getWindow();
-  GradientDrawable card=m.fill(m.surface,24);card.setStroke(Math.max(1,m.dp(1)),m.line);
+  GradientDrawable card=Ui.panel(m,24);
   window.setBackgroundDrawable(new InsetDrawable(card,m.dp(10)));
   window.setDimAmount(m.night?.52f:.34f);
   d.create();
@@ -184,7 +179,7 @@ final class Prompt extends AlertDialog.Builder {
   ListView list=d.getListView();
   if(list!=null){
    list.setPadding(list.getPaddingLeft(),m.dp(5),list.getPaddingRight(),m.dp(9));
-   list.setDivider(new ColorDrawable(m.line));list.setDividerHeight(Math.max(1,m.dp(1)));
+   list.setDivider(null);list.setDividerHeight(0);
    list.setVerticalFadingEdgeEnabled(true);list.setFadingEdgeLength(m.dp(9));
    list.setSelector(new RippleDrawable(ColorStateList.valueOf((m.green&0xffffff)|0x24000000),null,m.fill(m.white,12)));
    if(android.os.Build.VERSION.SDK_INT>=29)list.setVerticalScrollbarThumbDrawable(m.fill(m.muted,3));

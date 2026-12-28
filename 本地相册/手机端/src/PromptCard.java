@@ -38,8 +38,7 @@ final class PromptCard extends FrameLayout {
   card=m.row(true);
   card.setClickable(true);
   if(Build.VERSION.SDK_INT>=28)card.setAccessibilityPaneTitle(title);
-  GradientDrawable background=m.fill(m.surface,24);
-  background.setStroke(Math.max(1,m.dp(1)),m.line);
+  GradientDrawable background=Ui.panel(m,24);
   card.setBackground(background);
   card.setElevation(m.dp(6));
   LayoutParams frame=new LayoutParams(-1,-2,Gravity.CENTER);

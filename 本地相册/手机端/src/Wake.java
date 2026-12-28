@@ -17,7 +17,7 @@ final class Wake {
  Wake(Vault vault){this.vault=vault;}
 
  static boolean needed(String path){
-  return path.startsWith("media/")||path.startsWith("share-image/")||
+  return path.equals("app-update/check")||path.startsWith("media/")||path.startsWith("share-image/")||
     path.startsWith("similar/")||path.startsWith("find?")||path.startsWith("text?")||
     path.equals("verify/start-v2")||path.equals("catalog")||path.equals("upload-status")||path.equals("marks");
  }

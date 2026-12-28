@@ -29,7 +29,9 @@ def generate():
         scores=matrix@q
         # Include close matches and a small review set for each category.
         idx=np.argsort(-scores)
-        use=[j for n,j in enumerate(idx) if n<6 or (n<65 and scores[j]>scores.mean()+3.65*scores.std())]
+        # Same six mandatory candidates and strict cutoff, evaluated once per prompt.
+        cutoff=scores.mean()+3.65*scores.std() if len(idx)>6 else None
+        use=[j for n,j in enumerate(idx[:65]) if n<6 or scores[j]>cutoff]
         print(label,len(use),round(float(scores[idx[0]]),3),flush=True)
         selected.update(data[j][0] for j in use)
     checked={k for k,v in data}

@@ -226,6 +226,10 @@ class Handler(BaseHTTPRequestHandler):
         auth=self.headers.get('Authorization','')
         if self.headers.get('Origin') or not auth.startswith('Bearer ') or digest(auth[7:]) not in st.tokens:return self.reply(status=401)
         key=digest(auth[7:])
+        if self.path.startswith('/app-update/'):
+            if getattr(st,'sync_job',None):return self.reply(status=404)
+            import app_release
+            return app_release.serve(self, RELEASE, identity())
         if not hasattr(st,'sessions'):st.sessions=standby.Sessions()
         if self.path=='/wake/open':
             st.sessions.touch(key)

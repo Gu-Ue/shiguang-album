@@ -51,7 +51,7 @@ final class Wireless {
   try{
    try(OutputStream out=c.getOutputStream()){out.write(data,0,length);}
    int code=c.getResponseCode();
-   if(code!=200)throw new IOException(code==403?"电脑点「连接手机 → Wi-Fi 备份」开启接收":"传输未通过，稍后重试 · "+code);
+   if(code!=200)throw new IOException(code==403?"电脑点「连接手机 → Wi-Fi 备份」开启接收":"传输未通过，稍后重试，错误码 "+code);
    return new JSONObject(new String(Vault.read(c.getInputStream(),1000000),"UTF-8"));
   }finally{c.disconnect();}
  }
@@ -155,7 +155,7 @@ final class Wireless {
       }
       while(pos<x.size){
        check(host);
-       String label=(pos>0?"继续上传":"正在上传")+" · "+(pos*100/x.size)+"%  已校验 "+added+" 项";
+       String label=(pos>0?"继续上传":"正在上传")+"  "+(pos*100/x.size)+"%  已校验 "+added+" 项";
        m.ui(()->m.note(label));
        int n=(int)Math.min(buf.length,x.size-pos);
        in.readFully(buf,0,n);
@@ -221,7 +221,7 @@ final class Wireless {
    Prompt.line(m,body,"电脑可开启本次接收，或在「手机唤起」中授权本机发起备份。每次最长 30 分钟，仅前台 Wi-Fi 上传，保留手机原件。",m.muted,false);
    LinearLayout settings=Prompt.group(m,body);
    auto=option(settings,"wifi.auto","连接本地 Wi-Fi 后打开相册自动上传");
-   Prompt.divider(m,settings);
+   Prompt.groupGap(m,settings);
    shots=option(settings,"wifi.noShots","排除截屏");
    chat=option(settings,"wifi.noChat","排除微信图片");
    LinearLayout report=Prompt.group(m,body);

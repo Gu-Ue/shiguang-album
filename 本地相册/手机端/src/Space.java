@@ -113,8 +113,8 @@ final class Space {
   check();finished=android.os.SystemClock.elapsedRealtime();
   String stamp=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.CHINA).format(new Date());
   candidates.sort((a,b)->b.day.compareTo(a.day));
-  details="检查 "+entries.size()+" 项 · 已核实 "+candidates.size()+" 项\n未匹配 "+(entries.size()-candidates.size()-unread-missing)+" 项 · 读取失败 "+unread+" 项\n缺少预览 "+missing+" 项 · 电脑未校验 "+(total-hashes.length())+" 项"+(excluded.length()>0?"\n\n部分未匹配文件"+excluded:"");
-  return "可选 "+gb(pictures+movies)+"   ·   保留 "+protectedCount+" 项\n照片 "+photos+" 张    视频 "+videos+" 个\n"+stamp+"   ·   尚未删除";
+  details="检查 "+entries.size()+" 项    已核实 "+candidates.size()+" 项\n未匹配 "+(entries.size()-candidates.size()-unread-missing)+" 项    读取失败 "+unread+" 项\n缺少预览 "+missing+" 项    电脑未校验 "+(total-hashes.length())+" 项"+(excluded.length()>0?"\n\n部分未匹配文件"+excluded:"");
+  return "可选 "+gb(pictures+movies)+"    保留 "+protectedCount+" 项\n照片 "+photos+" 张    视频 "+videos+" 个\n"+stamp+"    尚未删除";
  }
  int protectedCount;
  String details;

@@ -11,4 +11,16 @@
  <item name="android:colorAccent">#AEBFFF</item>
  <item name="android:colorControlActivated">#AEBFFF</item>
 </style>
+<style name="AlbumFrost" parent="@style/Album">
+ <item name="android:colorAccent">#FFFFFF</item>
+ <item name="android:colorControlActivated">#FFFFFF</item>
+ <item name="android:statusBarColor">#212125</item>
+ <item name="android:navigationBarColor">#29282C</item>
+ <item name="android:windowBackground">#212125</item>
+ <item name="android:alertDialogTheme">@style/AlbumFrostAlert</item>
+</style>
+<style name="AlbumFrostAlert" parent="android:style/Theme.Material.Dialog.Alert">
+ <item name="android:colorAccent">#FFFFFF</item>
+ <item name="android:colorControlActivated">#FFFFFF</item>
+</style>
 </resources>

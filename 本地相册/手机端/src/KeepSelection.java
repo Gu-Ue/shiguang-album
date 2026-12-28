@@ -9,12 +9,18 @@ final class KeepSelection {
  void beginRange(String key){
   saved=new HashSet<>(selected);adding=!saved.contains(key);toggle(key);
  }
+ interface Changed { void accept(String tag,int delta); }
  void range(int start,int from,int to,java.util.function.IntFunction<String> key){
+  range(start,from,to,key,null);
+ }
+ void range(int start,int from,int to,java.util.function.IntFunction<String> key,Changed onChange){
   if(!active||saved==null)return;
   for(int i=Math.min(from,to);i<=Math.max(from,to);i++){
    String tag=key.apply(i);
    boolean inside=i>=Math.min(start,to)&&i<=Math.max(start,to);
-   if(inside?adding:saved.contains(tag))selected.add(tag);else selected.remove(tag);
+   boolean add=inside?adding:saved.contains(tag);
+   boolean changed=add?selected.add(tag):selected.remove(tag);
+   if(changed&&onChange!=null)onChange.accept(tag,add?1:-1);
   }
  }
  void finishRange(boolean cancel){
