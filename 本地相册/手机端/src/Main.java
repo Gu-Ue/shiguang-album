@@ -1405,10 +1405,14 @@ public class Main extends Activity {
    zoomFactor=PhotoMotion.clamp((span/startSpan)*cols/initialCols,.88f,1.14f);
    invalidate();
   }
+  @Override protected boolean drawChild(Canvas c,View child,long time){
+   // The pinned copy owns the text. Keep the photos underneath it.
+   if(child==pinnedSource&&pinned.getVisibility()==VISIBLE)return false;
+   return super.drawChild(c,child,time);
+  }
   @Override protected void dispatchDraw(Canvas canvas){
    int save=canvas.save();
-   // Clip the rows before zooming, including the original heading behind its pinned copy.
-   int top=visibleRowsTop();
+   int top=photoEdge();
    if(top>0)canvas.clipRect(0,getScrollY()+top,getWidth(),getScrollY()+getHeight());
    if(zoomFactor!=1)canvas.scale(zoomFactor,zoomFactor,focusX,focusY);
    super.dispatchDraw(canvas);
@@ -1913,15 +1917,28 @@ public class Main extends Activity {
    super.onMeasure(w,h);
   }
  }
- // The timeline background continues through the date. Only the bottom dock needs a fade.
+ // The fade and the scrolling photos share a single edge, independent of ListView padding.
  final class Mist extends Drawable{
-  final GradientDrawable bottom;
+  final GradientDrawable bottom,date;
   Mist(){
    int clear=bg&0xffffff;
+   date=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+    new int[]{bg,clear|0xda000000,clear|0xc8000000,clear|0xb0000000,clear});
    bottom=new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,new int[]{clear|0xb0000000,clear|0x58000000,clear});
   }
   @Override public void draw(Canvas c){
    Rect b=getBounds();
+   if(getCallback()==grid&&pinned!=null&&pinned.getVisibility()==View.VISIBLE){
+    // Fade the departing text independently. Keep the edge covered until the
+    // last photo leaves, shortening the gradient above the incoming date.
+    int shift=Math.round(pinned.getTranslationY());
+    int tail=Math.max(dp(6),dp(14)+shift);
+    int top=photoEdge(),end=summaryInset()+pinned.getHeight()+shift+tail;
+    if(end>top){
+     date.setBounds(b.left,b.top+top,b.right,b.top+end);
+     date.draw(c);
+    }
+   }
    if(dockInset>0){
     bottom.setBounds(b.left,b.bottom-dockInset,b.right,b.bottom);bottom.draw(c);
    }
@@ -2431,17 +2448,17 @@ public class Main extends Activity {
   }
  }
  int summaryInset(){return selection.active?0:dp(32);}
- int visibleRowsTop(){
-  int top=summaryInset();
-  if(pinned!=null&&pinned.getVisibility()==View.VISIBLE)
-   top+=Math.max(0,pinned.getHeight()+Math.round(pinned.getTranslationY()));
-  return top;
+ int photoEdge(){
+  boolean cover=photoHeader&&!selection.active&&pinned!=null&&pinned.getVisibility()==View.VISIBLE;
+  return summaryInset()+(cover?dp(HEADER_FADE_DP):0);
  }
+ View pinnedSource;
  // Later days include extra space above the text. Hand off at the text baseline,
  // not the start of that space, so neither heading jumps as the next day arrives.
  int dateAnchor(View row){return row.getTop()+row.getPaddingTop()-dp(6);}
  final Rect dateClip=new Rect();
  void pinDay(){
+  pinnedSource=null;
   if(pinned==null)return;
   int first=grid.getFirstVisiblePosition();
   List<GridAdapter.DayRow> rows=adapter.rows;
@@ -2456,6 +2473,7 @@ public class Main extends Activity {
   }
   int header=rows.get(first).header;
   if(header<0||header>=rows.size()||!rows.get(header).heading){pinned.setVisibility(View.GONE);return;}
+  if(first==header)pinnedSource=grid.getChildAt(start);
   if(pinnedIndex!=header){
    pinnedIndex=header;
    LinearLayout v=(LinearLayout)adapter.getView(header,pinned.getChildAt(0),grid);
