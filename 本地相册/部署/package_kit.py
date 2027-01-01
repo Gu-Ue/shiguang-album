@@ -14,7 +14,7 @@ visual_search wireless standby 一键同步 相册备份""".split()
 PHONE = "app_release audit bridge build compact documents previews".split()
 JAVA = """AppUpdate Feedback Frost Ui Enhancement AlbumAssistant AssistantDock AlbumLesson AlbumMotion AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
 HomeDeck HomeSwipe KeepSelection Main MonthRail Mosaic Motion NavIcon PageMotion PhotoFilter
-PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wake Wireless""".split()
+PhotoMotion Prompt PromptCard ShareFile Space TideOpening TileStore Tunnel Vault VersionKey Wake Wireless""".split()
 FILES = (
     [name + ".py" for name in PC]
     + ["使用手册.md", "index.html", "studio.html", "import-phone.ps1", "桌面端/album.ico", "桌面端/album.png"]
