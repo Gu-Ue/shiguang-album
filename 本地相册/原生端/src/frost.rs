@@ -80,12 +80,14 @@ fn light_field(dark:bool)->ColorImage{
     ColorImage::from_rgb([w as usize,h as usize],field.as_raw())
 }
 pub fn backdrop(c:&Context,dark:bool){
+    paint_field(c,dark,&c.layer_painter(LayerId::background()));
+}
+pub(super) fn paint_field(c:&Context,dark:bool,p:&Painter){
     let k=Id::new(("frost-light",dark));
     let texture=c.data(|d|d.get_temp::<TextureHandle>(k)).unwrap_or_else(||{
         let t=c.load_texture("frost",light_field(dark),TextureOptions::LINEAR);
         c.data_mut(|d|d.insert_temp(k,t.clone()));t
     });
-    let p=c.layer_painter(LayerId::background());
     let rect=c.screen_rect();
     let uv=Rect::from_min_max(Pos2::ZERO,pos2(1.,1.));
     p.image(texture.id(),rect,uv,Color32::WHITE);

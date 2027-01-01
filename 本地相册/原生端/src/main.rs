@@ -13,6 +13,7 @@ use io::*;
 mod bench;
 mod guide;
 mod placement;
+mod opening;
 mod navigation;
 mod compare;
 mod slides;
@@ -510,6 +511,8 @@ struct App {
     revision: Value,
     ready: bool,
     connecting_since: Instant,
+    opening: Option<opening::Opening>,
+    startup_transition: Option<placement::StartupTransition>,
     awaiting_library: bool,
     connection_failed: bool,
     guide_video: bool,
@@ -659,9 +662,18 @@ impl App {
                 .unwrap_or_default()
         };
         let client = Client::new(c.clone());
-        session();
         client.get("library");
-        Self::from_parts(c,hwnd,benchmark,pref,client,Images::new(c.clone()))
+        let mut app = Self::from_parts(c,hwnd,benchmark,pref,client,Images::new(c.clone()));
+        if !benchmark {
+            app.opening = Some(opening::Opening::new());
+            app.startup_transition = placement::StartupTransition::begin(hwnd);
+        }
+        if !benchmark && hwnd != 0 && flag(&geometry()["max"]) {
+            // Restore the real maximized state only after window creation.
+            // The normal rectangle was fitted to the target monitor in placement.
+            unsafe { ShowWindow(hwnd, 3); } // SW_MAXIMIZE
+        }
+        app
     }
     fn from_parts(c:&Context,hwnd:isize,benchmark:bool,pref:Value,client:Client,mut images:Images)->Self {
         let now = Instant::now();
@@ -706,6 +718,8 @@ impl App {
             revision: Value::Null,
             ready: false,
             connecting_since: now,
+            opening: None,
+            startup_transition: None,
             awaiting_library: true,
             connection_failed: false,
             guide_video: false,
@@ -1486,6 +1500,13 @@ impl eframe::App for App {
         self.receive(c);
         self.assistant_tick(c);
         self.images.update(c);
+        if self.startup_transition.is_some() {
+            if self.connecting_since.elapsed() >= Duration::from_millis(500) {
+                self.startup_transition = None;
+            } else {
+                c.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         self.draw_navigable(c);
         motion::show_hint(c);
         self.images.finish_frame();
@@ -1546,6 +1567,9 @@ fn gallery() {
         }
 
     }
+    // Start once, after the existing-window check. Let the backend load
+    // alongside graphics and fonts, without delaying the first frame.
+    session();
     if let Ok(bytes) = fs::read(base().join("桌面端/album.ico")) {
         if let Ok(ic) = eframe::icon_data::from_png_bytes(&bytes) {
             viewport = viewport.with_icon(ic)

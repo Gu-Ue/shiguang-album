@@ -955,27 +955,29 @@ impl App {
                         vec2(u.available_width() - 128., 34.),
                         Sense::click_and_drag(),
                     );
-                    let icon =
-                        Rect::from_center_size(r.left_center() + vec2(33., 5.), Vec2::splat(21.));
-                    if self.aurora {
-                        aurora::spark(u.painter(),icon.center()-vec2(1.,0.),9.,if dark {Color32::from_rgb(129,218,255)}else{Color32::from_rgb(78,70,197)});
-                        aurora::spark(u.painter(),icon.center()+vec2(7.,-6.),3.4,if dark{Color32::from_rgb(248,167,255)}else{Color32::from_rgb(154,66,208)});
-                    }else{u.painter().image(
-                        self.brand.id(),
-                        icon,
-                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                        Color32::WHITE,
-                    );}
-                    u.painter().text(
-                        r.left_center() + vec2(54., 5.),
-                        Align2::LEFT_CENTER,
-                        "时光相册", heading(16.), u.visuals().text_color(),
-                    );
-                    if self.view.is_none() && self.slides.is_none() && self.tour==0 {
-                        let toggle=u.interact(icon.expand(6.),Id::new("toggle sidebar"),Sense::click())
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(if self.collapsed {"展开侧栏"} else {"收起侧栏"});
-                        if toggle.clicked(){self.collapsed=!self.collapsed;self.save_settings();}
+                    if self.ready || self.opening.is_none() {
+                        let icon =
+                            Rect::from_center_size(r.left_center() + vec2(33., 5.), Vec2::splat(21.));
+                        if self.aurora {
+                            aurora::spark(u.painter(),icon.center()-vec2(1.,0.),9.,if dark {Color32::from_rgb(129,218,255)}else{Color32::from_rgb(78,70,197)});
+                            aurora::spark(u.painter(),icon.center()+vec2(7.,-6.),3.4,if dark{Color32::from_rgb(248,167,255)}else{Color32::from_rgb(154,66,208)});
+                        }else{u.painter().image(
+                            self.brand.id(),
+                            icon,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );}
+                        u.painter().text(
+                            r.left_center() + vec2(54., 5.),
+                            Align2::LEFT_CENTER,
+                            "时光相册", heading(16.), u.visuals().text_color(),
+                        );
+                        if self.view.is_none() && self.slides.is_none() && self.tour==0 {
+                            let toggle=u.interact(icon.expand(6.),Id::new("toggle sidebar"),Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(if self.collapsed {"展开侧栏"} else {"收起侧栏"});
+                            if toggle.clicked(){self.collapsed=!self.collapsed;self.save_settings();}
+                        }
                     }
                     if res.double_clicked() {
                         c.send_viewport_cmd(ViewportCommand::Maximized(!maxim))
@@ -986,6 +988,7 @@ impl App {
                 });
             });
         }
+        if self.opening(c, bg, dark) { return; }
         // An interrupted hold owns this press until release. Otherwise the
         // same press can immediately lift the tile again or toggle selection.
         let (pressed,down,released,focused)=c.input(|i|(

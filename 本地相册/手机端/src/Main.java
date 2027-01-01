@@ -1045,13 +1045,15 @@ public class Main extends Activity {
   return e.getMessage()!=null?e.getMessage():"读取失败，请重试";
  }
  void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
+ TideOpening opening;
  public void onCreate(Bundle b){
   applySkin();
   super.onCreate(b);
   BrowseState savedBrowse=(BrowseState)getLastNonConfigurationInstance();
   try{vault=new Vault(this);updater=new AppUpdate(this);}catch(Exception e){toast(reason(e));finish();return;}
   homePages=readPages();
-  buildHome(savedBrowse==null);
+  boolean intro=TideOpening.launch(getIntent(),b!=null||savedBrowse!=null);
+  buildHome(savedBrowse==null&&!intro);
   if(savedBrowse!=null&&savedBrowse.slot==4)deck.restore(4,-1);
   setContentView(root);
   filter();
@@ -1060,14 +1062,20 @@ public class Main extends Activity {
    try{loadAreas(false);}catch(Exception ignored){}
    try{updateDocs(false);}catch(Exception ignored){}
    try{loadPeople(vault.savedPeople());}catch(Exception ignored){}
-   ui(()->{resumeBrowse(savedBrowse);deck.invalidatePage(1);deck.invalidatePage(4);if(!busy&&!vault.token().isEmpty())checkOnline();});
+   ui(()->{resumeBrowse(savedBrowse);if(opening!=null)opening.loaded();deck.invalidatePage(1);deck.invalidatePage(4);if(!busy&&!vault.token().isEmpty())checkOnline();});
   });
+  // Start catalog I/O before building the overlay. No new Activity or timer gates I/O.
+  if(intro){
+   opening=new TideOpening(this);
+   addContentView(opening,new FrameLayout.LayoutParams(-1,-1));
+  }
   usbSync(getIntent());
  }
  // Manual appearance controls live on the management page. Replace its themed
  // view tree synchronously, without relaunching, rereading the catalog or
  // briefly selecting Photos. Keep the existing adapter, caches and session.
  void switchSkin(Appearance next){
+  if(opening!=null)opening.dismiss(false);
   handler.removeCallbacks(checkAppearance);
   deck.remember();
   GridAnchor timeline=deck.timelineAnchor;
@@ -5073,6 +5081,7 @@ public class Main extends Activity {
   if(level>=TRIM_MEMORY_BACKGROUND&&vault!=null&&!images.isShutdown())images.execute(vault::closeTiles);
  }
  protected void onStop(){
+  if(opening!=null)opening.dismiss(false);
   movement.stopUnfold();
   if(updater!=null)updater.stop();
   releaseCards();
@@ -5083,7 +5092,7 @@ public class Main extends Activity {
   if(vault!=null&&!busy)vault.tunnel.stop();super.onStop();
  }
 
- protected void onDestroy(){if(assistantDock!=null)assistantDock.reset();releaseCards();handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
+ protected void onDestroy(){if(opening!=null)opening.dismiss(false);if(assistantDock!=null)assistantDock.reset();releaseCards();handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
   if(spacePopup!=null)spacePopup.dismiss();
   if(viewer!=null){epoch++;release();viewer.dismiss();}
   clearPreviews();if(grid instanceof PinchGrid)((PinchGrid)grid).resetZoom();

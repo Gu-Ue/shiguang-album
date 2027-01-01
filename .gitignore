@@ -34,6 +34,7 @@
 !/本地相册/手机端/res/drawable-nodpi/aurora.png
 !/本地相册/手机端/src/Aurora.java
 !/本地相册/手机端/src/Motion.java
+!/本地相册/手机端/src/TideOpening.java
 !/本地相册/手机端/src/HomeDeck.java
 !/本地相册/手机端/src/HomeSwipe.java
 !/本地相册/手机端/src/Wake.java
@@ -118,6 +119,7 @@ devices.json
 !/本地相册/手机端/src/PromptCard.java
 !/本地相册/手机端/tests/
 !/本地相册/手机端/tests/PromptTest.java
+!/本地相册/手机端/tests/TideOpeningTest.java
 !/本地相册/手机端/tests/AssistantUiTest.java
 
 !/本地相册/部署/

@@ -1,5 +1,5 @@
 //! Restore in monitor work areas, after winit has enabled per-monitor DPI awareness.
-use super::{flag, geometry, ViewportBuilder};
+use super::{geometry, ViewportBuilder};
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
@@ -89,7 +89,37 @@ pub(super) fn restore(mut viewport: ViewportBuilder) -> ViewportBuilder {
             .with_inner_size([w, h])
             .with_position([x, y]);
     }
-    viewport.with_maximized(flag(&g["max"]))
+    // SW_MAXIMIZE also shows a hidden HWND. Keep it hidden until the GL
+    // context and application are ready, otherwise eframe hides it again.
+    viewport.with_maximized(false)
+}
+
+// DWM can continue scaling a borderless window after the first GL frame.
+// Suppress only that initial transform. Leave all system preferences alone.
+pub(super) struct StartupTransition(isize);
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32;
+}
+impl StartupTransition {
+    const FORCED_DISABLED: u32 = 3; // DWMWA_TRANSITIONS_FORCEDISABLED
+    const SIZE: u32 = std::mem::size_of::<i32>() as u32;
+    pub(super) fn begin(hwnd: isize) -> Option<Self> {
+        // This attribute is set-only. A brand new HWND defaults to false.
+        if hwnd != 0 && unsafe {
+            DwmSetWindowAttribute(hwnd, Self::FORCED_DISABLED, &1, Self::SIZE) >= 0
+        } {
+            Some(Self(hwnd))
+        } else {
+            None
+        }
+    }
+}
+impl Drop for StartupTransition {
+    fn drop(&mut self) {
+        unsafe { DwmSetWindowAttribute(self.0, Self::FORCED_DISABLED, &0, Self::SIZE); }
+    }
 }
 
 #[cfg(test)]
