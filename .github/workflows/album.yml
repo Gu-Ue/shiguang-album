@@ -24,19 +24,31 @@ jobs:
       - run: cargo test --locked --manifest-path 原生端/Cargo.toml
   android:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 本地相册/手机端
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      # Match setup_album.py. Use the runner JDK for sdkmanager before selecting JDK 11.
+      - name: Ensure Android SDK platform 33
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-33/android.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-33"
+          fi
+          test -s "$ANDROID_HOME/platforms/android-33/android.jar"
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '11'
-      - working-directory: 本地相册/手机端
+      - name: Run standalone Java tests
         run: |
           mkdir classes
           for t in *Test.java; do
             javac -encoding UTF-8 -sourcepath src -d classes src/${t%Test.java}.java "$t"
             java -cp classes org.shiguang.album.${t%.java}
           done
+      - name: Compile Android sources against API 33
+        run: |
           echo 'package org.shiguang.album; final class Pin { static final String VALUE=""; }' > Pin.java
-          platform=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          platform="$ANDROID_HOME/platforms/android-33/android.jar"
           javac -encoding UTF-8 -source 8 -target 8 -cp "$platform" -d classes Pin.java src/*.java
