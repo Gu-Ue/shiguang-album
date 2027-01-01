@@ -18,6 +18,17 @@ import studio
 import test_assistant_tools
 
 
+class DisplayShortcuts(TestCase):
+    def test_display_examples_and_negations(self):
+        for layout in ("瀑布流", "规则网格", "大小拼贴", "等高变宽"):
+            for prefix in ("切换", "请切换 ", "切换到", "切换为", "再用", "改成"):
+                self.assertEqual(actions.local_intent(prefix+layout), ("change_layout", dict(layout=layout)))
+        for order in ("从新到旧", "从旧到新", "按文件名"):
+            self.assertEqual(actions.local_intent("切换"+order), ("set_sort", dict(order=order)))
+        for text in ("不要切换瀑布流", "能否切换瀑布流", "切换瀑布流并删除", "切换到"):
+            self.assertIsNone(actions.display_intent(text))
+
+
 class Actions(TestCase):
     setUp = test_assistant_tools.Tools.setUp
     send = test_assistant_tools.Tools.send
@@ -27,7 +38,7 @@ class Actions(TestCase):
 
     def server(self, ids=None, mobile=False):
         s = mcp.Server(self.app, desk.fresh(ids=ids), Event(), private=True, mobile=mobile)
-        self.assertEqual(len(s.start()), 22 if mobile else 52)
+        self.assertEqual(len(s.start()), 22 if mobile else 53)
         return s
 
     def local(self, text):

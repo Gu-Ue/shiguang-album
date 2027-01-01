@@ -8,6 +8,7 @@ struct Route {
     folder: String,
     person: String,
     media: Option<String>,
+    similar_source: Option<String>,
 }
 pub struct Page {
     route: Route,
@@ -23,11 +24,14 @@ pub struct Page {
     origin: String,
     members: Option<HashSet<String>>,
     kind: usize,
+    // Only an explicit detour to similarity results owns the interrupted selection.
+    source_selection: Option<(HashSet<String>,Option<String>)>,
 }
 #[derive(Default)]
 pub struct Navigation {
     back: Vec<Page>,
     forward: Vec<Page>,
+    pub(super) return_source: bool,
 }
 
 // Preferences use stable ids. Labels and positions may change independently.
@@ -48,7 +52,7 @@ fn visible(hidden:&HashSet<String>,label:&str)->bool{
 fn allowed(hidden:&HashSet<String>,r:&Route)->bool{
     (r.folder.is_empty()||visible(hidden,"文件夹"))
         && visible(hidden,&r.scope)
-        && NAV.iter().all(|(mode,label,_)|r.mode!=*mode||visible(hidden,label))
+        && NAV.iter().all(|(mode,label)|r.mode!=*mode||visible(hidden,label))
 }
 
 #[test]
@@ -97,10 +101,16 @@ impl App {
         if self.nav.back.len() >= 64 {
             self.nav.back.remove(0);
         }
-        self.nav.back.push(self.page());
+        let source=p.id.clone();
+        let mut origin=self.page();
+        if self.selecting {
+            origin.source_selection=Some((std::mem::take(&mut self.selection),self.anchor_pick.take()));
+        }
+        self.nav.back.push(origin);
         self.nav.forward.clear();
         self.close_view();
         self.go(Visual);
+        self.similar_source=Some(source);
         self.rank = Some(ids.into());
         self.rebuild();
     }
@@ -111,6 +121,7 @@ impl App {
             album: self.album.clone(),
             folder: self.folder.clone(),
             person: self.person.clone(),
+            similar_source:self.similar_source.clone(),
             media: self
                 .view
                 .and_then(|j| self.filtered.get(j))
@@ -132,6 +143,7 @@ impl App {
             origin:self.work.origin.clone(),
             members:(self.work.rule["mode"]=="查看分组").then(||self.work.members.clone()),
             kind:self.work.filter,
+            source_selection:None,
         }
     }
     fn restore_page(&mut self, v: Page) {
@@ -159,9 +171,22 @@ impl App {
         self.searching = v.searching;
         self.visual = v.visual;
         self.rank = v.rank;
+        self.similar_source=v.route.similar_source;
+        self.reference=None;
         self.singles = v.singles;
         self.sort = v.sort;
         self.rebuild();
+        if let Some((mut selected,anchor))=v.source_selection {
+            // Results can remain open across a library refresh. Don't restore stale ids.
+            let mut anchor_valid=false;
+            for &i in &self.filtered {
+                let id=&self.photos[i].id;
+                if selected.remove(id){self.selection.insert(id.clone());}
+                anchor_valid |= anchor.as_ref()==Some(id);
+            }
+            self.anchor_pick=anchor.filter(|_|anchor_valid);
+            self.selecting=true;
+        }
         self.layout.jump = Some(v.top);
         self.layout.top = v.top;
         self.layout.restore = v.anchor;
@@ -178,11 +203,7 @@ impl App {
     }
     fn travel(&mut self, forward: bool, c: &Context) {
         if self.tour > 0 {
-            if forward {
-                self.visit(self.tour + 1)
-            } else if self.tour > 1 {
-                self.visit(self.tour - 1)
-            }
+            self.turn_guide(forward);
             return;
         }
         if !self.busy.is_empty() {
@@ -194,8 +215,7 @@ impl App {
         }
         if !self.dialog.kind.is_empty() {
             if !forward {
-                if self.dialog.kind=="回收站预览" {self.images.clear_large();}
-                self.dialog = Default::default()
+                self.dismiss_dialog();
             }
             return;
         }
@@ -243,7 +263,7 @@ impl App {
         }
     }
     pub fn draw_navigable(&mut self, c: &Context) {
-        let keyboard=!c.wants_keyboard_input() && !c.memory(|m|m.any_popup_open())
+        let keyboard=!crate::ui::keyboard_owned(c) && !c.memory(|m|m.any_popup_open())
             && self.dialog.kind.is_empty() && self.tour==0 && self.busy.is_empty();
         let side = if keyboard && crate::ui::shortcut(c,Key::ArrowLeft,Modifiers::ALT) {Some(false)}
         else if keyboard && crate::ui::shortcut(c,Key::ArrowRight,Modifiers::ALT) {Some(true)}
@@ -273,7 +293,45 @@ impl App {
                     || i.key_pressed(Key::Enter)
             }))
         .then(|| self.page());
+        let surface=(self.mode,self.view.is_some(),self.dialog.kind.is_empty());
         self.draw(c);
+        // Consume after drawing so Esc cannot also close the restored viewer, and
+        // changing routes here cannot push the search twice onto the history stack.
+        if std::mem::take(&mut self.nav.return_source) && self.tour==0 && self.busy.is_empty() {
+            if let Some(id)=self.similar_source.clone() {
+                // Opening a match from the keyboard can leave a preview in front
+                // of the source. Skip only entries belonging to this result set.
+                let origin=self.nav.back.iter().rposition(|p|p.route.similar_source!=self.similar_source)
+                    .filter(|&i|self.nav.back[i].route.media.as_ref()==Some(&id));
+                if let Some(i)=origin {
+                    self.nav.back.truncate(i+1);
+                    self.travel(false,c);
+                } else if self.index.contains_key(&id) {
+                    self.go(All);
+                    if let Some(j)=self.filtered.iter().position(|&i|self.photos[i].id==id) {
+                        self.open(j,true);
+                    }
+                } else {
+                    self.say("原图已不在图库中");
+                }
+                c.request_repaint();
+                return;
+            }
+        }
+        // Menus belong to their originating surface. A hidden menu must never
+        // keep swallowing arrows or Esc after its owner has disappeared.
+        let shelf_gone=(!self.selecting || self.selection.is_empty() || self.tour!=0 || self.mode==Trash)
+            && c.memory(|m|m.is_popup_open(crate::ui::selection_menu_id()));
+        if shelf_gone || surface!=(self.mode,self.view.is_some(),self.dialog.kind.is_empty()) {
+            c.memory_mut(|m|{
+                m.close_popup();
+                if let Some(id)=m.focused(){m.surrender_focus(id);}
+            });
+            c.request_repaint();
+        } else if c.memory(|m|m.any_popup_open()) && c.input(|i|i.key_pressed(Key::Escape)) {
+            c.memory_mut(|m|m.close_popup());
+        }
+        crate::ui::keyboard_outline(c);
         if let Some(old) = before {
             if self.tour != 0 {
                 return;

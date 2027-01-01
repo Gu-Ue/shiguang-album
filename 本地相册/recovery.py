@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -77,6 +77,19 @@ def dated():
     return datetime.now().strftime('%Y%m%d-%H%M%S-')+secrets.token_hex(3)
 
 
+@contextmanager
+def staged(target):
+    """Publish only a verified file or directory. Clean up this attempt on failure."""
+    if target.exists() or target.resolve()!=target:
+        raise ValueError('目标已存在或路径异常，请选择新位置')
+    with tempfile.TemporaryDirectory(prefix='.sg-',dir=target.parent) as folder:
+        tmp=Path(folder)/'new'
+        yield tmp
+        if target.exists() or target.resolve()!=target:
+            raise ValueError('目标已改变，请另选新位置')
+        tmp.rename(target)
+
+
 def save(data,dest,expected):
     raw,rows=snapshot(data,expected)
     folder=dest/'整理记录'
@@ -84,13 +97,12 @@ def save(data,dest,expected):
     folder.mkdir(exist_ok=True)
     final=folder/(dated()+'.sgmeta')
     box=Fernet(key(data))
-    with tempfile.NamedTemporaryFile(dir=folder,delete=False) as f:
-        tmp=Path(f.name)
-        f.write(box.encrypt(raw))
-        f.flush()
-        os.fsync(f.fileno())
-    if box.decrypt(tmp.read_bytes())!=raw:raise IOError('整理记录回读未通过')
-    tmp.rename(final)
+    with staged(final) as tmp:
+        with tmp.open('xb') as f:
+            f.write(box.encrypt(raw))
+            f.flush()
+            os.fsync(f.fileno())
+        if box.decrypt(tmp.read_bytes())!=raw:raise IOError('整理记录回读未通过')
     return final
 
 
@@ -100,42 +112,59 @@ def encrypted_copy(root,data,dest):
     password=key(data)
     output=dest/('异地副本-'+dated()+'.sgzip')
     if dest.is_relative_to(root) or dest.resolve()!=dest:raise ValueError('请选择图库以外的备份盘')
-    tmp=output.with_suffix('.partial')
-    with pyzipper.AESZipFile(tmp,'x',encryption=pyzipper.WZ_AES,allowZip64=True) as z:
-        z.setpassword(password)
-        z.writestr('metadata',raw)
-        for r in rows:
-            p=root/r['path']
-            if p.resolve()!=p or not p.is_relative_to(root):raise ValueError('原件路径异常')
-            with fv.Pin(p,r['id'],r['version'],modify=False) as pin:
-                z.write(p,r['id'])
-                pin.verify()
-    with pyzipper.AESZipFile(tmp) as z:
-        z.setpassword(password)
-        if z.read('metadata')!=raw:raise IOError('整理记录回读失败')
-        for r in rows:
-            with z.open(r['id']) as stream:
-                if hashlib.file_digest(stream,'sha256').hexdigest()!=r['sha256']:raise IOError('异地副本校验失败')
-    tmp.rename(output)
+    with staged(output) as tmp:
+        with pyzipper.AESZipFile(tmp,'x',encryption=pyzipper.WZ_AES,allowZip64=True) as z:
+            z.setpassword(password)
+            z.writestr('metadata',raw)
+            for r in rows:
+                p=root/r['path']
+                if p.resolve()!=p or not p.is_relative_to(root):raise ValueError('原件路径异常')
+                with fv.Pin(p,r['id'],r['version'],modify=False) as pin:
+                    z.write(p,r['id'])
+                    pin.verify()
+        with pyzipper.AESZipFile(tmp) as z:
+            z.setpassword(password)
+            if z.read('metadata')!=raw:raise IOError('整理记录回读失败')
+            for r in rows:
+                with z.open(r['id']) as stream:
+                    if hashlib.file_digest(stream,'sha256').hexdigest()!=r['sha256']:raise IOError('异地副本校验失败')
     return output
 
 
 def restore(source,secret,dest):
     if dest.exists() or dest.resolve()!=dest:raise ValueError('仅可恢复到全新目录')
     secret=secret.strip()
-    full=source.suffix=='.sgzip'
+    try:
+        Fernet(secret)
+    except (ValueError,TypeError) as exc:
+        raise ValueError('恢复密钥格式不正确') from exc
+    invalid=(zipfile.BadZipFile,)
+    if source.suffix.lower()=='.sgzip':
+        from pyzipper.zipfile import BadZipFile as BadArchive
+        invalid+=(BadArchive,)
+    try:
+        with staged(dest) as temp:
+            return _restore_into(source,secret,temp)
+    except invalid as exc:
+        raise ValueError('备份文件损坏') from exc
+
+
+def _restore_into(source,secret,temp):
+    full=source.suffix.lower()=='.sgzip'
     if full:import pyzipper
     with (pyzipper.AESZipFile(source) if full else nullcontext()) as archive:
         if full:
             archive.setpassword(secret)
-            raw=archive.read('metadata')
+            try:
+                raw=archive.read('metadata')
+            except (RuntimeError,KeyError) as exc:
+                raise ValueError('恢复密钥不匹配或备份损坏') from exc
         else:
             try:raw=Fernet(secret).decrypt(source.read_bytes())
             except InvalidToken:raise ValueError('恢复密钥不匹配或文件损坏')
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             doc=json.loads(z.read('manifest.json'))
             if doc['schema']!=1 or not doc['items']:raise ValueError('不支持的备份版本')
-            temp=dest.with_name(dest.name+'.恢复中-'+secrets.token_hex(4))
             temp.mkdir()
             data=temp/'本地相册'/'数据'
             for name in z.namelist():
@@ -170,7 +199,6 @@ def restore(source,secret,dest):
                 if db.execute('PRAGMA integrity_check').fetchone()!=('ok',):raise ValueError('恢复数据库损坏')
                 if dict(db.execute('SELECT id,digest FROM media WHERE active=1'))!={r['id']:r['sha256'] for r in doc['items']}:
                     raise ValueError('恢复目录不一致')
-            temp.rename(dest)
     return len(doc['items'])
 
 
@@ -184,15 +212,14 @@ def save_identity(target,password):
         raise ValueError('原签名或配对身份文件不完整')
     if target.exists() or target.resolve()!=target or target.is_relative_to(BASE.parent):
         raise ValueError('请选择当前相册以外的新文件名')
-    tmp=target.with_name(secrets.token_hex(10)+'.partial')
-    with pyzipper.AESZipFile(tmp,'x',encryption=pyzipper.WZ_AES) as out:
-        out.setpassword(password.encode())
-        for name in names:out.write(state/name,name)
-    with pyzipper.AESZipFile(tmp) as z:
-        z.setpassword(password.encode())
-        for name in names:
-            if z.read(name)!=(state/name).read_bytes():raise ValueError('身份文件回读校验失败')
-    tmp.rename(target)
+    with staged(target) as tmp:
+        with pyzipper.AESZipFile(tmp,'x',encryption=pyzipper.WZ_AES) as out:
+            out.setpassword(password.encode())
+            for name in names:out.write(state/name,name)
+        with pyzipper.AESZipFile(tmp) as z:
+            z.setpassword(password.encode())
+            for name in names:
+                if z.read(name)!=(state/name).read_bytes():raise ValueError('身份文件回读校验失败')
 
 
 def gui():
@@ -221,7 +248,11 @@ def gui():
         elif '--key' in sys.argv:
             target=dialog.asksaveasfilename(title='将密钥保存在安全的独立位置',initialfile=SECRET)
             if target:
-                with Path(target).open('xb') as out:out.write(key(data))
+                target=Path(target)
+                if target.is_relative_to(BASE.parent):
+                    raise ValueError('请将密钥保存到当前相册以外')
+                with staged(target) as tmp:
+                    tmp.write_bytes(key(data))
                 msg.showinfo('密钥已保存','请勿和备份盘放在一起。')
         else:
             path=dialog.askopenfilename(title='选择要恢复的日期',filetypes=[('相册备份','*.sgmeta *.sgzip')])

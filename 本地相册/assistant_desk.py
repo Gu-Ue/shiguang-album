@@ -70,6 +70,37 @@ def shareable(row):
                 or any(t in row.get('path', '').lower() for t in ('聊天', '微信', 'wechat', '证件', 'qq/')))
 
 
+# Only standalone dates. Don't reinterpret image filenames, long identifiers
+# or phone numbers as search constraints.
+_SEARCH_DATE = re.compile(
+    r'(?<![A-Za-z0-9_])(?:(?P<y>19\d{2}|20\d{2}|2100)'
+    r'(?:\s*(?P<sep>[-/.])\s*(?P<m>\d{1,2})(?:\s*(?P=sep)\s*(?P<d>\d{1,2}))?'
+    r'|(?P<mm>\d{2})(?P<dd>\d{2})?'
+    r'|\s*年\s*(?P<cm>\d{1,2})\s*月(?:\s*(?P<cd>\d{1,2})(?!\d|\s*张))?)'
+    r'|(?P<mo>\d{1,2})(?:\s*月\s*|\s*[-/]\s*)(?P<day>\d{1,2})(?!\s*张))'
+    r'(?:\s*[日号](?!落|出))?(?![A-Za-z0-9_]|[.][A-Za-z])')
+
+
+def search_dates(text):
+    dates = set()
+    def replace(match):
+        g = match.groupdict()
+        y = int(g['y']) if g['y'] else None
+        m = int(g['m'] or g['mm'] or g['cm'] or g['mo'])
+        d = int(g['d'] or g['dd'] or g['cd'] or g['day'] or 0)
+        has_day = any(g[k] for k in ('d','dd','cd','day'))
+        try:
+            date(y or 2000, m, d if has_day else 1)
+        except ValueError:
+            raise ValueError('日期无效，请检查年月日') from None
+        dates.add((y,m,d))
+        return (f'{y}年' if y else '') + f'{m}月' + (f'{d}日' if d else '')
+    normalized = _SEARCH_DATE.sub(replace,text)
+    if len(dates)>1:
+        raise ValueError('请一次选择一个明确日期')
+    return normalized, next(iter(dates), None)
+
+
 def calendar_filter(text, previous):
     # Month/day constraints stay local even when the user asks for a model review.
     months = {int(v) for v in re.findall(r'([0-9]+)\s*月', text)}
@@ -96,9 +127,8 @@ def quality_stats(app,items):
     return stats
 
 
-def find(app, chat, stop):
+def scoped_items(app, chat, stop):
     filters = chat['filters']
-    topics = filters['topics']
     scope = chat['ids']
     if chat.get('subset') is not None:
         allowed=set(scope) if scope is not None else None
@@ -123,6 +153,13 @@ def find(app, chat, stop):
     if filters.get('album') and not chat.get('resolved'):
         keys=set(chat.get('album_members',[]))
         items={k:r for k,r in items.items() if k in keys}
+    return items, favorites
+
+
+def find(app, chat, stop):
+    filters = chat['filters']
+    topics = filters['topics']
+    items, favorites = scoped_items(app,chat,stop)
     visual = visual_hits(app, topics or ([filters['keyword']] if filters.get('keyword') else []), items, stop) if items else {}
     check(stop)
     stats = quality_stats(app,items)
@@ -161,11 +198,13 @@ def find(app, chat, stop):
 
 
 def describe(f):
-    return ' · '.join([*f['topics'], *([f['keyword']] if f.get('keyword') else []), *(['只看收藏'] if f.get('favorites') else []), *([f['album']] if f.get('album') else []), *([str(f['year']) + ' 年'] if f['year'] else []),
-                       *([str(f['month']) + ' 月'] if f.get('month') else []),
-                       *([str(f['day']) + ' 日'] if f.get('day') else []),
-                       *(['排除截图'] if f['skip'] else []), *(['相似留一张'] if f['unique'] else []),
-                       f"最多 {f['limit']} 张", *([f"手动排除 {len(f['excluded'])} 张"] if f['excluded'] else [])])
+    date_label = ''.join(str(f[k])+unit for k,unit in
+                         [('year','年'),('month','月'),('day','日')] if f.get(k))
+    labels = [*f['topics'], f.get('keyword'), '只看收藏' if f.get('favorites') else '',
+              f.get('album'), date_label, '排除截图' if f['skip'] else '',
+              '相似留一张' if f['unique'] else '', f"最多 {f['limit']} 张",
+              f"手动排除 {len(f['excluded'])} 张" if f['excluded'] else '']
+    return '　'.join(label for label in labels if label)
 
 
 def fresh(label='全库', ids=None, provider=None):
@@ -226,6 +265,11 @@ class Desk:
             hidden.append(dismiss)
         return [v for v in self._ideas if v['code'] not in hidden][:1]
 
+    def call_limit_reached(self, chat):
+        # Mobile access is a revocable, timed grant scoped to a paired device.
+        # The desktop chat counter must never terminate an active mobile grant.
+        return not self.mobile and chat['calls'] >= MAX_CALLS
+
     def view(self, **extra):
         chat = self.chats[0]
         summary = [{k: r[k] for k in ('sid', 'label', 'saved')} | dict(
@@ -233,10 +277,13 @@ class Desk:
         visible = {k: v for k, v in chat.items() if k not in ('ids', 'filters','album_members','subset')}
         visible["turns"]=[{k:v for k,v in t.items() if k!="before"} for t in chat["turns"]]
         visible['omitted'] = sorted(set(chat['omitted']) & {r['id'] for r in chat['rows']})
-        import assistant_local
+        import assistant_local, assistant_chat
+        for turn in visible["turns"]:
+            if turn.get("reply"):
+                turn["reply"]=assistant_chat.clean_reply(turn["reply"])
         return dict(chat=visible,localModel=assistant_local.available(),
                     conditions=describe(chat['filters']) if chat['filters'] else '',
-                    connections=self.store.summaries(), sessions=summary, maxCalls=MAX_CALLS, **extra)
+                    connections=self.store.summaries(), sessions=summary, maxCalls=None if self.mobile else MAX_CALLS, **extra)
 
     def commit(self, chats, **extra):
         if self.path.name=="current.bin":
@@ -271,7 +318,7 @@ class Desk:
         return rows
 
     def prepare(self, chat, test):
-        if chat['calls'] >= MAX_CALLS:
+        if self.call_limit_reached(chat):
             raise ValueError('本对话已达调用上限')
         if not self.store.active or chat['provider'] != self.store.active:
             raise ValueError('请先选择连接，再从新对话发起')
@@ -291,7 +338,7 @@ class Desk:
     def charge(self,body):
         chats=deepcopy(self.chats)
         chat=chats[0]
-        if chat['calls']>=MAX_CALLS:
+        if self.call_limit_reached(chat):
             raise ValueError('本对话已达调用上限')
         # The user supplies a provider-enforced upper bound in cents. Never infer prices.
         budget, cap = body.get('budget'), body.get('cap')
@@ -400,6 +447,7 @@ class Desk:
                 if not session or session.sid!=chat['sid'] or session.until<=__import__('time').monotonic():
                     raise ValueError('临时连接已过期')
                 with session.lock:
+                    session.check_active()
                     if not session.server.trace:
                         raise ValueError('暂无工具结果')
                     draft=session.server.chat
@@ -530,8 +578,11 @@ class Desk:
                 if re.search('所有年份|不限年份|跨年',text) and chat['filters']:
                     chat['filters'].update(year=None,month=None,day=None)
                 s=Selection.resume([],chat['filters'])
-                month, day, dated = calendar_filter(text, chat['filters'])
-                normalized = re.sub(r'(\d)\s+年', r'\1年', text.strip())
+                normalized, _ = search_dates(text)
+                if re.fullmatch(r'(?:19|20)\d{2}|2100', normalized.strip()):
+                    normalized = normalized.strip() + '年'
+                month, day, dated = calendar_filter(normalized, chat['filters'])
+                normalized = re.sub(r'(\d)\s+年', r'\1年', normalized.strip())
                 if re.search('相似|类似|近似|连拍',text) and re.search('留一|留1|每组一',text):
                     normalized+=' 相似的留一张'
                 if dated and not re.search(r'\d+\s*张', normalized):

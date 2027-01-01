@@ -10,7 +10,6 @@ from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
 
-from PIL import Image,ImageOps
 import catalog
 import file_versions as fv
 
@@ -38,6 +37,7 @@ def check(data):
 
 
 def features(path):
+    from PIL import Image,ImageOps
     import numpy as np
     import cv2
     import visual_search,io
@@ -158,27 +158,43 @@ def face_counts(data,items):
                 if k in items and (s,t)==(items[k]['size'],items[k]['mtime'])}
 
 
-def events(data,items,stats,stars,faces=None):
-    if faces is None:faces=face_counts(data,items)
-    blocks=[]
+def _event_blocks(items):
+    block=[]
     last=None
     for x in sorted(items.values(),key=lambda x:x['date']):
         if x['video'] or x.get('noMemory') or x.get('category'):continue
         when=datetime.fromisoformat(x['date'])
-        if not last or (when-last).total_seconds()>14400:blocks.append([])
-        blocks[-1].append(x)
+        if last and (when-last).total_seconds()>14400:
+            yield block
+            block=[]
+        block.append(x)
         last=when
+    if block:yield block
+
+
+def events(data,items,stats,stars,faces=None):
+    if faces is None:faces=face_counts(data,items)
     result=[]
-    for block in blocks:
+    for block in _event_blocks(items):
         if len(block)<5:continue
         labels=list(dict.fromkeys(x['place'] for x in block if x.get('place')))
         ids=[x['id'] for x in block]
         picks=[]
         for k in sorted(ids,key=lambda k:(k in stars, bool(faces.get(k)),stats.get(k,{}).get('sharp',0)),reverse=True):
-            if any((items[k].get('sha256') and items[k]['sha256']==items[t].get('sha256')) or
-                   distances(stats.get(k,{}),stats.get(t,{}))<=10 or
-                   abs((datetime.fromisoformat(items[k]['date'])-datetime.fromisoformat(items[t]['date'])).total_seconds())<=5 for t in picks):continue
-            picks.append(k)
+            photo=items[k]
+            sig=photo.get('sha256')
+            feature=stats.get(k,{})
+            for t in picks:
+                if sig and sig==items[t].get('sha256'):break
+                distance=distances(feature,stats.get(t,{}))
+                if distance<=10:break
+                # Five seconds alone should not suppress a different scene.
+                # Keep the time guard for uncertain, flat and unindexed shots.
+                if distance<=20 or distance==65:
+                    gap=datetime.fromisoformat(photo['date'])-datetime.fromisoformat(items[t]['date'])
+                    if abs(gap.total_seconds())<=5:break
+            else:
+                picks.append(k)
             if len(picks)==12:break
         title=block[0]['date'][:10]+' · '+(' → '.join(labels[:3]) or '这一天')
         result.append(dict(name=title,type='旅行候选' if len(labels)>1 else '活动候选',ids=ids,picks=picks))

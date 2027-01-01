@@ -89,10 +89,37 @@ final class Enhancement {
   this.m=m;this.item=item;
   pref="enhance."+item.key();
   dialog=new Dialog(m,android.R.style.Theme_Material_NoActionBar);
-  LinearLayout page=m.row(true);m.pageSurface(page);m.pad(page,16,10);
+  LinearLayout page=new LinearLayout(m){
+   final ScrollView tools=new ScrollView(m);
+   final LinearLayout settings=m.row(true);
+   {setOrientation(VERTICAL);tools.addView(settings);}
+   @Override protected void onMeasure(int w,int h){
+    int width=MeasureSpec.getSize(w);
+    boolean wide=m.compactWindow(width,MeasureSpec.getSize(h));
+    if(wide&&getOrientation()==VERTICAL){
+     // Keep the comparison and its split position live while only the tools scroll.
+     removeView(photo);
+     while(getChildCount()>0){
+      View child=getChildAt(0);removeViewAt(0);settings.addView(child);
+     }
+     setOrientation(HORIZONTAL);
+     m.add(this,photo,0,-1,1,2);addView(tools,new LayoutParams(-2,-1));
+    }else if(!wide&&getOrientation()==HORIZONTAL){
+     removeView(tools);removeView(photo);setOrientation(VERTICAL);
+     while(settings.getChildCount()>0){
+      View child=settings.getChildAt(0);settings.removeViewAt(0);addView(child);
+     }
+     LayoutParams lp=new LayoutParams(-1,0,1);lp.setMargins(m.dp(2),m.dp(2),m.dp(2),m.dp(2));
+     addView(photo,3,lp);
+    }
+    if(wide)tools.getLayoutParams().width=Math.min(m.dp(356),width/2);
+    super.onMeasure(w,h);
+   }
+  };
+  m.pageSurface(page);m.pad(page,16,10);
   LinearLayout top=m.row(false);top.setGravity(Gravity.CENTER_VERTICAL);
   m.add(top,m.text("画质增强",22,m.fg,true),0,-2,1,0);
-  top.addView(m.button("关闭",false,dialog::dismiss));
+  top.addView(m.headerIcon("close","关闭",dialog::dismiss),m.dp(44),m.dp(46));
   page.addView(top,-1,-2);
   note=m.text("",14,m.muted,false);m.pad(note,2,8);note.setMaxLines(4);
   page.addView(note,-1,-2);
@@ -206,9 +233,9 @@ final class Enhancement {
    try{
     item.displayKey=VersionKey.display(item.key(),r.getString("enhanced"));
     if(m.viewer!=null&&m.sequence!=null&&m.sequence.get(m.at)==item){
-     m.nextEnhanced=true;m.action.setEnabled(true);m.action.setText("查看增强版");
+     m.nextEnhanced=true;m.action.setEnabled(true);m.viewerAction("查看增强版","wand");
      m.enhanceButton.setVisibility(View.GONE);
-     m.message("增强版已存电脑，更新预览后可见");
+     m.status.show("增强版已存电脑，更新预览后可见","hintInfo",true);
     }
    }catch(Exception ignored){m.toast("请更新预览查看增强版");}
    dialog.dismiss();

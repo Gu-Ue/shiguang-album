@@ -24,6 +24,28 @@ def integer(low=1, high=80):
     return dict(type="integer", minimum=low, maximum=high)
 
 
+MAX_RPC=1_500_000
+IMAGE_TOOL=schema("search_by_image",
+    "在授权范围内用外部图片找相似照片，按相似度更新候选编号。image_base64 只接受 JPEG、PNG、WebP 的 Base64（原图不超过 1 MiB），不接收地址。仅用于比对外观，不能确认身份。",
+    {"image_base64":string(1398140),"limit":integer(1,12)},["image_base64"])
+
+
+def reference_bytes(value):
+    import base64,io
+    from PIL import Image
+    if value.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')):
+        value=value.split(',',1)[1]
+    try:
+        data=base64.b64decode(value,validate=True)
+        if not data or len(data)>1048576:raise ValueError
+        with Image.open(io.BytesIO(data),formats=['JPEG','PNG','WEBP']) as image:
+            if image.width*image.height>24000000 or getattr(image,'is_animated',False):raise ValueError
+            image.verify()
+    except Exception:
+        raise ValueError("请使用 1 MiB 以内的静态参考图") from None
+    return data
+
+
 TOOLS = [
     schema("album_stats", "统计授权范围内的照片、收藏、截图和当前候选数。"),
     schema("list_albums", "列出授权范围内的虚拟相册及照片数量。"),
@@ -62,9 +84,11 @@ class Server:
         import assistant_actions as actions
         self.app, self.chat, self.stop = app, chat, stop
         self.private, self.mobile = private, mobile
+        self.reference_image = None
         self.whole = chat.get("ids") is None
         self.tools = {t["name"]: t for t in TOOLS+actions.EXTRA if not mobile or
                       (t in TOOLS and t["name"]!="propose_favorites") or t["name"] in actions.MOBILE}
+        if not mobile:self.tools["search_by_image"]=IMAGE_TOOL
         self.ui=[]
         self.stage = 0
         self.trace = []
@@ -121,6 +145,17 @@ class Server:
         self.rpc(dict(jsonrpc="2.0",method="notifications/initialized"))
         return self.rpc(dict(jsonrpc="2.0",id=2,method="tools/list"))["result"]["tools"]
 
+    def bind_picture(self,encoded):
+        """Expose only this turn's attachment. The model cannot supply a path or image."""
+        if self.mobile or not encoded:
+            raise ValueError("请在电脑端添加一张图片")
+        self.reference_image=encoded
+        spec=schema("search_by_image",
+            "使用本轮所附图片在授权相册范围内查找相似照片。仅在用户要求查找时调用一次。结果在本机展示，不能确认身份。",
+            {"limit":integer(1,12)})
+        self.tools={spec["name"]:spec}
+        return [spec]
+
     def tool(self,name,arguments):
         response = self.rpc(dict(jsonrpc="2.0",id=3+self.calls,method="tools/call",
                                  params=dict(name=name,arguments=arguments)))
@@ -142,7 +177,51 @@ class Server:
                     and (not app.INDEX[k].get("noMemory") or app.INDEX[k].get("category")=="截屏")
                     and (self.private or desk.shareable(app.INDEX[k]))}
 
+    def reference(self,a):
+        import assistant_desk as desk, visual_search
+        from assistant_selection import Selection
+        data=reference_bytes(a["image_base64"])
+        chat=self.chat
+        app=self.app
+        revision=app.REVISION
+        filters=chat["filters"] or Selection([]).filters()
+        items,_=desk.scoped_items(app,dict(chat,filters=filters),self.stop)
+        omitted=set(chat["omitted"])
+        items={k:r for k,r in items.items() if k not in omitted and desk.shareable(r)}
+        if filters['topics'] or filters.get('keyword') or filters['unique']:
+            current={r['id']:r['version'] for r in chat['rows']}
+            items={k:r for k,r in items.items() if current.get(k)==r['version']}
+        engine=getattr(app,'ENGINE',None)
+        def empty(reason):
+            return {"候选数量":0,"说明":reason,"已更新":False}
+        if not items:return empty("当前范围没有可供比对的照片。")
+        if not (engine and engine.status.get('done') and visual_search.DATA==app.DATA and visual_search.DB.is_file()):
+            return empty("本机画面索引尚未就绪，请在「画面搜索」查看进度。")
+        try:
+            matches=visual_search.reference_photos(engine,items,data,
+                limit=min(a.get("limit",12),filters["limit"]),stop=self.stop)
+        except Exception:
+            desk.check(self.stop)
+            return empty("比对失败，请检查图片和本机画面索引。")
+        desk.check(self.stop)
+        if app.SCANNING or app.REVISION!=revision:raise ValueError("图库已变化")
+        if not matches:return empty("当前范围没有可比对的已索引照片。")
+        rows=[]
+        for key in matches:
+            year=str(items[key].get('date',''))[:4]
+            rows.append(dict(id=key,version=items[key]['version'],topics=[],reason='按画面相似度排序',
+                             year=int(year) if year.isdecimal() else 0))
+        chat.update(rows=rows,filters=filters,title='相似照片',plan=None,proposal='')
+        self.focus=None
+        self.ui=[]
+        return {"候选数量":len(rows),"编号":list(range(1,len(rows)+1)),"已更新":True,
+                "说明":"已按画面相似度排序，请核对候选。不能仅凭相似度确认是同一个对象。"}
+
     def invoke(self, name, a):
+        if name=="search_by_image":
+            if self.reference_image is not None:
+                a=dict(a,image_base64=self.reference_image)
+            return self.reference(a)
         import assistant_actions as actions
         import assistant_desk as desk
         from assistant_selection import Selection, TOPICS
@@ -151,6 +230,16 @@ class Server:
         items = self.allowed()
         stars = set(self.app.favorite_ids())
         rows = [r for r in chat["rows"] if r["id"] in items and items[r["id"]]["version"] == r["version"]]
+        # Numbers refer to the last displayed list. Never renumber a filtered
+        # subset under an existing action or quietly change a batch draft.
+        if len(rows) != len(chat["rows"]) and name in {
+            "show_photo", "similar_photos", "inspect_selection", "compare_photos",
+            "zoom_photo", "rotate_view", "propose_album_cover", "assess_quality",
+            "preview_enhancement", "compare_enhancement", "recommend_enhancement",
+            "propose_album", "propose_favorites", "propose_tags", "propose_export",
+            "propose_batch_enhancement", "propose_date_fix", "start_slideshow",
+        }:
+            raise ValueError("候选已变化，请重新选片")
         if name in actions.NAMES:
             return actions.invoke(self,name,a,items,rows)
         if name == "album_stats":
@@ -167,6 +256,8 @@ class Server:
             prev = chat["filters"]
             f = Selection([]).filters() if a.get("reset") or not prev else dict(prev)
             f["excluded"] = prev.get("excluded",[])
+            if "month" in a and "day" not in a:
+                f.pop("day",None)
             for k in ("year","month","day","limit"):
                 if k in a:
                     f[k] = a[k]
@@ -244,15 +335,20 @@ class Grant:
         chat["ids"]=list(self.server.allowed())+list(actions.videos(self.server))
 
     def exchange(self, body):
-        if monotonic()>=self.until or not secrets.compare_digest(self.token,body.get('token','')):
+        token = body.get("token") if isinstance(body, dict) else None
+        if (monotonic() >= self.until or not isinstance(token, str) or not token.isascii()
+                or not secrets.compare_digest(self.token, token)):
             raise ValueError('MCP 授权不可用')
         with self.lock:
-            if self.desk.grant is not self or self.desk.chats[0]['sid']!=self.sid or self.server.stop.is_set():
-                raise ValueError("授权已撤回")
+            self.check_active()
             reply=self.server.rpc(body.get('rpc'))
-            if monotonic()>=self.until or self.desk.grant is not self or self.server.stop.is_set():
-                raise ValueError("授权已失效")
+            self.check_active()
             return dict(reply=reply)
+
+    def check_active(self):
+        if (monotonic() >= self.until or self.desk.grant is not self or self.server.stop.is_set()
+                or not self.desk.chats or self.desk.chats[0]['sid'] != self.sid):
+            raise ValueError("授权已撤回或过期")
 
 
 def stdio(port=18764):
@@ -260,8 +356,8 @@ def stdio(port=18764):
     token=os.environ.pop("SHIGUANG_MCP_TOKEN","")
     if not token:
         raise SystemExit("请在电脑端 AI 助手启用临时 MCP 授权，设置 SHIGUANG_MCP_TOKEN。")
-    for line in sys.stdin.buffer:
-        if len(line)>65536:
+    while line:=sys.stdin.buffer.readline(MAX_RPC+1):
+        if len(line)>MAX_RPC:
             break
         try:
             rpc=json.loads(line)

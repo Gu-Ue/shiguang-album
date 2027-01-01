@@ -244,13 +244,15 @@ final class Wireless {
   }
   void show(){
    if(m.activeCard!=null)return;
+   bind();window.show();
+  }
+  void bind(){
    binding=true;
    auto.setChecked(v.pref.getBoolean("wifi.auto",false));
    shots.setChecked(v.pref.getBoolean("wifi.noShots",true));
    chat.setChecked(v.pref.getBoolean("wifi.noChat",true));
    binding=false;
    status.setText(v.pref.getString("wifi.report","尚未上传"));
-   window.show();
   }
  }
 }

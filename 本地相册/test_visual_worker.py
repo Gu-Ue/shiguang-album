@@ -15,6 +15,25 @@ class Finished(BaseException):
     pass
 
 
+class ReferenceRanking(unittest.TestCase):
+    def test_bounded_ranking_matches_full_sort_including_ties_and_stale_rows(self):
+        with ExitStack() as stack:
+            db=sqlite3.connect(":memory:")
+            stack.callback(db.close)
+            db.execute("create table photos(path text primary key,size,mtime,vec)")
+            keys={}
+            for i in range(720):
+                path=str(i)
+                values=np.array([i%5,1],dtype="f")
+                keys[path]=(path,2,i)
+                db.execute("insert into photos values(?,?,?,?)",(path,2,i+int(i%17==0),values.tobytes()))
+            for n in (1,80,128,129,720):
+                subset=dict(list(keys.items())[:n])
+                full=vs.ranked_rows(db,subset,[1,0],True)
+                for k in (1,6,12):
+                    self.assertEqual(vs.ranked_rows(db,subset,[1,0],True,limit=k),full[:k])
+
+
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         scope = ExitStack()

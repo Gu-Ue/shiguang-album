@@ -52,7 +52,8 @@ def environment(app, cfg):
     env.update(LOCALAPPDATA=str(profile), PYTHONUTF8="1", TEMP=str(tmp), TMP=str(tmp),
                ALBUM_PYTHON=str(app / ".env/Scripts/pythonw.exe"))
     if cfg.get("device"):
-        env.update(ALBUM_DEVICE=cfg["device"], ALBUM_ADB=cfg["adb"])
+        # Installation target and the active registered sync phone can differ.
+        env["ALBUM_ADB"] = cfg["adb"]
     return env
 
 
@@ -132,7 +133,7 @@ def install(folder, kit=BASE, digest=DIGEST):
         for name, action in [(LAUNCH, "start"), (MOBILE, "phone")]:
             (app / name).write_text('@echo off\ncd /d "%~dp0" || exit /b 1\n'
                                     '".env\\Scripts\\python.exe" -I setup_album.py ' + action +
-                                    '\nif errorlevel 1 pause\n', "ascii")
+                                    '\nif errorlevel 1 (\n  pause\n  exit /b 1\n)\n', "ascii")
         settings(app, {"profile": uuid.uuid4().hex, "root": str(app.parent)})
     except BaseException:
         # Never recursively delete anything in a user-selected location.
@@ -292,7 +293,7 @@ def phone(app, cfg):
                 install_phone(adb, selected, apk)
                 cfg.update(device=selected, adb=str(adb))
                 settings(app, cfg)
-                print("安装成功。")
+                print("安装成功。首次同步请到「连接手机 → 数据线同步」登记手机。")
         else:
             print("没有已授权设备。可稍后重试。")
     print("下一步：电脑「连接手机」开启局域网，手机「管理 → 连接电脑」核对并确认配对。")
@@ -348,10 +349,18 @@ def main():
     cfg = json.loads((app / CONFIG).read_text("utf8"))
     if app.parent != Path(cfg["root"]) or app.name != "本地相册":
         raise ValueError("图库路径已变化，已停止启动，请先检查迁移位置。")
+    if action in ("sync", "rescan"):
+        # Use the same profile, device and bundled runtime as the native launcher.
+        args = ["一键同步.py"] if action == "sync" else ["-c", "import 一键同步 as sync; sync.scan()"]
+        run([app / ".env/Scripts/python.exe", "-X", "utf8", "-u", *args],
+            cwd=app, env=environment(app, cfg))
+        return
     if action == "phone" or (action == "new" and ask("现在生成配套安卓 APK？需要 JDK 11 和 Android SDK")):
         try:
             phone(app, cfg)
         except (OSError, ValueError, subprocess.SubprocessError) as err:
+            if action == "phone":
+                raise ValueError(f"安卓配置未完成，已保留电脑版。{err}") from err
             print("安卓配置未完成，已保留电脑版。", err)
         input("按回车继续。")
     if action == "start" or (action == "new" and ask("现在启动电脑相册并扫描所选目录？")):

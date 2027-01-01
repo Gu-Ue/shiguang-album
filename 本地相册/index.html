@@ -202,7 +202,7 @@ body.selecting main{padding-bottom:154px}
 }
 @media(max-width:1240px){
  #backAlbums{font-size:0;padding:0;width:34px;min-height:34px;border-radius:50%}
- #backAlbums:before{content:'‹';font:24px/1 "Segoe UI",sans-serif}
+
  #count .sortSuffix{display:none}
 }
 @media(min-width:1071px) and (max-width:1240px){
@@ -885,6 +885,8 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 @media(max-width:420px){#viewer #zoom button{padding-inline:8px;font-size:14px}#zoomReset{min-width:58px}}
 
 .photoSheet .tile.lastViewed{outline:3px solid var(--green);outline-offset:-4px;box-shadow:inset 0 0 0 6px #1119}
+button.navBack.navBack:not([hidden]){display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;min-width:38px;min-height:38px;flex:none;padding:0;border-radius:50%}
+button.navBack svg{pointer-events:none}
 </style>
 
 <body class="starting">
@@ -996,7 +998,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 <main>
  <div class="mast">
   <div class="top">
-   <div class="pageTitle"><button id="toggleSidebar" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button id="backAlbums" title="返回我的相册" aria-label="返回我的相册" hidden>‹ 返回我的相册</button><h1 id="title">全部照片</h1><span id="count" role="status" hidden></span></div>
+   <div class="pageTitle"><button id="toggleSidebar" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button id="backAlbums" title="返回我的相册" aria-label="返回我的相册" hidden class="navBack"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5l-7 7 7 7M4 12h16"/></svg></button><h1 id="title">全部照片</h1><span id="count" role="status" hidden></span></div>
    <div class="headActions">
     <button class="plain" id="slideStart" hidden aria-keyshortcuts="F5" aria-label="幻灯片" aria-haspopup="dialog" title="播放所选照片或当前结果，跳过视频和疑似证件 (F5)"><i data-symbol="slides"></i><span>幻灯片</span></button>
     <button class="plain" id="showSearch" aria-expanded="false" aria-keyshortcuts="/" aria-controls="search" aria-label="搜索" title="搜索 (/)"><i data-symbol="find"></i><span>搜索</span><kbd aria-hidden="true">/</kbd></button>
@@ -1051,7 +1053,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
   <div class="desc" id="subtitle" role="status">正在读取相册…</div>
  </div>
  <form id="visualForm" hidden><div><span class="queryFrame"><i class="focusOrbit" aria-hidden="true"></i><input type="search" id="visualQuery" maxlength="150" autocomplete="off" aria-label="描述要找的照片" placeholder="例如，海边日落、多人合照"></span><button class="primary" id="runSearch">搜索画面</button><button type="button" id="resetVisual">重置</button></div><span id="visualStatus" role="status"></span></form>
- <div class="toolbar"><button hidden id="peopleBack">‹ 所有人物</button><button hidden id="namePerson">设置名字</button><button hidden id="undoPerson">撤销上次修正</button><button hidden id="singles">显示单张分组</button><button hidden id="findHere">在此搜画面</button><button hidden id="timeline">时间线</button></div>
+ <div class="toolbar"><button hidden id="peopleBack" class="navBack" title="返回人物" aria-label="返回人物"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5l-7 7 7 7M4 12h16"/></svg></button><button hidden id="namePerson">设置名字</button><button hidden id="undoPerson">撤销上次修正</button><button hidden id="singles">显示单张分组</button><button hidden id="findHere">在此搜画面</button><button hidden id="timeline">时间线</button></div>
  <div id="workBar" hidden></div>
  <div id="content"></div>
 </main><div hidden id="calendarRail" tabindex="0" role="slider" aria-label="按月份跳转" aria-orientation="vertical" aria-valuemin="0"><div id="marks"></div><div id="pin"></div><output id="monthBubble"></output></div>
@@ -1061,7 +1063,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
 <dialog id="slideshow" aria-label="幻灯片">
  <div id="slideStage"></div>
  <div id="slideBar">
-  <div><button id="slideBack" title="Esc">‹ 返回</button><output id="slideCount"></output></div>
+  <div><button id="slideBack" class="navBack" title="返回上一页  Esc" aria-label="返回上一页  Esc"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5l-7 7 7 7M4 12h16"/></svg></button><output id="slideCount"></output></div>
   <div><button id="slidePrev" aria-keyshortcuts="ArrowLeft">‹ 上一张</button><button id="slidePlay" aria-keyshortcuts="Space" title="空格键" autofocus>暂停</button><button id="slideNext" aria-keyshortcuts="ArrowRight">下一张 ›</button></div>
   <div role="group" aria-label="播放间隔与循环">
    <button data-seconds="3">3 秒</button><button data-seconds="5">5 秒</button><button data-seconds="8">8 秒</button><button id="slideLoop">循环</button>
@@ -1069,7 +1071,7 @@ html:has(#slideshow[open]){overflow:hidden;scrollbar-gutter:auto}
  </div>
 </dialog>
 <dialog id="pairDialog" aria-label="并排比较">
- <div class="pairbar"><button id="pairBack">‹ 返回</button><strong>并排比较</strong><output id="pairScale">100%</output>
+ <div class="pairbar"><button id="pairBack" class="navBack" title="返回上一页  Esc" aria-label="返回上一页  Esc"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5l-7 7 7 7M4 12h16"/></svg></button><strong>并排比较</strong><output id="pairScale">100%</output>
  <button id="pairReset">还原</button><button id="pairSwap">交换左右</button><button id="pairPrev">‹ 上一张</button><button id="pairNext">下一张 ›</button></div>
  <div class="pairRows"><section class="pairPane"><header><b></b><button>收藏</button></header><div></div></section><section class="pairPane"><header><b></b><button>收藏</button></header><div></div></section></div>
  <div class="pairHelp">左侧固定　← → 换右图　滚轮或双击缩放　拖动同步查看　1 / 2 收藏　Esc 返回</div>
@@ -2018,7 +2020,12 @@ function renderNav(){
  $('#visualForm').hidden=mode!=='visual'
  $('#findHere').hidden=mode==='visual'||(!source&&!album)
  $('#timeline').hidden=true
- $('#timeline').textContent=mode==='dates'?'返回相册':'时间线'
+ const timeline=$('#timeline')
+ timeline.classList.toggle('navBack',mode==='dates')
+ if(mode==='dates')timeline.replaceChildren($('#backAlbums svg').cloneNode(true))
+ else timeline.textContent='时间线'
+ timeline.title=mode==='dates'?'返回相册':'时间线'
+ timeline.setAttribute('aria-label',timeline.title)
  visualHint()
  $('#nav').innerHTML=[['all','▦'],['albums','▧'],['favorites','♡'],['videos','▷'],['docs','▤']].map(([m,icon])=>`<button class="nav ${(mode===m&&!source&&!album||m==='albums'&&album)?'active':''}" data-nav="${m}"><i data-symbol="${m}"></i>${labels[m]}<small>${m==='favorites'?favorites.size:m==='docs'?documentIds.size:m==='albums'?albums().length:m==='videos'?videoCount:m==='all'?library.length:''}</small></button>`).join('');$('#trashnav').classList.toggle('active',mode==='trash');header()}
 // One delayed check for the virtual sheet, never a timer or observer per tile.
@@ -3428,6 +3435,7 @@ $('#deskTools').onclose=()=>{clearTimeout(usbTimer);$('#usbReport').hidden=true}
 var organizer=(()=>{
  const state={scope:{},info:{},bar,matches,drawGroups,grouped:()=>mode==='work'&&isGroup(state.scope.rule)}
  const E=s=>esc(String(s??'')),hint=s=>'<p class="sub">'+E(s)+'</p>'
+ const navBack=(label,tool,value='')=>'<button class="navBack" title="'+E(label)+'" aria-label="'+E(label)+'" data-tool="'+E(tool)+'" data-value="'+E(value)+'">'+$('#backAlbums svg').outerHTML+'</button>'
  const button=(label,tool=label,value='',on=false)=>'<button data-tool="'+E(tool)+'" data-value="'+E(value)+'" aria-pressed="'+on+'">'+E(label)+'</button>'
  const opts=(items,v)=>items.map(t=>'<option '+(v===t?'selected':'')+'>'+E(t)+'</option>').join('')
  const input=(name,v='',placeholder='')=>'<input name="'+name+'" value="'+E(v)+'" placeholder="'+E(placeholder)+'" maxlength="64" required>'
@@ -3475,8 +3483,8 @@ var organizer=(()=>{
    if(isGroup(f))html+=groupBar(s)
    else if(f.mode==='资料库')html+=['全部资料',...kinds].map(t=>button(t,'资料分类',t,(f.category||'全部资料')===t)).join('')+button('识别图片文字','ocr')+button('搜索文字')
    else if(['日期修复','日期待核对'].includes(f.mode))html+='<small>缺少拍摄时间 · 选片后可批量改日期</small>'+button('微信 / QQ','微信 / QQ','',!!f.chat)
-   else if(f.mode==='查看分组'&&f.from)html+=button('‹ 返回'+f.from,'返回分组',f.from)
-   else html+=button('‹ 我的相册','返回相册')
+   else if(f.mode==='查看分组'&&f.from)html+=navBack('返回'+f.from,'返回分组',f.from)
+   else html+=navBack('返回我的相册','返回相册')
    if(!isGroup(f))html+=tutorial(s)
    if(s.smart)html+=button('编辑规则','保存智能相册')+button('移除规则')
   }

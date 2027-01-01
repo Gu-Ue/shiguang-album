@@ -135,10 +135,10 @@ public class Main extends Activity {
   v.result=new HashMap<>(results);v.find=find.getVisibility()==View.VISIBLE;
   v.anchor=deck.mainGrid()?gridAnchor():null;v.timeline=deck.timelineAnchor;
   v.row=grid.getFirstVisiblePosition();v.top=grid.getChildCount()>0?grid.getChildAt(0).getTop()-grid.getPaddingTop():0;
-  if(guide!=null){v.step=guide.step;v.guideOrigin=guide.previousScreen;v.guideScroll=guide.previousScroll;}
+  if(guide!=null){v.find=false;v.step=guide.step;v.guideOrigin=guide.previousScreen;v.guideScroll=guide.previousScroll;}
   if(sectionDialog!=null&&sectionDialog.isShowing())v.section=sectionKind;
   if(sequence!=null&&viewer!=null&&viewer.isShowing())v.open=sequence.get(at).tag;
-  v.selecting=selection.active;
+  v.selecting=guide==null&&selection.active;
   if(v.selecting)for(Vault.Item item:shown)if(selection.has(item.tag))v.selected.add(item.tag);
   return v;
  }
@@ -156,7 +156,7 @@ public class Main extends Activity {
   restoreAnchor(v.anchor,false);
   if(v.open!=null)for(int i=0;i<shown.size();i++)if(v.open.equals(shown.get(i).tag)){show(i);break;}
   if(v.section==3)connectDialog();
-  if(v.step>=-1)root.post(()->{tour();guide.previousScreen=v.guideOrigin;guide.previousScroll=v.guideScroll;guide.page(v.step);});
+  if(v.step>=-1)root.post(()->{tour();if(guide==null)return;guide.previousScreen=v.guideOrigin;guide.previousScroll=v.guideScroll;guide.page(v.step);});
  }
  final ExecutorService jobs=Executors.newSingleThreadExecutor(),images=Executors.newFixedThreadPool(3),media=Executors.newFixedThreadPool(2);
  final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(18000){protected int sizeOf(String key,Bitmap value){return Math.max(1,(value.getAllocationByteCount()+1023)/1024);}};
@@ -338,7 +338,8 @@ public class Main extends Activity {
   heartButton.announceForAccessibility(save?"已收藏":"已取消收藏");
   if(save)Feedback.spark(heartButton);
  }
- void collections(){
+ void collections(){collections(null);}
+ void collections(Guide lesson){
   int total=vault.list.size(),stars=0,videos=0,shots=0;
   for(Vault.Item x:vault.list){
    if(favorite(x))stars++;
@@ -353,7 +354,7 @@ public class Main extends Activity {
   LinearLayout box=row(true);box.setBackground(Ui.panel(this,26));pad(box,16,14);
   LinearLayout title=row(false);pad(title,6,3);
   add(title,text("浏览照片",22,fg,true),0,-2,1,0);
-  title.addView(button("完成",false,close));box.addView(title);
+  title.addView(headerIcon("check","完成",close),dp(44),dp(46));box.addView(title);
   int[] kinds={0,FAVORITES,STILLS,2,SHOTS};
   int[] counts={total,stars,total-videos,videos,shots};
   String[] names={"全部项目","个人收藏","仅照片","视频","截屏"};
@@ -378,12 +379,16 @@ public class Main extends Activity {
   });
   TextView note=text("按文件名和目录识别，仍可在「截屏」中查看。",13,muted,false);
   pad(note,10,4);box.addView(note);
-  ScrollView scroller=new ScrollView(this);scroller.addView(box);
+  if(lesson!=null){lesson.scrollPanel(box);return;}
+  ScrollView scroller=new ScrollView(this){
+   @Override protected void onMeasure(int w,int h){
+    super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(MeasureSpec.getSize(w),dp(500)),MeasureSpec.EXACTLY),h);
+   }
+  };scroller.addView(box);
   outside.setBackgroundColor((frost?0x570f0f10:aurora?0x57091026:0x570c1415));
   outside.setOnClickListener(v->close.run());box.setClickable(true);
-  FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(
-   Math.min(dp(500),Math.max(dp(210),getResources().getDisplayMetrics().widthPixels-dp(20))),-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
-  params.setMargins(0,dp(12),0,dp(12));outside.addView(scroller,params);
+  FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+  params.setMargins(dp(10),dp(12),dp(10),dp(12));outside.addView(scroller,params);
   d.setContentView(outside);d.show();
   Window w=d.getWindow();
   if(w!=null){w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setLayout(-1,-1);}
@@ -442,11 +447,11 @@ public class Main extends Activity {
   LinearLayout top=row(false);pad(top,18,0);
   TextView name=text(x.name,18,fg,true);name.setSingleLine();name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
   add(top,name,0,-2,1,0);
-  TextView done=button("完成",false,this::hideInfo);done.setBackgroundColor(Color.TRANSPARENT);pad(done,8,4);done.setMinimumHeight(dp(48));top.addView(done);
+  TextView done=headerIcon("close","关闭详情",this::hideInfo);top.addView(done,dp(44),dp(48));
   card.addView(top);
   ScrollView scroll=new ScrollView(this);LinearLayout body=row(true);pad(body,14,10);
   int width=Math.min(dp(520),Math.max(dp(210),viewerBody.getWidth()-dp(20)));
-  if(name.getPaint().measureText(x.name)+done.getPaint().measureText("完成")+dp(56)>width){
+  if(name.getPaint().measureText(x.name)+dp(44)+top.getPaddingLeft()+top.getPaddingRight()>width){
    name.setText(x.video?"视频资料":"照片资料");
    TextView filename=text(x.name,15,fg,true);filename.setPadding(dp(4),0,dp(4),dp(6));body.addView(filename);
   }
@@ -497,7 +502,7 @@ public class Main extends Activity {
 
  final AlbumMotion movement=new AlbumMotion(this);
  final KeepSelection selection=new KeepSelection();
- View coverSearch,coverFilter;
+ TextView coverSearch,coverFilter;
  TextView heading,findButton,chooseButton,extra,allButton,assistantPick,addKeep,removeKeep;
  LinearLayout head,find,strip,selectionTop,selectionBottom;
  TextView selectionCount;
@@ -546,23 +551,9 @@ public class Main extends Activity {
   }
  }
  void searchStyle(boolean expanded){
-  if(expanded){
-   head.setBackground(null);heading.setTextSize(21);
-   for(TextView v:new TextView[]{chooseButton,findButton,colButton,extra}){
-    v.setBackground(touchSurface(Color.TRANSPARENT,18));v.setTextColor(green);
-   }
-   findButton.setText("收起");pad(findButton,8,6);pad(chooseButton,8,6);
-  }else{
-   findButton.setText("搜索");pad(findButton,12,6);
-   if(!photoHeader){
-    head.setBackground(aurora?light:null);
-    heading.setTextSize(shortWide()?22:26);
-    findButton.setBackground(touchSurface(Color.TRANSPARENT,22));findButton.setTextColor(fg);
-    chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));
-    pad(chooseButton,15,6);chooseButton.setTextColor(aurora?white:fg);
-    extra.setTextColor(fg);colButton.setTextColor(fg);colButton.setBackground(touchSurface(Color.TRANSPARENT,20));
-   }
-  }
+  heading.setTextSize(expanded?20:headerSize());
+  searchState(findButton,expanded,"搜索");
+  searchState(coverSearch,expanded,"搜索");
  }
  void hideSearch(){
   if(find.getVisibility()!=View.GONE||search.hasFocus()||((SearchTray)find).tween!=null){
@@ -587,9 +578,12 @@ public class Main extends Activity {
   try{if(!value.contentEquals(search.getText()))search.setText(value);}finally{settingQuery=false;}
   filter();
  }
+ boolean compactWindow(int width,int height){
+  return width>=dp(480)&&height<dp(460)&&width>height;
+ }
  boolean shortWide(){
   Configuration c=getResources().getConfiguration();
-  return c.screenHeightDp<460&&c.screenWidthDp>=610;
+  return c.screenHeightDp<460&&c.screenWidthDp>=480&&c.screenWidthDp>c.screenHeightDp;
  }
  void alignSearch(){
   boolean side=shortWide();
@@ -598,7 +592,7 @@ public class Main extends Activity {
    View child=find.getChildAt(i);
    child.setLayoutParams(side?new LinearLayout.LayoutParams(0,-2,i==0?1.15f:1):new LinearLayout.LayoutParams(-1,-2));
   }
-  heading.setTextSize(side?22:26);
+  heading.setTextSize(headerSize());
  }
  int renderedTab=-1,renderedSlot=-1;
  int homePages=HomeSwipe.ALL;
@@ -653,6 +647,9 @@ public class Main extends Activity {
  }
  void pageSettings(){
   if(activeCard!=null)return;
+  pageSettingsCard().show();
+ }
+ PromptCard pageSettingsCard(){
   LinearLayout body=row(true);pad(body,18,4);
   LinearLayout preview=row(false);preview.setGravity(Gravity.CENTER);
   preview.setBackground(fill(bg,16));pad(preview,4,9);
@@ -683,7 +680,7 @@ public class Main extends Activity {
    int pages=HomeSwipe.FIXED|(ai.isChecked()?1<<HomeSwipe.AI:0)|(people.isChecked()?1<<2:0)|(kept.isChecked()?1<<3:0);
    dialog.dismiss();savePages(pages);
   });
-  dialog.show();
+  return dialog;
  }
  // Rounded touch feedback stays in the navigation control. Nothing runs on the photo grid.
  RippleDrawable touchSurface(int base,int radius){
@@ -733,7 +730,10 @@ public class Main extends Activity {
   }
   ((Motion.Dock)filters).select(Math.max(0,current),build);
   if(aurora&&light!=null&&!build&&deck.mainGrid())light.flash();
-  heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?(resultTitle.startsWith("相册 · ")?"我的相册":resultTitle.startsWith("资料库 · ")?"资料库":"画面搜索"):tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"时光相册");
+  heading.setText(tab==1?"我的相册":tab==2?"视频":tab==3?"人物":tab==4?(resultTitle.startsWith("相册 · ")?"我的相册":resultTitle.startsWith("资料库 · ")?"资料库":"画面搜索"):tab==5?"疑似证件":tab==6?"手机保留":tab==FAVORITES?"个人收藏":tab==SHOTS?"截屏":tab==STILLS?"仅照片":tab==ON_DAY?"当天照片":"全部照片");
+  if(tab==1&&!album.isEmpty())heading.setText(albumLabel(album));
+  if(tab==3&&!resultTitle.isEmpty())heading.setText(resultTitle);
+  if(tab==4&&(resultTitle.startsWith("相册 · ")||resultTitle.startsWith("资料库 · ")))heading.setText(displayScope(resultTitle));
   assistantPick.setVisibility(visiblePage(HomeSwipe.AI)?View.VISIBLE:View.GONE);
   boolean scopedAssistant=visiblePage(HomeSwipe.AI)&&(tab==1||tab==4&&resultTitle.startsWith("相册 · "));
   extra.setVisibility(scopedAssistant||tab==0&&!photoHeader||tab==2||tab>=5?View.VISIBLE:View.GONE);
@@ -810,7 +810,7 @@ public class Main extends Activity {
   LinearLayout body=row(true);body.setPadding(dp(16),0,dp(16),dp(24));scroll.addView(body);
   homeTitle(body,"相册管理");
   TextView helpLink=button("",false,this::tour);helpLink.setTag("openGuide");
-  helpLink.setContentDescription("使用教程");Ui.symbol(this,helpLink,"help");
+  helpLink.setContentDescription("使用教程");headerAction(helpLink,"help");
   ((LinearLayout)body.getChildAt(0)).addView(helpLink,dp(46),dp(46));
   LinearLayout devices=row(true);devices.setBackground(Ui.panel(this,20));body.addView(devices,-1,-2);
   Ui.row(this,devices,"screen",online?"更新预览":"连接电脑",(online?"已连接":"离线浏览")+"    "+vault.list.size()+" 项预览",this::connectDialog).setTag("guideconnect");
@@ -840,7 +840,7 @@ public class Main extends Activity {
   if(busy||shown.isEmpty()){toast(busy?"正在同步，请稍候":"当前没有可选择的照片");return;}
   movement.expandDock();selection.begin();if(first>=0&&first<shown.size())selection.toggle(shown.get(first).tag);
   hideSearch();head.setVisibility(View.GONE);strip.setVisibility(View.GONE);filters.setVisibility(View.GONE);
-  selectionTop.setVisibility(View.VISIBLE);selectionBottom.setVisibility(View.VISIBLE);refreshSelection();Motion.rise(selectionBottom,dp(65),180);
+  selectionTop.setVisibility(View.VISIBLE);selectionBottom.setVisibility(View.VISIBLE);refreshSelection();if(guide==null)Motion.rise(selectionBottom,dp(65),180);
   // The switch out of the cover layout can recycle the tapped cell in this very frame.
   if(first>=0&&first<shown.size()&&Motion.enabled()){
    Vault.Item tapped=shown.get(first);
@@ -942,17 +942,40 @@ public class Main extends Activity {
   return Math.max(dp(minDp),Math.round(getResources().getDisplayMetrics().scaledDensity*sp*1.48f)+dp(extraDp));
  }
  void styleInput(EditText field,String hint){
+  field.setImeOptions(field.getImeOptions()|android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
   field.setHint(hint);field.setTextSize(16);field.setSingleLine(true);
   field.setIncludeFontPadding(false);field.setTextColor(fg);field.setHintTextColor(muted);
   field.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
   field.setBackground(fill(Ui.tint(this,night?29:20),16));pad(field,15,9);
   field.setMinimumHeight(lineHeight(48,16,10));
  }
+ // No resting surface. Primary actions use the active theme's ink, even over the photo wash.
+ int headerSize(){return shortWide()?20:23;}
+ int headerInk(boolean primary){return primary?green:frost?muted:fg;}
+ void searchState(TextView v,boolean expanded,String label){
+  v.setContentDescription(expanded?"收起搜索":label);
+  v.setTooltipText(v.getContentDescription());
+  v.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(headerInk(expanded)));
+ }
+ void headerAction(TextView v,String icon){
+  boolean primary=icon.equals("multiSelect")||icon.equals("albumAdd")||icon.equals("compose");
+  Ui.symbol(this,v,icon,headerInk(primary));
+  v.setTooltipText(v.getContentDescription());
+ }
+ TextView headerIcon(String icon,String label,Runnable action){
+  TextView v=button("",false,action);
+  v.setContentDescription(label);
+  headerAction(v,icon);
+  return v;
+ }
+ void headerBackground(LinearLayout bar){
+  if(aurora)bar.setBackground(new Aurora(this,night,ribbon));
+ }
  void homeTitle(LinearLayout body,String label){
   LinearLayout bar=row(false);bar.setGravity(Gravity.CENTER_VERTICAL);
-  bar.setBaselineAligned(false);
+  bar.setBaselineAligned(false);headerBackground(bar);
   bar.setPadding(dp(16),dp(8),dp(16),0);
-  TextView title=text(label,shortWide()?22:26,fg,true);
+  TextView title=text(label,headerSize(),fg,true);title.setTag("pageTitle");
   title.setSingleLine();title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
   title.setEllipsize(TextUtils.TruncateAt.END);title.setMinimumHeight(dp(46));
   add(bar,title,0,ViewGroup.LayoutParams.WRAP_CONTENT,1,0);
@@ -962,13 +985,13 @@ public class Main extends Activity {
  }
  void subHeader(LinearLayout body,Dialog dialog,String title){
   LinearLayout bar=row(false);
-  TextView back=button("",false,dialog::dismiss);back.setContentDescription("返回");Ui.symbol(this,back,"back");
+  TextView back=button("",false,dialog::dismiss);back.setContentDescription("返回");headerAction(back,"back");
   bar.addView(back,dp(46),dp(46));
-  TextView name=text(title,22,fg,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
+  TextView name=text(title,20,fg,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
   add(bar,name,0,-2,1,12);body.addView(bar);
  }
  TextView directoryAction(LinearLayout parent,String icon,String title,Runnable fn){
-  TextView item=button("",false,fn);item.setContentDescription(title);Ui.symbol(this,item,icon);
+  TextView item=headerIcon(icon,title,fn);
   ((LinearLayout)parent.getChildAt(0)).addView(item,dp(44),dp(46));return item;
  }
  void directorySearch(LinearLayout parent,EditText edit,String hint){
@@ -988,8 +1011,7 @@ public class Main extends Activity {
     ime.hideSoftInputFromWindow(edit.getWindowToken(),0);
     edit.clearFocus();tray.reveal(false);
    }
-   toggle.setContentDescription(opening?"收起搜索":hint);
-   toggle.setBackground(touchSurface(opening?pale:Color.TRANSPARENT,22));
+   searchState(toggle,opening,hint);
   });
  }
  void pad(View v,int x,int y){v.setPadding(dp(x),dp(y),dp(x),dp(y));}
@@ -1006,7 +1028,7 @@ public class Main extends Activity {
   GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;
  }
  TextView button(String s,boolean dark,Runnable act){
-  TextView v=text(s,15,dark?accentInk:fg,dark);
+  TextView v=text(s,14,dark?accentInk:fg,dark);
   int tint=dark?accentInk:green;
   v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf((tint&0xffffff)|0x21000000),
     fill(dark?green:pale,15),fill(white,15)));
@@ -1073,10 +1095,12 @@ public class Main extends Activity {
   months.reset();
   getWindow().setBackgroundDrawable(new ColorDrawable(bg));
   setContentView(root);
-  Motion.rise(filters,dp(5),230);Motion.sky(this,root,wasDark,previousBg);
+  // This is the same tab after a palette change. Keep the dock at rest from frame one.
+  Motion.sky(this,root,wasDark,previousBg);
  }
  void buildHome(boolean initial){
   movement.stopUnfold();
+  if(assistantDock!=null)assistantDock.reset();
   root=row(true);pageSurface(root);
   getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(surface);
   int icons=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
@@ -1091,16 +1115,21 @@ public class Main extends Activity {
   }
 
   head.setPadding(dp(16),dp(8),dp(16),0);head.setTranslationZ(2);
-  featuredGrid=photoHeader=false;headerIndex=-1;
-  backHome=button("",false,()->deck.open(deck.detail));backHome.setContentDescription("返回上一级");Ui.symbol(this,backHome,"back");
-  pad(backHome,0,0);backHome.setTextSize(26);backHome.setVisibility(View.GONE);add(head,backHome,dp(42),dp(44),0,0);
-  heading=text("时光相册",26,fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
-  findButton=button("搜索",false,this::searchPanel);findButton.setBackground(touchSurface(Color.TRANSPARENT,22));pad(findButton,12,6);add(head,findButton,-2,lineHeight(46,15,12),0,2);
-  coverSearch=coverTool(true);coverFilter=coverTool(false);
-  add(head,coverSearch,dp(42),dp(42),0,3);add(head,coverFilter,dp(42),dp(42),0,3);
-  chooseButton=button("选择",false,()->startSelection(-1));chooseButton.setBackground(aurora?Aurora.button(dp(22)):touchSurface(pale,24));if(aurora)chooseButton.setTextColor(white);pad(chooseButton,15,6);add(head,chooseButton,-2,lineHeight(44,15,12),0,0);deck.timeline.addView(head);
+  compactSearch=featuredGrid=photoHeader=false;headerIndex=-1;
+  backHome=button("",false,()->deck.open(deck.detail));backHome.setContentDescription("返回上一级");headerAction(backHome,"back");
+  backHome.setVisibility(View.GONE);add(head,backHome,dp(42),dp(44),0,0);
+  heading=text("全部照片",headerSize(),fg,true);heading.setSingleLine();heading.setEllipsize(TextUtils.TruncateAt.END);add(head,heading,0,-2,1,0);
+  findButton=headerIcon("search","搜索",this::searchPanel);
+  add(head,findButton,dp(44),dp(46),0,0);
+  coverSearch=headerIcon("search","搜索",this::searchPanel);
+  coverFilter=headerIcon("tune","筛选与照片布局",this::collections);
+  coverSearch.setVisibility(View.GONE);coverFilter.setVisibility(View.GONE);
+  add(head,coverSearch,dp(44),dp(46),0,0);
+  add(head,coverFilter,dp(44),dp(46),0,0);
+  chooseButton=headerIcon("multiSelect","选择照片",()->startSelection(-1));
+  add(head,chooseButton,dp(44),dp(46),0,0);deck.timeline.addView(head);
   selectionTop=row(false);pad(selectionTop,16,8);selectionTop.setVisibility(View.GONE);
-  selectionTop.addView(button("取消",false,this::stopSelection));
+  selectionTop.addView(headerIcon("close","取消选择",this::stopSelection),dp(44),dp(46));
   selectionCount=text("",18,fg,true);selectionCount.setGravity(Gravity.CENTER);selectionCount.setSingleLine();selectionCount.setEllipsize(TextUtils.TruncateAt.END);add(selectionTop,selectionCount,0,-2,1,1);
   allButton=button("全选",false,()->{List<String> tags=new ArrayList<>();for(Vault.Item x:shown)tags.add(x.tag);selection.all(tags);countSelection();displaySelection(true);});
   assistantPick=button("AI 选片",false,()->AlbumAssistant.open(this,"selected"));
@@ -1109,7 +1138,7 @@ public class Main extends Activity {
   find=new SearchTray();pad(find,13,0);find.setVisibility(View.GONE);
   LinearLayout queryBar=row(false);find.addView(queryBar);
   search=new EditText(this);styleInput(search,"名字、日期、地点");
-  search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+  search.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI|android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
   search.setOnEditorActionListener((field,action,event)->{
    if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)return false;
    field.clearFocus();
@@ -1138,7 +1167,8 @@ public class Main extends Activity {
   dates.setHorizontalScrollBarEnabled(false);dates.addView(quick);find.addView(dates);alignSearch();deck.timeline.addView(find);
   maskDocuments=vault.pref.getBoolean("maskDocuments",true);
   fitTiles=vault.pref.getBoolean("fitTiles",false);
-  cols=GridScale.restore(vault.pref.getInt("columns",3));
+  roundGroups=vault.pref.getBoolean("roundGroups",true);
+  wideGrid=shortWide();cols=preferredColumns();
   filters=new Motion.Dock(this);
   GradientDrawable rail=frost?Frost.sheet(this,36,217):fill((surface&0xffffff)|0xe3000000,36);
   if(!frost)rail.setStroke(Math.max(1,dp(1)),night?0x45ffffff:0xdbffffff);
@@ -1147,8 +1177,8 @@ public class Main extends Activity {
   group=text("",14,muted,false);pad(group,0,6);group.setSingleLine();group.setEllipsize(TextUtils.TruncateAt.MIDDLE);
   group.setOnClickListener(v->{if(tab==3)choosePerson();else if(tab==4){if(resultTitle.startsWith("资料库 · ")||resultTitle.startsWith("相册 · "))chooseAlbum();else sceneDialog();}else if(tab==1)chooseAlbum();});
   strip=row(false);pad(strip,16,0);add(strip,group,0,-2,1,0);
-  extra=button("视频",false,()->{});extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,6);extra.setMinimumHeight(dp(40));strip.addView(extra);
-  colButton=button(cols+" 列",false,this::columnPicker);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(touchSurface(Color.TRANSPARENT,20));
+  extra=button("视频",false,()->{});extra.setTextSize(13);extra.setBackgroundColor(Color.TRANSPARENT);pad(extra,10,6);extra.setMinimumHeight(dp(40));strip.addView(extra);
+  colButton=button(cols+" 列",false,this::columnPicker);colButton.setTextSize(13);pad(colButton,10,4);colButton.setMinimumWidth(dp(54));colButton.setBackground(touchSurface(Color.TRANSPARENT,20));
   add(strip,colButton,-2,lineHeight(34,15,8),0,0);
   LinearLayout.LayoutParams stripParams=new LinearLayout.LayoutParams(-1,-2);
   stripParams.bottomMargin=-dp(32);strip.setTranslationZ(1);
@@ -1159,7 +1189,7 @@ public class Main extends Activity {
   if(grid==null)grid=new PinchGrid();
   grid.setClipToPadding(false);grid.setForeground(new Mist());grid.setDivider(null);grid.setDividerHeight(0);grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
   // MonthRail overlays the list and only intercepts its handle while visible.
-  grid.setVerticalScrollBarEnabled(false);grid.setPadding(0,selection.active?0:dp(34),0,dp(2)+dockInset);
+  grid.setVerticalScrollBarEnabled(false);grid.setPadding(0,selection.active||compactSearch?0:dp(34),0,dp(2)+dockInset);
   colButton.setContentDescription(GridScale.title(cols)+"，调整网格");if(grid.getAdapter()!=adapter)grid.setAdapter(adapter);
   else adapter.notifyDataSetChanged();
   stack.addView(grid);
@@ -1188,10 +1218,13 @@ public class Main extends Activity {
   grid.setOnScrollListener(new AbsListView.OnScrollListener(){public void onScrollStateChanged(AbsListView v,int s){skeletons.scrolling(s!=SCROLL_STATE_IDLE);months.scroll(s!=SCROLL_STATE_IDLE);}public void onScroll(AbsListView v,int first,int visible,int total){months.follow(adapter.photoAt(first));movement.scroll(first);pinDay();if(visible>0)adapter.prefetch(first+visible);}});
   FrameLayout.LayoutParams dock=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
   dock.setMargins(dp(11),0,dp(11),dp(12));host.addView(filters,dock);
+  assistantDock=new AssistantDock(this);
+  host.addView(assistantDock,new FrameLayout.LayoutParams(dp(88),dp(36),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
   selectionBottom=row(false);selectionBottom.setBackground(Ui.floating(this,26));pad(selectionBottom,7,7);selectionBottom.setElevation(dp(5));
   markSelected=icon(HEART,"加入个人收藏",this::selectFavorites);
   markSelected.setBackground(fill(pale,24));add(selectionBottom,markSelected,dp(48),dp(48),0,3);
   TextView addBook=button("加入相册",false,()->new Books(this).add());
+  addBook.setTag("addBook");
   add(selectionBottom,addBook,0,dp(50),1,2);
   removeKeep=button("取消保留",false,()->changeKeep(false));add(selectionBottom,removeKeep,0,dp(50),1,2);
   addKeep=button("添加保留",true,()->changeKeep(true));add(selectionBottom,addKeep,0,dp(50),1,2);
@@ -1237,9 +1270,19 @@ public class Main extends Activity {
    }
   });
  }
+ // A dense landscape grid should never overwrite the user's portrait setting.
+ boolean wideGrid;
+ String columnKey(){return wideGrid?"columnsWide":"columns";}
+ int preferredColumns(){
+  int regular=GridScale.restore(vault.pref.getInt("columns",3));
+  if(!wideGrid)return regular;
+  // Stay within the same day/month/year grouping on first rotation.
+  int fallback=regular<6?Math.min(6,regular*2):regular;
+  return GridScale.restore(vault.pref.getInt(columnKey(),fallback));
+ }
  int cols;
  TextView colButton;
- boolean fitTiles;
+ boolean fitTiles,roundGroups=true;
  private static final android.view.animation.Interpolator EASE=
    new android.view.animation.PathInterpolator(.22f,.78f,.25f,1);
  boolean motionEnabled(){return android.animation.ValueAnimator.areAnimatorsEnabled();}
@@ -1250,7 +1293,7 @@ public class Main extends Activity {
    super.setSelectionFromTop(position,offset);
   }
   @Override protected void onMeasure(int width,int height){
-   if(getPaddingTop()!=(selection.active?0:dp(34))||getPaddingBottom()!=dp(2)+dockInset)setPadding(getPaddingLeft(),selection.active?0:dp(34),getPaddingRight(),dp(2)+dockInset);
+   if(getPaddingTop()!=(selection.active||compactSearch?0:dp(34))||getPaddingBottom()!=dp(2)+dockInset)setPadding(getPaddingLeft(),selection.active||compactSearch?0:dp(34),getPaddingRight(),dp(2)+dockInset);
    super.onMeasure(width,height);
    // AbsListView caches list padding during measurement. Earlier calls use the previous inset.
    if(alignHeader){
@@ -1348,7 +1391,7 @@ public class Main extends Activity {
    if(!pinching||blocked)return;
    blocked=true;
    if(initialCols!=cols){
-    vault.pref.edit().putInt("columns",cols).apply();
+    vault.pref.edit().putInt(columnKey(),cols).apply();
     if(!opened)hint(focusIndex);
    }
    settleZoom();
@@ -1484,10 +1527,7 @@ public class Main extends Activity {
    return super.dispatchTouchEvent(event)||action==MotionEvent.ACTION_DOWN;
   }
  }
- int gap(int count){
-  if(GridScale.compact(count))return dp(1);
-  return dp(tab==0&&(count>3||chosenLayout()!=Mosaic.GRID)?4:2);
- }
+ int gap(int count){return Math.max(1,dp(1));}
  int cellSize(int n){
   int w=grid.getWidth()>0?grid.getWidth():getResources().getDisplayMetrics().widthPixels;
   return GridScale.cell(w-grid.getPaddingLeft()-grid.getPaddingRight(),gap(n),n);
@@ -1581,10 +1621,10 @@ public class Main extends Activity {
   if(!((PinchGrid)grid).pinching&&!GridScale.compact(cols)&&!GridScale.compact(count))Motion.reflow(grid);
   int previous=cols;cols=count;
   PinchGrid g=(PinchGrid)grid;
-  if(!g.pinching||g.blocked)vault.pref.edit().putInt("columns",cols).apply();
+  if(!g.pinching||g.blocked)vault.pref.edit().putInt(columnKey(),cols).apply();
   colButton.setText(cols+" 列");
   colButton.setContentDescription(GridScale.title(cols)+"，调整网格");
-  grid.setPadding(0,selection.active?0:dp(34),0,dp(2)+dockInset);
+  grid.setPadding(0,selection.active||compactSearch?0:dp(34),0,dp(2)+dockInset);
   adapter.rebuild();adapter.notifyDataSetChanged();
   if(!shown.isEmpty()){
    if(y>=0)positionTile(pos,y);
@@ -1655,9 +1695,58 @@ public class Main extends Activity {
   }
  }
 
+ // Shape applies to the outline of each date group. Neither tile sizing
+ // nor scroll anchors depend on this choice.
+ void setGroupShape(boolean round){
+  if(roundGroups==round)return;
+  roundGroups=round;
+  vault.pref.edit().putBoolean("roundGroups",round).apply();
+  int start=grid.getFirstVisiblePosition();
+  for(int i=0;i<grid.getChildCount()&&start+i<adapter.rows.size();i++){
+   View row=grid.getChildAt(i);
+   if(row instanceof LinearLayout&&!adapter.rows.get(start+i).heading)
+    adapter.groupCorners((LinearLayout)row,start+i);
+  }
+  grid.invalidate();
+ }
+ final class ShapeChoice extends TextView{
+  final boolean round;
+  final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+  ShapeChoice(boolean rounded){
+   super(Main.this);round=rounded;
+   setText(round?"圆角":"直角");setTextSize(15);setGravity(Gravity.CENTER);
+   setSingleLine(true);setPadding(dp(25),0,0,0);
+   setContentDescription(round?"照片分组圆角":"照片分组直角");
+   pen.setStyle(Paint.Style.STROKE);pen.setStrokeWidth(1.5f*getResources().getDisplayMetrics().density);
+   setOnClickListener(v->{
+    setGroupShape(round);
+    ViewGroup bar=(ViewGroup)getParent();
+    for(int i=0;i<bar.getChildCount();i++)((ShapeChoice)bar.getChildAt(i)).update();
+   });
+   update();
+  }
+  void update(){
+   boolean active=round==roundGroups;
+   setSelected(active);int ink=active?(aurora?white:accentInk):fg;
+   setTextColor(ink);pen.setColor(ink);
+   setBackground(active?(aurora?Aurora.button(dp(12)):touchSurface(green,12)):touchSurface(Color.TRANSPARENT,12));
+   invalidate();
+  }
+  @Override protected void onDraw(Canvas c){
+   super.onDraw(c);
+   float x=getCompoundPaddingLeft()+getLayout().getLineLeft(0)-dp(17),y=getHeight()/2f;
+   float h=dp(7),r=round?dp(5):0;
+   c.drawRoundRect(x-h,y-h,x+h,y+h,r,r,pen);
+  }
+ }
+ LinearLayout shapePicker(){
+  LinearLayout bar=row(false);bar.setBackground(fill(pale,15));pad(bar,3,3);
+  for(boolean round:new boolean[]{true,false})add(bar,new ShapeChoice(round),0,lineHeight(44,15,10),1,0);
+  return bar;
+ }
  void columnPicker(){
   if(activeCard!=null)return;
-  int key=cols*32+(tab==4?2:0)+(fitTiles?1:0)+(layoutKey()!=null?4:0)+chosenLayout()*8;
+  int key=(tab==0?1024:0)+cols*32+(tab==4?2:0)+(fitTiles?1:0)+(layoutKey()!=null?4:0)+chosenLayout()*8;
   if(gridChoices!=null&&gridChoiceKey==key){gridChoices.show();return;}
   LinearLayout options=row(true);
   LinearLayout title=row(true);pad(title,16,12);
@@ -1665,9 +1754,9 @@ public class Main extends Activity {
   options.addView(privacySwitch());
   LinearLayout scales=row(false);title.addView(scales);
   PromptCard dlg=new PromptCard(this,"照片布局",title,options,fitTiles?"填满画框":"显示完整照片",
-   ()->{activeCard.dismiss();toggleFit();},"取消",null,null);
+   ()->{activeCard.dismiss();toggleFit();},"完成",null,null);
   if(layoutKey()!=null){
-   int perRow=grid.getWidth()>=dp(480)||shortWide()?4:2;
+   int perRow=getResources().getConfiguration().screenWidthDp>=480?4:2;
    for(int base=0;base<Mosaic.LABELS.length;base+=perRow){
     LinearLayout modes=row(false);title.addView(modes);
     for(int i=base;i<base+perRow;i++){
@@ -1680,6 +1769,7 @@ public class Main extends Activity {
     }
    }
   }
+  if(tab==0)add(title,shapePicker(),-1,-2,0,3);
   for(int n:GridScale.STEPS){
    if(options.getChildCount()>0)Prompt.groupGap(this,options);
    GridOption option=new GridOption();option.bind(n);
@@ -1727,48 +1817,43 @@ public class Main extends Activity {
   }
   ui(()->{people=all;named=names;deck.invalidatePage(2);});
  }
- View coverTool(boolean searchIcon){
-  View v=new View(this){
-   final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
-   @Override protected void onDraw(Canvas c){
-    super.onDraw(c);c.save();c.scale(getWidth()/42f,getHeight()/42f);
-    pen.setStrokeCap(Paint.Cap.ROUND);pen.setStyle(Paint.Style.STROKE);
-    pen.setStrokeWidth(1.7f);pen.setColor(white);
-    if(searchIcon){
-     c.drawCircle(19.5f,19.5f,7,pen);c.drawLine(24.5f,24.5f,30,30,pen);
-    }else{
-     for(int k=0;k<2;k++){
-      int x=k==0?17:25,y=k==0?17:25;
-      c.drawLine(11,y,x-3,y,pen);c.drawLine(x+3,y,31,y,pen);c.drawCircle(x,y,2.65f,pen);
-     }
-    }
-    c.restore();
-   }
-  };
-  v.setContentDescription(searchIcon?"搜索":"筛选与照片布局");
-  v.setBackground(coverButton());v.setVisibility(View.GONE);
-  v.setOnClickListener(b->{if(searchIcon)searchPanel();else collections();});return v;
- }
- Drawable coverButton(){
-  GradientDrawable d=fill(0x8820282b,28);
-  d.setStroke(Math.max(1,dp(1)),0x66ffffff);
-  return new RippleDrawable(android.content.res.ColorStateList.valueOf(0x30ffffff),d,null);
- }
+ AssistantDock assistantDock;
  int dockInset;
  boolean featuredGrid,photoHeader;
  int headerIndex=-1;
  static final int HEADER_FADE_DP=12;
+ // The background and the scrolling date must meet on the same colour.
+ int daylightEdge(){return aurora?0xffeff1fe:frost?0xffe9eff2:0xfff2f7f4;}
  // A compact two-photo backdrop is independent of the scrolling list.
  // Only reuse in-memory thumbnails. Never request originals or unmask IDs.
  final class HeaderPhotos extends Drawable{
   final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
   final Rect src=new Rect(),dst=new Rect();
+  // One small cached layer. The title side stays bright, colour collects behind
+  // the controls. Crop to the middle of the photo rather than squeezing it.
+  final Bitmap wash=night?null:Bitmap.createBitmap(12,6,Bitmap.Config.ARGB_8888);
+  final Canvas sampler=night?null:new Canvas(wash);
+  final Paint mask=night?null:new Paint();
+  final GradientDrawable haze=night?null:new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+    aurora?new int[]{0xffe9efff,0xffdde2fc,0xffe6dffe}:
+    frost?new int[]{0xfff6f5f3,0xffd5e4ef}:new int[]{0xfffafbf9,0xffe0eee9});
+  int sampled;
+  final GradientDrawable daylight=night?null:new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+   new int[]{bg,(bg&0xffffff)|0x55000000,bg&0xffffff,(daylightEdge()&0xffffff)|0x33000000,
+    (daylightEdge()&0xffffff)|0x92000000,(daylightEdge()&0xffffff)|0xe0000000,daylightEdge()});
+  HeaderPhotos(){
+   if(night)return;
+   // Apply the horizontal mask once per safe thumbnail, never to a screen-sized layer.
+   mask.setShader(new LinearGradient(wash.getWidth()*.15f,0,wash.getWidth()*.83f,0,
+    0x00ffffff,0x38ffffff,Shader.TileMode.CLAMP));
+   mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+  }
   final GradientDrawable shade=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
    new int[]{0x99070f19,0x80081116,0xaa071014,0xc0071014});
   final GradientDrawable fade=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
    new int[]{bg&0xffffff,(bg&0xffffff)|0x3c000000,(bg&0xffffff)|0xc3000000,bg});
   final GradientDrawable tail=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-   new int[]{bg,bg&0xffffff});
+   new int[]{night?bg:daylightEdge(),(night?bg:daylightEdge())&0xffffff});
   void tile(Canvas canvas,int index,int left,int right,int h){
    if(index<0||index>=shown.size()||left>=right||h<1)return;
    Vault.Item item=shown.get(index);
@@ -1788,18 +1873,58 @@ public class Main extends Activity {
    // One continuous backdrop behind the title. Dissolve into the
    // theme at the first day instead of painting a second band over the date.
    int h=edge+dp(HEADER_FADE_DP);
-   paint.setColor(0xff263845);canvas.drawRect(0,0,w,h,paint);
+   if(!night){
+    drawDaylight(canvas,dayPreview(),w,h);
+    return;
+   }
    int a=-1,b=-1;
    for(int i=Math.max(0,headerIndex),end=Math.min(shown.size(),i+8);i<end;i++){
     Vault.Item item=shown.get(i);
     if(shielded(item)||cache.get(item.key())==null&&fallback(item.key())==null)continue;
     if(a==-1)a=i;else{b=i;break;}
    }
+   paint.setColor(0xff263845);canvas.drawRect(0,0,w,h,paint);
    int split=b<0?w:(2*w)/3;
    tile(canvas,a,0,split,h);tile(canvas,b,split+dp(2),w,h);
    shade.setBounds(0,0,w,h);shade.draw(canvas);
    fade.setBounds(0,edge-dp(night?22:9),w,h);fade.draw(canvas);
    tail.setBounds(0,h,w,h+dp(34));tail.draw(canvas);
+  }
+  Bitmap dayPreview(){
+   int start=Math.max(0,headerIndex);
+   if(start>=shown.size()||adapter.rows.isEmpty())return null;
+   int row=adapter.rowAt(start);
+   if(row>=adapter.rows.size())return null;
+   int end=Math.min(shown.size(),Math.min(start+8,adapter.rows.get(row).end));
+   for(int i=start;i<end;i++){
+    Vault.Item item=shown.get(i);
+    if(shielded(item))continue;
+    String key=item.key();
+    Bitmap image=cache.get(key);
+    if(image==null)image=fallback(key);
+    if(image!=null&&!image.isRecycled()&&image.getConfig()!=Bitmap.Config.HARDWARE)return image;
+   }
+   return null;
+  }
+  void drawDaylight(Canvas c,Bitmap image,int w,int h){
+   int id=image==null?0:image.getGenerationId();
+   if(id!=0&&id!=sampled){
+    wash.eraseColor(Color.TRANSPARENT);
+    int iw=image.getWidth(),ih=image.getHeight();
+    int sw=Math.min(iw,Math.max(1,ih*2)),sh=Math.min(ih,Math.max(1,iw/2));
+    int x=(iw-sw)/2,y=Math.round((ih-sh)*.46f);
+    src.set(x,y,x+sw,y+sh);
+    dst.set(0,0,wash.getWidth(),wash.getHeight());
+    sampler.drawBitmap(image,src,dst,paint);
+    sampler.drawRect(dst,mask);
+   }
+   sampled=id;
+   dst.set(0,0,w,h);
+   haze.setBounds(dst);haze.draw(c);
+   if(id!=0)c.drawBitmap(wash,null,dst,paint);
+   // Meet the sticky date at exactly its first colour. Leave the page visible below.
+   daylight.setBounds(dst);daylight.draw(c);
+   tail.setBounds(0,h,w,h+dp(32));tail.draw(c);
   }
   public int getOpacity(){return PixelFormat.TRANSLUCENT;}
   public void setAlpha(int alpha){}
@@ -1815,18 +1940,14 @@ public class Main extends Activity {
   findButton.setVisibility(enabled?View.GONE:View.VISIBLE);
   colButton.setVisibility(enabled?View.GONE:View.VISIBLE);
   if(tab==0)extra.setVisibility(enabled?View.GONE:View.VISIBLE);
-  heading.setTextSize(enabled?28:26);
+  heading.setTextSize(headerSize());
   group.setVisibility(enabled?View.GONE:View.VISIBLE);
   pad(group,0,6);
-  head.setPadding(dp(enabled?18:16),dp(enabled?15:8),dp(16),dp(enabled?12:0));
-  chooseButton.setPadding(dp(enabled?14:15),dp(6),dp(enabled?14:15),dp(6));
-  heading.setTextColor(enabled?white:fg);group.setTextColor(enabled?white:muted);
+  head.setPadding(dp(16),dp(enabled?10:8),dp(16),dp(enabled?6:0));
+  boolean darkCover=enabled&&night;
+  heading.setTextColor(darkCover?white:fg);group.setTextColor(muted);
   head.setBackground(enabled?null:aurora?light:null);
-  findButton.setBackground(touchSurface(enabled?0x70202931:Color.TRANSPARENT,24));
-  chooseButton.setBackground(enabled?coverButton():aurora?Aurora.button(dp(22)):touchSurface(pale,24));
-  colButton.setBackground(touchSurface(enabled?0x70202931:Color.TRANSPARENT,20));
-  for(TextView v:new TextView[]{findButton,extra,colButton,chooseButton})
-   v.setTextColor(enabled||v==chooseButton&&aurora?white:fg);
+  extra.setTextColor(fg);colButton.setTextColor(fg);
   if(find.getVisibility()==View.VISIBLE)searchStyle(true);
   if(tab==0)group.setText(shown.size()+" 项");
   pinnedIndex=-1;
@@ -1880,12 +2001,38 @@ public class Main extends Activity {
    return super.dispatchTouchEvent(event);
   }
   @Override protected void onMeasure(int w,int h){
+   assistantDock.sync();
    dockInset=0;
-   if(filters!=null&&filters.getVisibility()==VISIBLE){
+   int width=MeasureSpec.getSize(w),height=MeasureSpec.getSize(h);
+   boolean low=width>height&&height<dp(260);
+   boolean hideNav=low&&!assistantDock.resizing();
+   assistantDock.getLayoutParams().height=dp(low&&height<dp(150)?16:compactWindow(width,height)?26:36);
+   // IMEs on short screens can leave only 110 dp. Keep the search field and
+   // results together, then restore both bars when the keyboard goes away.
+   boolean typing=low&&!selection.active&&find.getVisibility()==VISIBLE;
+   if(compactSearch!=typing){
+    compactSearch=typing;
+    head.getLayoutParams().height=typing?0:-2;
+    strip.getLayoutParams().height=typing?0:-2;
+    pinnedIndex=-1;
+   }
+   if(filters!=null){
+    FrameLayout.LayoutParams nav=(FrameLayout.LayoutParams)filters.getLayoutParams();
+    nav.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;
+    nav.width=width>dp(620)?dp(592):-1;
+    // During adjustResize the keyboard can leave less than two rows of content.
+    nav.height=hideNav?0:-2;
+    nav.bottomMargin=dp(shortWide()?5:12);
+   }
+   if(filters!=null&&!hideNav&&filters.getVisibility()==VISIBLE){
     measureChildWithMargins(filters,w,0,h,0);
-    dockInset=filters.getMeasuredHeight()+dp(18);
+    dockInset=filters.getMeasuredHeight()+dp(shortWide()?9:18);
    }
    if(selectionBottom!=null&&selectionBottom.getVisibility()==VISIBLE){
+    FrameLayout.LayoutParams pick=(FrameLayout.LayoutParams)selectionBottom.getLayoutParams();
+    pick.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;
+    pick.width=width>dp(548)?dp(528):-1;
+    pick.bottomMargin=dp(shortWide()?5:10);
     measureChildWithMargins(selectionBottom,w,0,h,0);
     dockInset=selectionBottom.getMeasuredHeight()+dp(18);
    }
@@ -1903,10 +2050,19 @@ public class Main extends Activity {
     // The featured tile affects cell geometry only. Every density uses the same section headings.
     boolean floating=tab==0&&!selection.active&&head.getVisibility()==VISIBLE&&find.getVisibility()!=VISIBLE
       &&strip.getVisibility()==VISIBLE&&!shown.isEmpty()
-      &&getResources().getConfiguration().fontScale<=1.2f
-      &&MeasureSpec.getSize(w)>=dp(340)&&MeasureSpec.getSize(h)>dp(480);
-    boolean cover=floating&&chosenLayout()==Mosaic.GRID&&cols==3&&MeasureSpec.getSize(w)/cols>=dp(112);
+      &&(getResources().getConfiguration().fontScale<=1.2f||width>=dp(480))
+      &&width>=dp(340)&&(height>dp(480)||compactWindow(width,height)&&!low);
+    boolean cover=floating&&height>dp(480)&&chosenLayout()==Mosaic.GRID&&cols==3&&MeasureSpec.getSize(w)/cols>=dp(112);
+    // Inset the whole list, not individual cells. ListView hit testing, gesture
+    // anchors and mosaic sizing then continue to use one local coordinate system.
+    int inset=dayInset();
+    FrameLayout.LayoutParams list=(FrameLayout.LayoutParams)grid.getLayoutParams();
+    list.leftMargin=list.rightMargin=inset;
     updateCover(floating,cover);
+    if(floating){
+     boolean wide=compactWindow(width,height);
+     head.setPadding(dp(16),dp(wide?5:10),dp(16),dp(wide?3:6));
+    }
     int overlap=summaryInset();
     ((LinearLayout.LayoutParams)strip.getLayoutParams()).bottomMargin=-overlap;
     if(floating)syncHeaderPhotos();
@@ -1919,11 +2075,13 @@ public class Main extends Activity {
  }
  // The fade and the scrolling photos share a single edge, independent of ListView padding.
  final class Mist extends Drawable{
-  final GradientDrawable bottom,date;
+  final GradientDrawable bottom,date,softDate;
   Mist(){
    int clear=bg&0xffffff;
    date=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
     new int[]{bg,clear|0xda000000,clear|0xc8000000,clear|0xb0000000,clear});
+   softDate=night?null:new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+    new int[]{daylightEdge(),clear|0xda000000,clear|0xc8000000,clear|0xb0000000,clear});
    bottom=new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,new int[]{clear|0xb0000000,clear|0x58000000,clear});
   }
   @Override public void draw(Canvas c){
@@ -1935,8 +2093,9 @@ public class Main extends Activity {
     int tail=Math.max(dp(6),dp(14)+shift);
     int top=photoEdge(),end=summaryInset()+pinned.getHeight()+shift+tail;
     if(end>top){
-     date.setBounds(b.left,b.top+top,b.right,b.top+end);
-     date.draw(c);
+     GradientDrawable curtain=photoHeader&&softDate!=null?softDate:date;
+     curtain.setBounds(b.left,b.top+top,b.right,b.top+end);
+     curtain.draw(c);
     }
    }
    if(dockInset>0){
@@ -2073,7 +2232,7 @@ public class Main extends Activity {
   for(Vault.Item x:vault.list)files.put(x.id,x);
   List<Person> matches=new ArrayList<>(people);
   LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);pageSurface(body);
-  homeTitle(body,"人物相册");
+  homeTitle(body,"人物");
   EditText query=new EditText(this);directorySearch(body,query,"查找已命名的人物");
   DirectoryGrid faces=new DirectoryGrid(true);faces.attach(body);
   faces.setHorizontalSpacing(dp(6));faces.setVerticalSpacing(dp(10));
@@ -2266,7 +2425,6 @@ public class Main extends Activity {
    homeTitle(body,"我的相册");
    directorySearch(body,input,"相册名、文件名、地点或日期");list.attach(body);
    reload();
-   directoryAction(body,"plus","新建相册",()->manager.create(Collections.emptyList())).setTag("albumCreate");
    directoryAction(body,"more","更多相册选项",()->{
     LinearLayout options=row(true);pad(options,12,4);
     android.app.AlertDialog menu=new Prompt(Main.this).setTitle("相册选项").setView(options).create();
@@ -2275,6 +2433,9 @@ public class Main extends Activity {
     if(visiblePage(HomeSwipe.AI))AlbumAssistant.card(Main.this,options);
     menu.show();
    }).setTag("albumOptions");
+   TextView create=headerIcon("albumAdd","新建相册",()->manager.create(Collections.emptyList()));
+   create.setTag("albumCreate");
+   ((LinearLayout)body.getChildAt(0)).addView(create,dp(44),dp(46));
    list.setHorizontalSpacing(dp(12));list.setVerticalSpacing(dp(14));
    list.setSelector(new ColorDrawable(Color.TRANSPARENT));
    list.setAdapter(this);
@@ -2419,7 +2580,7 @@ public class Main extends Activity {
    if(!visibleInCollection(x,hide))continue;
    if(query!=null&&(!query.dateMatches(x.date)||query.memory()&&x.noMemory))continue;
    if(query!=null&&query.hasWords()){
-    String index=(x.searchNotes+" "+x.name+" "+x.date+" "+areas.optString(x.tag,"")+" "+x.album.replace("手机/2026-11-14/","手机/")+" "+named.getOrDefault(x.id,"")+(x.video?" 视频":" 照片 图片")+(x.album.endsWith("/Camera")?" 相机":"")+(x.album.endsWith("/Screenshots")?" 截图":"")).toLowerCase(Locale.ROOT);
+    String index=(x.searchNotes+" "+x.name+" "+x.date+" "+areas.optString(x.tag,"")+" "+x.album.replace("手机/2024-04-08/","手机/")+" "+named.getOrDefault(x.id,"")+(x.video?" 视频":" 照片 图片")+(x.album.endsWith("/Camera")?" 相机":"")+(x.album.endsWith("/Screenshots")?" 截图":"")).toLowerCase(Locale.ROOT);
     if(!query.matches(index))continue;
    }
    next.add(x);
@@ -2429,6 +2590,7 @@ public class Main extends Activity {
   ((PinchGrid)grid).resetZoom();shown=next;nav();
   updateTimes();if(next.isEmpty())emptyState();
   String scope=tab==ON_DAY?dayFilter:tab==3?resultTitle:tab==4?displayScope(resultTitle):tab==1?albumLabel(album):"";
+  if(scope.contentEquals(heading.getText()))scope="";
   group.setText((scope.isEmpty()?"":scope+"    ")+next.size()+" 项");
   ((PinchGrid)grid).signal=-1;
   adapter.rebuild();months.reset();adapter.notifyDataSetChanged();grid.setSelectionFromTop(0,0);
@@ -2442,12 +2604,17 @@ public class Main extends Activity {
   int pos=grid.getFirstVisiblePosition()+start;
   if(pos<0||pos>=adapter.rows.size())return;
   GridAdapter.DayRow row=adapter.rows.get(pos);
-  if(headerIndex!=row.start){
-   headerIndex=row.start;
+  // Keep the daylight tint stable while browsing the same date.
+  int index=!night&&row.header>=0&&row.header<adapter.rows.size()
+    ?adapter.rows.get(row.header).start:row.start;
+  if(headerIndex!=index){
+   headerIndex=index;
    deck.timeline.invalidate();
   }
  }
- int summaryInset(){return selection.active?0:dp(32);}
+ int dayInset(){return tab==0?dp(GridScale.compact(cols)?6:12):0;}
+ boolean compactSearch;
+ int summaryInset(){return selection.active||compactSearch?0:dp(32);}
  int photoEdge(){
   boolean cover=photoHeader&&!selection.active&&pinned!=null&&pinned.getVisibility()==View.VISIBLE;
   return summaryInset()+(cover?dp(HEADER_FADE_DP):0);
@@ -2477,14 +2644,15 @@ public class Main extends Activity {
   if(pinnedIndex!=header){
    pinnedIndex=header;
    LinearLayout v=(LinearLayout)adapter.getView(header,pinned.getChildAt(0),grid);
-   v.setPadding(v.getPaddingLeft(),dp(6),v.getPaddingRight(),v.getPaddingBottom());
+   int side=dayInset();
+   v.setPadding(side+v.getPaddingLeft(),dp(6),side+v.getPaddingRight(),v.getPaddingBottom());
    if(v.getParent()==null)pinned.addView(v,new FrameLayout.LayoutParams(-1,-2));
   }
   pinned.setVisibility(View.VISIBLE);
   // ListView can publish its first scroll while the parent is already laying out.
   // In that pass the previously GONE sibling has skipped measurement.
   if(pinned.getMeasuredHeight()==0&&grid.getWidth()>0){
-   pinned.measure(View.MeasureSpec.makeMeasureSpec(grid.getWidth(),View.MeasureSpec.EXACTLY),
+   pinned.measure(View.MeasureSpec.makeMeasureSpec(grid.getWidth()+2*dayInset(),View.MeasureSpec.EXACTLY),
      View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
   }
   int shift=0;
@@ -2659,7 +2827,7 @@ public class Main extends Activity {
     MiniTile tile=(MiniTile)getChildAt(i);
     if(tile.getVisibility()!=VISIBLE||tile.getAlpha()==0)continue;
     Bitmap image=tile.image;
-    if(image!=null&&!tile.masked&&tile.cold==null&&!fitTiles&&!tile.movie&&!tile.star&&!tile.protectedItem&&!tile.isSelected()&&tile.inset==1){
+    if(!selection.active&&image!=null&&!tile.masked&&tile.cold==null&&!fitTiles&&!tile.movie&&!tile.star&&!tile.protectedItem&&!tile.isSelected()&&tile.inset==1){
      int w=image.getWidth(),h=image.getHeight(),side=Math.min(w,h);
      tileSource.set((w-side)/2,(h-side)/2,(w-side)/2+side,(h-side)/2+side);
      tileDest.set(tile.getLeft(),tile.getTop(),tile.getRight(),tile.getBottom());
@@ -2674,7 +2842,27 @@ public class Main extends Activity {
   }
  }
  final Motion.Batch skeletons=new Motion.Batch();
+ Ui.Symbol tileExpand;
  class MiniTile extends View{
+  boolean previewTap;
+  int previewSide(){return Math.min(dp(30),Math.min(getWidth(),getHeight())/2);}
+  boolean corner(MotionEvent e){return e.getX()>=getWidth()-previewSide()&&e.getY()<previewSide();}
+  @Override public boolean onTouchEvent(MotionEvent e){
+   switch(e.getActionMasked()){
+    case MotionEvent.ACTION_DOWN:previewTap=selection.active&&corner(e);break;
+    case MotionEvent.ACTION_UP:previewTap&=corner(e);break;
+    case MotionEvent.ACTION_CANCEL:previewTap=false;break;
+   }
+   return super.onTouchEvent(e);
+  }
+  @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo node){
+   super.onInitializeAccessibilityNodeInfo(node);
+   if(selection.active)node.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(0x01000155,"放大查看"));
+  }
+  @Override public boolean performAccessibilityAction(int action,Bundle args){
+   if(action==0x01000155&&selection.active&&index<shown.size()&&getTag()==shown.get(index)){show(index);return true;}
+   return super.performAccessibilityAction(action,args);
+  }
   Motion.Batch.Cold cold;
   Bitmap image;
   boolean star,movie,protectedItem,masked;
@@ -2685,6 +2873,7 @@ public class Main extends Activity {
    super(Main.this);
    setOnClickListener(v->{
     if(index>=shown.size()||getTag()!=shown.get(index))return;
+    if(previewTap&&selection.active){previewTap=false;show(index);return;}
     if(!selection.active&&cols>=12){
      int y=((View)getParent()).getTop()+getHeight()/2;
      resizeGrid(5,index,y);((PinchGrid)grid).hint(index);
@@ -2697,7 +2886,7 @@ public class Main extends Activity {
   }
   void bind(int i){
    if(cold!=null)cold.cancel();
-   index=i;Vault.Item item=shown.get(i);setTag(item);setAlpha(1f);
+   previewTap=false;index=i;Vault.Item item=shown.get(i);setTag(item);setAlpha(1f);
    token++;tinyPending.remove(this);
    String key=item.key();
    image=tiles.get(key);
@@ -2755,8 +2944,14 @@ public class Main extends Activity {
   }
   protected void onDraw(Canvas c){paintTile(c);}
   void paintTile(Canvas c){
-   if(inset==1){paintContents(c);return;}
-   int save=c.save();c.scale(inset,inset,getWidth()*.5f,getHeight()*.5f);paintContents(c);c.restoreToCount(save);
+   if(inset==1)paintContents(c);
+   else{int save=c.save();c.scale(inset,inset,getWidth()*.5f,getHeight()*.5f);paintContents(c);c.restoreToCount(save);}
+   if(selection.active){
+    int side=previewSide(),x=getWidth()-side/2,y=side/2,r=side*2/5;
+    tilePaint.setStyle(Paint.Style.FILL);tilePaint.setColor(0xa5000000);c.drawCircle(x,y,r,tilePaint);
+    if(tileExpand==null)tileExpand=new Ui.Symbol(Main.this,"previewPhoto",16,Color.WHITE);
+    tileExpand.setBounds(x-r,y-r,x+r,y+r);tileExpand.draw(c);
+   }
   }
   void paintContents(Canvas c){
    Paint pen=tilePaint;
@@ -2788,7 +2983,7 @@ public class Main extends Activity {
     pen.setStrokeWidth(Math.max(2,r*.75f));
     c.drawLine(n*.26f,n*.5f,n*.44f,n*.68f,pen);c.drawLine(n*.44f,n*.68f,n*.76f,n*.32f,pen);
    }else{
-    if(!masked&&(star||protectedItem)){
+    if(!selection.active&&!masked&&(star||protectedItem)){
      pen.setColor(white);c.drawCircle(n-r*1.65f,r*1.65f,r*1.25f,pen);
      pen.setColor(star?0xffd73c61:(frost?0xff333236:aurora?0xff5345bd:0xff137465));c.drawCircle(n-r*1.65f,r*1.65f,r,pen);
     }
@@ -2834,7 +3029,7 @@ public class Main extends Activity {
      return rect;
     }
     int edge=cellSize(cols),left=k*(availableWidth()+gap(cols))/cols;
-    return new Rect(left,0,left+edge,edge);
+    return new Rect(left,0,(k+1)*(availableWidth()+gap(cols))/cols-gap(cols),edge);
    }
    target.arrange(style,shown,r.start,r.end-r.start,cols,availableWidth(),gap(cols));
    int x=target.left[k],y=target.top[k];
@@ -2944,6 +3139,42 @@ public class Main extends Activity {
       band.left[i]+band.width[i],band.top[i]+band.height[i]);
    }
   }
+  // Round only the outside corners of the first/last band of a day.
+  // Extend the outline past an internal seam to leave those corners square.
+  final class DayOutline extends ViewOutlineProvider{
+   final boolean first,last;
+   DayOutline(boolean first,boolean last){this.first=first;this.last=last;}
+   @Override public void getOutline(View v,Outline out){
+    ViewGroup line=(ViewGroup)v;
+    int right=0,bottom=0,top=v.getHeight();
+    for(int i=0;i<line.getChildCount();i++){
+     View tile=line.getChildAt(i);
+     top=Math.min(top,tile.getTop());
+     right=Math.max(right,tile.getRight());bottom=Math.max(bottom,tile.getBottom());
+    }
+    int r=Math.min(dp(GridScale.compact(cols)?8:16),Math.min(right,bottom-top)/2);
+    if(r<=0){out.setRect(0,0,v.getWidth(),v.getHeight());return;}
+    out.setRoundRect(0,first?top:top-r,right,last?bottom:bottom+r,r);
+   }
+  }
+  final DayOutline dayTop=new DayOutline(true,false),dayBottom=new DayOutline(false,true),
+    dayBoth=new DayOutline(true,true);
+  final View.OnLayoutChangeListener dayLayout=(v,l,t,r,b,ol,ot,or,ob)->v.invalidateOutline();
+  void groupCorners(LinearLayout line,int index){
+   DayOutline shape=null;
+   if(roundGroups&&dayInset()>0){
+    boolean first=index==0||rows.get(index-1).heading;
+    boolean last=index+1==rows.size()||rows.get(index+1).heading;
+    shape=first?(last?dayBoth:dayTop):last?dayBottom:null;
+   }
+   if(line.getOutlineProvider()!=shape){
+    if(shape!=null)line.addOnLayoutChangeListener(dayLayout);
+    else line.removeOnLayoutChangeListener(dayLayout);
+    line.setOutlineProvider(shape);
+   }
+   line.setClipToOutline(shape!=null);
+   if(shape!=null)line.invalidateOutline();
+  }
   // ListView skips disabled positions on keyboard and accessibility jumps.
   // Keep rows positionable. Individual cells handle the actual taps.
   public View getView(int index,View reuse,ViewGroup parent){
@@ -2958,7 +3189,11 @@ public class Main extends Activity {
      TextView count=text("",14,muted,false);count.setSingleLine();line.addView(count);
 
     }
-    line.setPadding(dp(12),dp(index==0?6:17),dp(GridScale.compact(cols)?28:12),dp(9));
+    if(dayInset()>0){
+     boolean dense=GridScale.compact(cols);
+     line.setPadding(dp(dense?10:4),dp(index==0?6:15),dp(dense?28:4),dp(10));
+    }
+    else line.setPadding(dp(12),dp(index==0?6:17),dp(GridScale.compact(cols)?28:12),dp(9));
     TextView date=(TextView)line.getChildAt(0),area=(TextView)line.getChildAt(1);
     date.setTextColor(fg);area.setTextColor(muted);
     date.setText(periodLabel(r.day));date.setTag(r.day);
@@ -2980,7 +3215,7 @@ public class Main extends Activity {
    boolean compact=GridScale.compact(cols);
    if(style!=Mosaic.GRID){
     MosaicLine band=line instanceof MosaicLine?(MosaicLine)line:new MosaicLine();
-    band.bind(r);return band;
+    band.bind(r);groupCorners(band,index);return band;
    }
    if(line==null||line instanceof MosaicLine||compact!=(line instanceof MiniStrip))line=compact?new MiniStrip():row(false);
    int width=parent.getWidth()>0?parent.getWidth():getResources().getDisplayMetrics().widthPixels;
@@ -2995,17 +3230,19 @@ public class Main extends Activity {
    if(line.getChildCount()>count)line.removeViews(count,line.getChildCount()-count);
    for(int k=0;k<count;k++){
     int i=r.start+k;
-    int margin=k==0?0:gap+(k*spare/Math.max(1,cols-1)-(k-1)*spare/Math.max(1,cols-1));
+    // Put rounding remainders in thumbnail widths, never in the seams.
+    int margin=k==0?0:gap;
+    size=height+((k+1)*spare/cols-k*spare/cols);
     if(compact){
      MiniTile tile=(MiniTile)line.getChildAt(k);
      if(tile==null){
       tile=new MiniTile();
-      LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,size);lp.leftMargin=margin;
+      LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(size,height);lp.leftMargin=margin;
       line.addView(tile,lp);
      }else{
       LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)tile.getLayoutParams();
-      if(lp.width!=size||lp.height!=size||lp.leftMargin!=margin){
-       lp.width=lp.height=size;lp.leftMargin=margin;tile.setLayoutParams(lp);
+      if(lp.width!=size||lp.height!=height||lp.leftMargin!=margin){
+       lp.width=size;lp.height=height;lp.leftMargin=margin;tile.setLayoutParams(lp);
       }
      }
      tile.bind(i);continue;
@@ -3024,6 +3261,7 @@ public class Main extends Activity {
      }
     }
    }
+   groupCorners(line,index);
    return line;
   }
   void updateVisible(){updateVisible(false);}
@@ -3053,20 +3291,24 @@ public class Main extends Activity {
   final class PhotoCell extends FrameLayout{
    final Motion.PreviewImage image=new Motion.PreviewImage(Main.this);
    TextView play,keep,check;
-   ImageButton star;
+   ImageButton star,expand;
    Vault.Item bound;
    int tint,index;
    PhotoCell(){
-    super(Main.this);setClipToOutline(true);
+    super(Main.this);
     image.setScaleType(ImageView.ScaleType.CENTER_CROP);addView(image);
     setOnClickListener(v->{if(current())toggleItem(index);});
     setOnLongClickListener(v->{if(current())((PinchGrid)grid).beginDrag(index);return true;});
    }
    boolean current(){return index<shown.size()&&getTag()==shown.get(index);}
    void style(){
-    if(tint==placeholder)return;
+    // Android prefers the innermost rounded clip. Only the date band
+    // should clip grouped photos, otherwise its outer corners disappear.
+    boolean separate=dayInset()==0;
+    if(tint==placeholder&&getClipToOutline()==separate)return;
     tint=placeholder;
-    setBackground(fill(placeholder,1));
+    setClipToOutline(separate);
+    setBackground(fill(placeholder,separate?1:0));
     if(play!=null)play.setBackground(fill(frost?0x9919191b:aurora?0x99101333:0x990c1614,5));
     if(keep!=null)keep.setBackground(fill(frost?0xe5242327:aurora?0xea4639ae:0xe51d5543,6));
    }
@@ -3106,7 +3348,12 @@ public class Main extends Activity {
      keep.setContentDescription(label);
      keep.setText(cols>4||keep.getPaint().measureText(label)>width-dp(select||heart?46:18)?(doc?"证":"留"):label);
     }
-    if(keep!=null)keep.setVisibility(showKeep?VISIBLE:GONE);
+    if(keep!=null){
+     LayoutParams badge=(LayoutParams)keep.getLayoutParams();
+     int edge=(select?Gravity.BOTTOM:Gravity.TOP)|Gravity.LEFT;
+     if(badge.gravity!=edge){badge.gravity=edge;badge.bottomMargin=dp(4);keep.setLayoutParams(badge);}
+     keep.setVisibility(showKeep?VISIBLE:GONE);
+    }
     selectionState(x,select);
    }
    // A drag only changes the mark, scale and image opacity. Keep badges,
@@ -3121,11 +3368,27 @@ public class Main extends Activity {
      animate().cancel();animate().scaleX(scale).scaleY(scale).setDuration(155).setInterpolator(Motion.OUT).start();
     }
     bound=x;image.setAlpha(chosen?.89f:1f);
-    if(!select){if(check!=null)check.setVisibility(GONE);return;}
+    if(!select){
+     if(check!=null)check.setVisibility(GONE);
+     if(expand!=null)expand.setVisibility(GONE);
+     return;
+    }
+    if(expand==null){
+     expand=new ImageButton(Main.this);
+     expand.setContentDescription("放大查看");
+     expand.setImageDrawable(new Ui.Symbol(Main.this,"previewPhoto",18,Color.WHITE));
+     expand.setScaleType(ImageView.ScaleType.CENTER);
+     expand.setBackground(new android.graphics.drawable.InsetDrawable(fill(0x99000000,20),dp(5)));
+     expand.setPadding(0,0,0,0);
+     expand.setOnClickListener(v->{if(selection.active&&current())show(index);});
+     LayoutParams target=new LayoutParams(dp(34),dp(34),Gravity.TOP|Gravity.RIGHT);
+     addView(expand,target);
+    }
+    expand.setVisibility(VISIBLE);
     if(check==null){
      check=text("",16,white,true);check.setGravity(Gravity.CENTER);
      check.setTextSize(TypedValue.COMPLEX_UNIT_DIP,15);
-     LayoutParams cp=new LayoutParams(dp(24),dp(24),Gravity.TOP|Gravity.RIGHT);cp.setMargins(0,dp(4),dp(4),0);addView(check,cp);
+     LayoutParams cp=new LayoutParams(dp(22),dp(22),Gravity.TOP|Gravity.LEFT);cp.setMargins(dp(5),dp(5),0,0);addView(check,cp);
      check.setBackground(fill(0x60000000,24));
     }
     check.setVisibility(VISIBLE);check.setTextColor(accentInk);
@@ -3276,14 +3539,43 @@ public class Main extends Activity {
  };
  @Override public void onConfigurationChanged(Configuration cfg){
   super.onConfigurationChanged(cfg);
-  releaseCards();
+  boolean changed=wideGrid!=shortWide();
+  if(darkNow()!=night)releaseCards();
+  boolean picker=changed&&activeCard!=null&&activeCard==gridChoices;
+  if(picker)activeCard.dismiss();
+  if(changed)gridChoices=null;
   handler.removeCallbacks(checkAppearance);
   handler.post(checkAppearance);
   if(filters!=null&&find!=null){
+   if(changed){
+    GridAnchor saved=deck.mainGrid()?gridAnchor():null;
+    wideGrid=shortWide();
+    PinchGrid list=(PinchGrid)grid;
+    list.endDrag(false);list.resetZoom();
+    cols=preferredColumns();colButton.setText(cols+" 列");
+    colButton.setContentDescription(GridScale.title(cols)+"，调整网格");
+    pinnedIndex=-1;adapter.rebuild();adapter.notifyDataSetChanged();
+    if(saved!=null){
+     List<Vault.Item> source=shown;
+     grid.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+      public boolean onPreDraw(){
+       list.getViewTreeObserver().removeOnPreDrawListener(this);
+       if(source==shown&&deck.mainGrid())restoreAnchor(saved,true);
+       return true;
+      }
+     });
+    }else if(deck.mainGrid())grid.setSelectionFromTop(0,0);
+    for(View page:deck.pages)if(page!=null){
+     TextView title=page.findViewWithTag("pageTitle");
+     if(title!=null)title.setTextSize(headerSize());
+    }
+    if(picker)grid.post(()->{if(!isFinishing()&&!isDestroyed()&&activeCard==null)columnPicker();});
+   }
    alignSearch();renderedTab=-1;nav();
   }
-  if(viewer!=null&&photo!=null){
-   refreshFilm();updateViewerDate();
+  if(viewerBody!=null&&sequence!=null){
+   if(changed&&movement.menu!=null)movement.dismiss(null);
+   arrangeViewerActions();refreshFilm();updateViewerDate();
    if(infoShade!=null){
     FrameLayout shade=infoShade;
     viewerBody.post(()->{if(infoShade==shade&&viewer!=null){endInfo();showInfo();}});
@@ -3340,8 +3632,11 @@ public class Main extends Activity {
 
  void connectDialog(){
   if(busy){toast("正在处理，请稍候");return;}
-  boolean paired=!vault.token().isEmpty();
   Dialog d=sectionDialog(3);
+  d.setContentView(connectionPage(d));d.show();
+ }
+ ScrollView connectionPage(Dialog d){
+  boolean paired=!vault.token().isEmpty();
   ScrollView scroll=new ScrollView(this);pageSurface(scroll);
   LinearLayout body=row(true);pad(body,16,0);scroll.addView(body);
   scroll.setFillViewport(true);
@@ -3350,7 +3645,7 @@ public class Main extends Activity {
   TextView back=button("",false,d::dismiss);back.setContentDescription("返回");Ui.symbol(this,back,"back");
   header.addView(back,dp(46),dp(50));
   TextView title=text("连接电脑",21,fg,true);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-  TextView options=button("",false,()->{});options.setContentDescription("更多连接选项");Ui.symbol(this,options,"more");header.addView(options,dp(56),dp(50));
+  TextView options=headerIcon("more","更多连接选项",()->{});header.addView(options,dp(44),dp(50));
   LinearLayout hero=row(true);hero.setBackground(Ui.panel(this,24));pad(hero,20,18);
   TextView networkLabel=text(online?(Tunnel.overlay(vault.address())?"Tailscale":"局域网"):paired?"已配对":"未配对",14,muted,false);
   LinearLayout stateRow=row(false);stateRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -3527,20 +3822,26 @@ public class Main extends Activity {
     });
    });
   }
-  d.setContentView(scroll);d.show();
+  return scroll;
  }
  Dialog viewer;
- TextView status,action,details,viewerDate,audio;
- ImageButton backButton,infoButton,previousButton,nextButton;
+ TextView action,details,viewerDate,elapsed;
+ ViewerHint status;
+ ImageButton audio,pause;
+ LinearLayout viewerDock;
+ ImageButton backButton,infoButton,filmButton,firstFrame;
+ boolean filmOpen;
+ String actionSymbol;
+ TextView totalTime;
  FrameLayout viewerBody;
  LinearLayout controls,viewerTop,viewerBottom,viewerTitle,film,viewerNav;
- TextView enhanceButton;
+ TextView enhanceButton,viewerMore;
  ColorDrawable viewerBackdrop;
  boolean chromeHidden;
  float reveal;
  View returningTile;
  volatile int filmGeneration;
- final int BACK=0,INFO=1,PREV=2,NEXT=3,HEART_BADGE=5;
+ final int BACK=0,INFO=1,HEART_BADGE=5;
  ImageButton icon(int type,String label,Runnable task){
   ImageButton b=new ImageButton(this);
   b.setContentDescription(label);b.setOnClickListener(v->task.run());b.setPadding(0,0,0,0);
@@ -3553,7 +3854,7 @@ public class Main extends Activity {
    public void draw(Canvas c){
     c.save();c.translate(getBounds().left,getBounds().top);
     c.scale(getBounds().width()/24f,getBounds().height()/24f);
-    p.setStyle(Paint.Style.STROKE);p.setColor(green);p.setStrokeWidth(1.9f);
+    p.setStyle(Paint.Style.STROKE);p.setColor(type==HEART&&b==heartButton?fg:green);p.setStrokeWidth(1.8f);
     p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
     if(type==HEART||type==HEART_BADGE){
      path.reset();path.moveTo(12,20.3f);
@@ -3570,9 +3871,6 @@ public class Main extends Activity {
     }else if(type==INFO){
      c.drawCircle(12,12,8.7f,p);c.drawLine(12,11,12,16,p);
      p.setStrokeWidth(2.5f);c.drawPoint(12,7.8f,p);
-    }else{
-     if(type==NEXT)c.rotate(180,12,12);
-     path.reset();path.moveTo(15,5.5f);path.lineTo(8.5f,12);path.lineTo(15,18.5f);c.drawPath(path,p);
     }
     c.restore();
    }
@@ -3582,29 +3880,87 @@ public class Main extends Activity {
   });
   return b;
  }
- void viewerButton(TextView v,boolean primary){
-  v.setTextColor(primary?accentInk:green);
-  v.setBackground(fill(primary?green:pale,24));
+ void viewerAction(String label,String symbol){
+  action.setText(label);
+  if(!symbol.equals(actionSymbol)){
+   actionSymbol=symbol;
+   action.setCompoundDrawablesRelative(new Ui.Symbol(this,symbol,18,aurora?white:accentInk),null,null,null);
+  }
+ }
+ void soundState(boolean audible){
+  audio.setSelected(audible);
+  audio.setContentDescription(audible?"静音":"开启声音");
+  audio.setTooltipText(audio.getContentDescription());
+  audio.setImageDrawable(new Ui.Symbol(this,audible?"speaker":"muted",22,headerInk(false)));
+ }
+ void playbackState(String label,boolean playing){
+  pause.setContentDescription(label);pause.setTooltipText(label);
+  playShape.set(playing,playShape.fraction);
+ }
+ Drawable viewerPrimary(){
+  if(aurora)return Aurora.button(dp(26));
+  return new RippleDrawable(android.content.res.ColorStateList.valueOf((accentInk&0xffffff)|0x24000000),fill(green,26),fill(white,26));
+ }
+ void filmStyle(){
+  boolean open=filmOpen&&film.getVisibility()==View.VISIBLE;
+  filmButton.setSelected(open);
+  filmButton.setContentDescription(open?"收起底片":"展开底片");
+  filmButton.setTooltipText(filmButton.getContentDescription());
+  filmButton.setImageDrawable(new Ui.Symbol(this,"filmStrip",22,open?green:fg));
+  filmButton.setBackground(touchSurface(open?Ui.tint(this,26):Color.TRANSPARENT,24));
+ }
+ void toggleFilm(){
+  if(sequence==null||sequence.size()<2||stage==null||!stage.idle())return;
+  filmOpen=!filmOpen;refreshFilm();
+  if(filmOpen&&motionEnabled())Motion.rise(film,dp(8),145);
  }
  void styleViewer(){
   viewerBackdrop.setColor(bg);
-  viewerDate.setTextColor(fg);details.setTextColor(muted);status.setTextColor(fg);
-  viewerTitle.setBackground(Ui.floating(this,26));viewerNav.setBackgroundColor(Color.TRANSPARENT);action.setBackground(Ui.floating(this,24));
-  status.setBackground(Ui.floating(this,18));action.setTextColor(green);
-  enhanceButton.setBackground(Ui.floating(this,24));enhanceButton.setTextColor(green);
-  for(ImageButton b:new ImageButton[]{backButton,infoButton,previousButton,nextButton,heartButton}){
-   b.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf((green&0xffffff)|0x26000000),
-    Ui.floating(this,26),fill(white,26)));
-   b.invalidate();
+  viewerDate.setTextColor(fg);details.setTextColor(muted);status.style();
+  // A single fading wash keeps bare icons legible over light and dark photos.
+  GradientDrawable wash=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+    new int[]{(bg&0xffffff)|0xe6000000,(bg&0xffffff)|0xc9000000,bg&0xffffff});
+  viewerTop.setBackground(wash);
+  viewerTitle.setBackground(null);
+  int base=bg&0xffffff;
+  viewerBottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+    new int[]{base|0xfa000000,base|0xf5000000,base|0xe9000000,base|0x88000000,base}){
+   @Override public void draw(Canvas canvas){
+    // Ease the wash back down with the hint, without relayout during the fade.
+    if(status==null||status.getVisibility()!=View.VISIBLE||status.getAlpha()==1f){super.draw(canvas);return;}
+    int h=getBounds().height();
+    if(h<=0)return;
+    int save=canvas.save();
+    canvas.scale(1,1-status.getHeight()*(1-status.getAlpha())/h,0,h);
+    super.draw(canvas);canvas.restoreToCount(save);
+   }
+  });
+  action.setBackground(viewerPrimary());
+  action.setTextColor(aurora?white:accentInk);
+  // Symbol draws its own strokes, so refresh the icon as well as the text on theme changes.
+  if(actionSymbol!=null)action.setCompoundDrawablesRelative(new Ui.Symbol(this,actionSymbol,18,aurora?white:accentInk),null,null,null);
+  if(viewerPick!=null)syncViewerPick();
+  for(ImageButton b:new ImageButton[]{backButton,infoButton}){
+   b.setTooltipText(b.getContentDescription());
+   b.setBackground(touchSurface(Color.TRANSPARENT,24));
+   b.setImageTintList(android.content.res.ColorStateList.valueOf(headerInk(false)));
   }
+  enhanceButton.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(green));
+  viewerMore.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(headerInk(false)));
+  heartButton.setBackground(touchSurface(Color.TRANSPARENT,24));heartButton.invalidate();
+  filmStyle();
+  if(film.getChildCount()>0)((FilmStrip)film).highlight();
   if(controls!=null){
-   controls.setBackground(Ui.floating(this,20));
-   viewerButton(pause,true);viewerButton(audio,true);
+   pause.setBackground(viewerPrimary());playShape.invalidateSelf();
+   audio.setBackground(touchSurface(Color.TRANSPARENT,24));soundState(audio.isSelected());
+   firstFrame.setImageDrawable(new Ui.Symbol(this,"still",22,fg));
+   firstFrame.setBackground(touchSurface(Color.TRANSPARENT,24));
+   elapsed.setTextColor(muted);totalTime.setTextColor(muted);
    android.content.res.ColorStateList tint=android.content.res.ColorStateList.valueOf(green);
    timeline.setThumbTintList(tint);timeline.setProgressTintList(tint);
    timeline.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(line));
   }
-  Window w=viewer.getWindow();
+  Window w=viewer==null?null:viewer.getWindow();
   if(w!=null){
    w.setStatusBarColor(bg);w.setNavigationBarColor(bg);
    View decor=w.getDecorView();
@@ -3648,10 +4004,148 @@ public class Main extends Activity {
  MediaPlayer player;
  Vault.Video video;
  SeekBar timeline;
- TextView pause;
+
  int at;
  volatile int epoch;
+ ImageButton viewerPick;
+ void syncViewerPick(){
+  if(viewerPick==null||sequence==null||at<0||at>=sequence.size())return;
+  boolean on=selection.has(sequence.get(at).tag);
+  viewerPick.setSelected(on);
+  viewerPick.setContentDescription(on?"取消选中这张":"选中这张");
+  viewerPick.setImageDrawable(new Ui.Symbol(this,on?"photoMarked":"photoUnmarked",25,on?green:fg));
+  details.setText("已选 "+selection.count()+" 项");
+ }
  List<Vault.Item> sequence;
+ void clearViewerViews(){
+   if(status!=null){status.cancelTimeout();status=null;}
+   ((FilmStrip)film).hideLens();film.removeAllViews();stage=null;viewerBody=null;viewerTop=viewerBottom=viewerTitle=viewerNav=film=null;
+   enhanceButton=viewerMore=null;backButton=infoButton=filmButton=firstFrame=null;actionSymbol=null;totalTime=null;action=details=viewerDate=elapsed=null;pause=audio=null;viewerDock=null;timeline=null;
+   viewerPick=null;heartButton=null;viewerBackdrop=null;
+ }
+ void buildViewer(){
+  viewerBody=new FrameLayout(this){
+   @Override protected void onMeasure(int w,int h){
+    int width=MeasureSpec.getSize(w);
+    if(this==viewerBody&&viewerDock!=null)fitViewer(width,MeasureSpec.getSize(h));
+    super.onMeasure(w,h);
+   }
+  };viewerBody.setMotionEventSplittingEnabled(false);
+  viewerBody.setBackground(viewerBackdrop=new ColorDrawable(bg));
+  stage=new PhotoStage();viewerBody.addView(stage,new FrameLayout.LayoutParams(-1,-1));
+  viewerTop=row(false);viewerTop.setPadding(dp(14),dp(10),dp(14),dp(26));
+  add(viewerTop,backButton=icon(BACK,"返回相册",this::closePhoto),dp(48),dp(48),0,0);
+  viewerTitle=row(true);viewerTitle.setGravity(Gravity.CENTER);pad(viewerTitle,selection.active?2:15,6);
+  viewerDate=text("",15,fg,true);viewerDate.setSingleLine();viewerDate.setEllipsize(TextUtils.TruncateAt.END);
+  details=text("",12,muted,false);details.setGravity(Gravity.CENTER);details.setMaxLines(1);
+  viewerTitle.addView(viewerDate);viewerTitle.addView(details,new LinearLayout.LayoutParams(-1,-2));
+  LinearLayout center=row(false);center.setGravity(Gravity.CENTER);center.addView(viewerTitle);
+  add(viewerTop,center,0,-2,1,0);
+  enhanceButton=headerIcon("wand","画质增强",()->{
+   if(sequence!=null&&player==null&&stage.idle())new Enhancement(this,sequence.get(at)).show();
+  });
+  add(viewerTop,enhanceButton,dp(44),dp(48),0,0);
+  add(viewerTop,infoButton=icon(INFO,"照片详情",this::showInfo),dp(44),dp(48),0,0);
+  viewerTitle.setOnClickListener(v->showInfo());
+  viewerMore=headerIcon("more","更多操作",()->movement.menu());
+  add(viewerTop,viewerMore,dp(44),dp(48),0,0);
+  if(selection.active&&guide==null){
+   viewerPick=new ImageButton(this);
+   viewerPick.setBackground(touchSurface(Color.TRANSPARENT,24));viewerPick.setScaleType(ImageView.ScaleType.CENTER);
+   viewerPick.setOnClickListener(v->{
+    if(sequence==null||!selection.active||!stage.idle()||at<0||at>=sequence.size())return;
+    selection.toggle(sequence.get(at).tag);refreshSelection();syncViewerPick();
+   });
+   add(viewerTop,viewerPick,dp(42),dp(48),0,0);
+  }
+  viewerBody.addView(viewerTop,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+  viewerBottom=row(true);viewerBottom.setGravity(Gravity.CENTER_HORIZONTAL);viewerBottom.setPadding(dp(14),dp(19),dp(14),dp(12));
+  status=new ViewerHint();
+  viewerBottom.addView(status);
+  filmOpen=false;film=new FilmStrip();film.setVisibility(View.GONE);film.setGravity(Gravity.CENTER);viewerBottom.addView(film);
+  // The two outer actions stay put as the center changes between photo and video.
+  viewerDock=new LinearLayout(this){
+   protected void onMeasure(int w,int h){
+    super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(dp(inlineVideo?840:420),MeasureSpec.getSize(w)),MeasureSpec.EXACTLY),h);
+   }
+  };
+  viewerDock.setOrientation(LinearLayout.VERTICAL);
+  viewerDock.setClickable(true);
+  viewerNav=row(false);pad(viewerNav,4,1);
+  heartButton=icon(HEART,"加入个人收藏",this::toggleFavorite);
+  filmButton=new ImageButton(this);filmButton.setPadding(0,0,0,0);
+  filmButton.setScaleType(ImageView.ScaleType.CENTER);filmButton.setOnClickListener(v->toggleFilm());
+  action=button("",false,this::openOriginal);
+  action.setCompoundDrawablePadding(dp(6));action.setTextSize(TypedValue.COMPLEX_UNIT_SP,14);
+  action.setOnLongClickListener(v->{
+   if(sequence==null||player!=null||!v.isEnabled()||!stage.idle())return false;
+   Vault.Item x=sequence.get(at);
+   if(x.enhanced()){nextEnhanced=false;openOriginal();return true;}
+   if(!x.phoneMovie()||vault.token().isEmpty())return false;
+   compatible(x);return true;
+  });action.setBackgroundColor(Color.TRANSPARENT);
+  action.setMaxLines(1);action.setEllipsize(TextUtils.TruncateAt.END);pad(action,20,0);
+  arrangeViewerActions();
+  viewerDock.addView(viewerNav,-1,-2);
+  LinearLayout.LayoutParams dock=new LinearLayout.LayoutParams(-1,-2);dock.topMargin=dp(9);
+  viewerBottom.addView(viewerDock,dock);
+  viewerGeometry=-1;
+  viewerBody.addView(viewerBottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+ }
+ boolean inlineVideo;
+ int viewerGeometry=-1;
+ // Size from the dialog's actual content bounds, including split screen and rotation.
+ // Keep the live TextureView, playback progress, zoom and film selection attached.
+ void fitViewer(int width,int height){
+  boolean wide=compactWindow(width,height);
+  boolean playing=controls!=null;
+  boolean inline=wide&&playing&&width>=dp(580);
+  int mode=(wide?1:0)|(playing?2:0)|(inline?4:0);
+  if(viewerGeometry==mode)return;
+  viewerGeometry=mode;inlineVideo=inline;
+  viewerTop.setPadding(dp(14),dp(wide?3:10),dp(14),dp(wide?12:26));
+  viewerTitle.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+  viewerTitle.setMinimumHeight(wide?dp(48):0);
+  pad(viewerTitle,selection.active?2:15,wide?0:6);
+  details.setLayoutParams(new LinearLayout.LayoutParams(wide?-2:-1,-2));
+  details.setPadding(wide?dp(12):0,0,0,0);
+  centerViewerTitle(wide,width);
+  viewerBottom.setPadding(dp(14),dp(wide?10:19),dp(14),dp(wide?5:12));
+  status.setPadding(0,dp(wide?14:50),0,dp(wide?4:9));
+  ((LinearLayout.LayoutParams)viewerDock.getLayoutParams()).topMargin=dp(wide?3:9);
+  viewerDock.setGravity(Gravity.CENTER_VERTICAL);
+  viewerDock.setOrientation(inline?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+  viewerNav.setLayoutParams(new LinearLayout.LayoutParams(inline?dp(288):-1,-2));
+  if(playing){
+   controls.setLayoutParams(new LinearLayout.LayoutParams(inline?0:-1,dp(48),inline?1:0));
+   // Overlay controls in landscape. Hiding chrome must reveal the entire fitted video.
+   stage.setPadding(0,wide?0:dp(68),0,wide?0:dp(126));
+  }
+ }
+ void centerViewerTitle(boolean wide,int width){
+  // Balance the actual visible tools opposite the single back arrow.
+  int delta=(infoButton.getLayoutParams().width+viewerMore.getLayoutParams().width
+   +(enhanceButton.getVisibility()==View.VISIBLE?enhanceButton.getLayoutParams().width:0)
+   +(viewerPick==null?0:viewerPick.getLayoutParams().width))-backButton.getLayoutParams().width;
+  View center=(View)viewerTitle.getParent();
+  center.setPadding(wide?Math.max(0,Math.min(delta,width-dp(365))):0,0,0,0);
+ }
+ // Shared side actions stay in place whether viewing a still or a playing video.
+ void arrangeViewerActions(){
+  viewerNav.removeAllViews();
+  boolean playing=controls!=null;
+  View[] buttons=playing?new View[]{heartButton,audio,pause,firstFrame,filmButton}
+                        :new View[]{heartButton,action,filmButton};
+  for(int i=0;i<buttons.length;i++){
+   View b=buttons[i];
+   if(i>0)add(viewerNav,new android.widget.Space(this),0,1,1,0);
+   if(b==action){
+    int width=Math.min(dp(448),getResources().getDisplayMetrics().widthPixels);
+    action.setMaxWidth(Math.max(dp(96),width-dp(140)));
+    add(viewerNav,action,ViewGroup.LayoutParams.WRAP_CONTENT,dp(48),0,0);
+   }else add(viewerNav,b,dp(48),dp(48),0,0);
+  }
+ }
  void show(int i){
   if(viewer!=null||i<0||i>=shown.size())return;
   final int openedTab=tab;
@@ -3663,49 +4157,7 @@ public class Main extends Activity {
    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
    window.setWindowAnimations(0);
   }
-  viewerBody=new FrameLayout(this);viewerBody.setMotionEventSplittingEnabled(false);
-  viewerBody.setBackground(viewerBackdrop=new ColorDrawable(bg));
-  stage=new PhotoStage();viewerBody.addView(stage,new FrameLayout.LayoutParams(-1,-1));
-  viewerTop=row(false);pad(viewerTop,14,10);
-  add(viewerTop,backButton=icon(BACK,"返回相册",this::closePhoto),dp(48),dp(48),0,0);
-  viewerTitle=row(true);viewerTitle.setGravity(Gravity.CENTER);pad(viewerTitle,15,6);
-  viewerDate=text("",15,fg,true);viewerDate.setSingleLine();viewerDate.setEllipsize(TextUtils.TruncateAt.END);
-  details=text("",12,muted,false);details.setGravity(Gravity.CENTER);details.setMaxLines(1);
-  viewerTitle.addView(viewerDate);viewerTitle.addView(details,new LinearLayout.LayoutParams(-1,-2));
-  LinearLayout center=row(false);center.setGravity(Gravity.CENTER);center.addView(viewerTitle);
-  add(viewerTop,center,0,-2,1,0);
-  enhanceButton=button("增强",false,()->{
-   if(sequence!=null&&player==null&&stage.idle())new Enhancement(this,sequence.get(at)).show();
-  });
-  pad(enhanceButton,6,0);enhanceButton.setTextSize(14);
-  add(viewerTop,enhanceButton,dp(56),dp(46),0,2);
-  add(viewerTop,infoButton=icon(INFO,"照片详情",this::showInfo),dp(48),dp(48),0,0);
-  viewerTitle.setOnClickListener(v->showInfo());
-  TextView menu=button("•••",false,()->movement.menu());
-  menu.setContentDescription("更多操作");menu.setBackgroundColor(Color.TRANSPARENT);pad(menu,0,0);add(viewerTop,menu,dp(44),dp(46),0,0);
-  viewerBody.addView(viewerTop,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
-  viewerBottom=row(true);viewerBottom.setGravity(Gravity.CENTER_HORIZONTAL);pad(viewerBottom,10,10);
-  status=text("",14,fg,false);status.setGravity(Gravity.CENTER);pad(status,12,6);
-  status.setMaxLines(3);status.setEllipsize(TextUtils.TruncateAt.END);
-  viewerBottom.addView(status);
-  film=new FilmStrip();film.setGravity(Gravity.CENTER);viewerBottom.addView(film);
-  viewerNav=row(false);pad(viewerNav,4,1);
-  viewerNav.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
-  GradientDrawable gap=fill(Color.TRANSPARENT,0);gap.setSize(dp(4),1);viewerNav.setDividerDrawable(gap);
-  add(viewerNav,previousButton=icon(PREV,"上一项",()->stage.step(-1)),dp(48),dp(48),0,0);
-  action=button("",false,this::openOriginal);
-  action.setOnLongClickListener(v->{
-   if(sequence==null||player!=null||!v.isEnabled()||!stage.idle())return false;
-   Vault.Item x=sequence.get(at);
-   if(x.enhanced()){nextEnhanced=false;openOriginal();return true;}
-   if(!x.phoneMovie()||vault.token().isEmpty())return false;
-   compatible(x);return true;
-  });action.setBackgroundColor(Color.TRANSPARENT);
-  action.setMaxLines(1);action.setEllipsize(TextUtils.TruncateAt.END);pad(action,6,0);add(viewerNav,action,dp(114),dp(48),0,0);
-  add(viewerNav,heartButton=icon(HEART,"加入个人收藏",this::toggleFavorite),dp(48),dp(48),0,0);
-  add(viewerNav,nextButton=icon(NEXT,"下一项",()->stage.step(1)),dp(48),dp(48),0,0);
-  add(viewerBottom,viewerNav,-2,-2,0,3);
-  viewerBody.addView(viewerBottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+  buildViewer();
   viewer.setContentView(viewerBody);
   viewer.setOnKeyListener((d,key,event)->{
    if(key!=KeyEvent.KEYCODE_BACK)return false;
@@ -3727,8 +4179,7 @@ public class Main extends Activity {
     }
    }
    restoreTile();filmGeneration++;epoch++;release();stage.clearPages();sequence=null;viewer=null;
-   film.removeAllViews();stage=null;viewerBody=null;viewerTop=viewerBottom=viewerTitle=viewerNav=film=null;
-   backButton=infoButton=previousButton=nextButton=null;action=details=viewerDate=status=pause=null;timeline=null;
+   clearViewerViews();
    if(!isDestroyed()&&night!=galleryNight)handler.post(checkAppearance);
   });
   styleViewer();viewer.show();if(window!=null)window.setLayout(-1,-1);
@@ -3745,7 +4196,7 @@ public class Main extends Activity {
  void findSimilar(Vault.Item item){
   if(viewer==null||sequence.get(at)!=item||photo==null||photo.closing||finding==epoch)return;
   final int serial=finding=epoch;
-  message("正在查找相似照片…");
+  loadingMessage("正在查找相似照片…");
   jobs.execute(()->{
    try{
     List<String> ids=vault.similar(item);String title=ids.remove(0);
@@ -3783,26 +4234,81 @@ public class Main extends Activity {
  }
  void updateViewerDate(){
   String day=sequence.get(at).date.substring(0,10),date=dayLabel(day);
-  int available=getResources().getDisplayMetrics().widthPixels-dp(162);
+  int available=getResources().getDisplayMetrics().widthPixels-dp(viewerPick==null?162:254);
   viewerDate.setText(viewerDate.getPaint().measureText(date)>available?day:date);
  }
  void caption(){
   Vault.Item x=sequence.get(at);
   markHeart(heartButton,favorite(x));
   updateViewerDate();
-  details.setText((at+1)+" / "+sequence.size());
+  details.setText((at+1)+" / "+sequence.size());syncViewerPick();
   retryClip=null;
   enhanceButton.setVisibility(x.video||x.enhanced()?View.GONE:View.VISIBLE);
+  if(viewerGeometry>=0)centerViewerTitle((viewerGeometry&1)!=0,viewerBody.getWidth());
   nextEnhanced=x.enhanced();
-  action.setEnabled(true);action.setText(x.video?"播放视频":nextEnhanced?"查看增强版":"查看原图");
-  previousButton.setEnabled(at>0);nextButton.setEnabled(at+1<sequence.size());
-  previousButton.setAlpha(at>0?1f:.3f);nextButton.setAlpha(at+1<sequence.size()?1f:.3f);
-  message(x.phoneMovie()?"若没有画面或声音，长按播放视频可兼容播放":x.enhanced()?"长按下方按钮查看原图":"");backdrop(0);refreshFilm();
-  if(!((FilmStrip)film).tracking)followPhoto();
+  action.setEnabled(true);viewerAction(x.video?"播放视频":nextEnhanced?"查看增强版":"查看原图",x.video?"filmPlay":nextEnhanced?"wand":"original");
+  action.setTooltipText(x.phoneMovie()?"长按兼容播放":x.enhanced()?"长按查看原图":null);
+  String hint=x.phoneMovie()?"长按播放视频可兼容播放":x.enhanced()?"长按查看原图":"";
+  status.show(hint,"hintInfo",true);
+  backdrop(0);refreshFilm();
+  if(guide==null&&!((FilmStrip)film).tracking)followPhoto();
  }
- void message(String s){
-  status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);
+ // The viewer owns one hint. Only tips expire; waiting and errors last until replaced.
+ final class ViewerHint extends LinearLayout {
+  final TextView label;
+  final ImageView icon;
+  final Runnable expire=this::fade;
+  String glyph;
+  ViewerHint(){
+   super(Main.this);
+   setGravity(Gravity.CENTER);setVisibility(GONE);
+   // Extend the shared bottom wash behind the text without moving the dock.
+   setPadding(0,dp(50),0,dp(9));
+   icon=new ImageView(Main.this);addView(icon,dp(18),dp(18));
+   label=text("",14,fg,false);label.setGravity(Gravity.CENTER);
+   label.setMaxLines(3);label.setEllipsize(TextUtils.TruncateAt.END);
+   label.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+   LayoutParams lp=new LayoutParams(-2,-2);lp.setMarginStart(dp(7));addView(label,lp);
+  }
+  CharSequence getText(){return label.getText();}
+  void style(){
+   label.setTextColor(fg);
+   if(glyph!=null)icon.setImageDrawable(new Ui.Symbol(Main.this,glyph,18,green));
+  }
+  void cancelTimeout(){
+   icon.clearAnimation();
+   handler.removeCallbacks(expire);
+   animate().cancel();
+  }
+  void show(String value,String symbol,boolean temporary){
+   cancelTimeout();
+   setAlpha(1f);setTranslationY(0);
+   viewerBottom.invalidate();
+   label.setText(value);
+   glyph=symbol;
+   boolean visible=!value.isEmpty();
+   setVisibility(visible?VISIBLE:GONE);
+   if(!visible)return;
+   style();
+   if("hintBusy".equals(symbol)&&motionEnabled()){
+    int pivot=android.view.animation.Animation.RELATIVE_TO_SELF;
+    android.view.animation.RotateAnimation spin=new android.view.animation.RotateAnimation(0,360,pivot,.5f,pivot,.5f);
+    spin.setDuration(1300);spin.setRepeatCount(android.view.animation.Animation.INFINITE);
+    spin.setInterpolator(new android.view.animation.LinearInterpolator());icon.startAnimation(spin);
+   }
+   if(temporary)handler.postDelayed(expire,2600);
+  }
+  void fade(){
+   if(!motionEnabled()){hideTip();return;}
+   animate().alpha(0).translationY(dp(3)).setDuration(170)
+     .setUpdateListener(frame->{if(viewerBottom!=null)viewerBottom.invalidate();})
+     .withEndAction(this::hideTip).start();
+  }
+  void hideTip(){setVisibility(GONE);label.setText("");}
  }
+ void loadingMessage(String s){status.show(s,"hintBusy",false);}
+ void previewHint(boolean enhanced){status.show((enhanced?"增强版":"原图")+"预览，双指或双击缩放","hintZoom",true);}
+ void message(String s){status.show(s,"hintAlert",false);}
  // While scrubbing, keep the tile positions fixed. The strip recenters once on release.
  class FilmStrip extends LinearLayout{
   int start;
@@ -3844,7 +4350,7 @@ public class Main extends Activity {
   FilmStrip(){super(Main.this);setOrientation(HORIZONTAL);}
   @Override public boolean onInterceptTouchEvent(MotionEvent e){
    if(e.getActionMasked()==MotionEvent.ACTION_DOWN)
-    return photo!=null&&stage!=null&&stage.idle()&&getChildCount()>0;
+    return stage!=null&&stage.idle()&&getChildCount()>0;
    return tracking;
   }
   @Override public boolean onTouchEvent(MotionEvent e){
@@ -3852,7 +4358,7 @@ public class Main extends Activity {
    if(action==MotionEvent.ACTION_DOWN)tracking=true;
    if(!tracking||stage==null||photo==null||film!=this)return false;
    if(e.getPointerCount()>1||action==MotionEvent.ACTION_CANCEL){
-    tracking=false;hideLens();details.setText((at+1)+" / "+sequence.size());refreshFilm();followPhoto();return true;
+    tracking=false;hideLens();details.setText((at+1)+" / "+sequence.size());syncViewerPick();refreshFilm();followPhoto();return true;
    }
    if(action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP){
     for(int j=0;j<getChildCount();j++){
@@ -3864,17 +4370,17 @@ public class Main extends Activity {
      break;
     }
    }
-   if(action==MotionEvent.ACTION_UP){tracking=false;hideLens();details.setText((at+1)+" / "+sequence.size());refreshFilm();followPhoto();}
+   if(action==MotionEvent.ACTION_UP){tracking=false;hideLens();details.setText((at+1)+" / "+sequence.size());syncViewerPick();refreshFilm();followPhoto();}
    return true;
   }
   void highlight(){
    for(int j=0;j<getChildCount();j++){
     FrameLayout tile=(FrameLayout)getChildAt(j);
     boolean active=start+j==at;
-    if(active!=tile.isSelected()){
+    if(active!=tile.isSelected()||active){
      tile.setSelected(active);
-     ImageView iv=(ImageView)tile.getChildAt(0);
-     ((GradientDrawable)tile.getForeground()).setStroke(dp(active?2:1),active?green:0x88ffffff);
+     InsetDrawable outline=(InsetDrawable)tile.getForeground();
+     ((GradientDrawable)outline.getDrawable()).setStroke(active?dp(2):0,active?green:Color.TRANSPARENT);
     }
    }
    focus(at);
@@ -3891,12 +4397,12 @@ public class Main extends Activity {
   FrameLayout newSlot(){
    FrameLayout tile=new FrameLayout(Main.this);
    ImageView iv=new Thumbnail(Main.this);iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-   GradientDrawable border=fill(Color.TRANSPARENT,9);border.setStroke(dp(1),0x88ffffff);
-   iv.setBackground(fill(placeholder,9));tile.setForeground(border);iv.setClipToOutline(true);
+   GradientDrawable border=fill(Color.TRANSPARENT,9);
+   iv.setBackground(fill(placeholder,9));tile.setForeground(new InsetDrawable(border,dp(1)));iv.setClipToOutline(true);
    tile.addView(iv,new FrameLayout.LayoutParams(dp(46),dp(46),Gravity.CENTER));
    tile.setOnClickListener(v->{
     int slot=indexOfChild(v);
-    if(slot>=0&&film==this&&stage.idle()&&photo!=null&&start+slot!=at)display(start+slot);
+    if(slot>=0&&film==this&&stage.idle()&&start+slot!=at)display(start+slot);
    });
    return tile;
   }
@@ -3909,7 +4415,7 @@ public class Main extends Activity {
    }
    start=first;setTranslationX(0);
    if(getChildCount()>count)removeViews(count,getChildCount()-count);
-   while(getChildCount()<count)addView(newSlot(),new LinearLayout.LayoutParams(dp(48),dp(54)));
+   while(getChildCount()<count)addView(newSlot(),new LinearLayout.LayoutParams(dp(48),dp(48)));
    final int generation=filmGeneration;
    for(int j=0;j<count;j++){
     int index=first+j;
@@ -3929,8 +4435,17 @@ public class Main extends Activity {
   if(strip.tracking){strip.highlight();return;}
   int width=getResources().getConfiguration().screenWidthDp;
   int count=Math.min(sequence.size(),width>=380?7:width>=270?5:3);
-  if(count<=1||getResources().getConfiguration().screenHeightDp<460||photo==null){filmGeneration++;film.removeAllViews();film.setVisibility(View.GONE);return;}
-  film.setVisibility(View.VISIBLE);
+  boolean many=count>1;
+  filmButton.setVisibility(many?View.VISIBLE:View.INVISIBLE);
+  if(!filmOpen||!many){
+   if(film.getVisibility()!=View.GONE){
+    film.animate().cancel();film.setAlpha(1);film.setTranslationY(0);strip.hideLens();
+    filmGeneration++;film.removeAllViews();film.setVisibility(View.GONE);
+   }
+   if(filmButton.isSelected())filmStyle();
+   return;
+  }
+  film.setVisibility(View.VISIBLE);if(!filmButton.isSelected())filmStyle();
   strip.bind(Math.max(0,Math.min(at-count/2,sequence.size()-count)),count);
  }
  View gridCell(){
@@ -4097,19 +4612,19 @@ public class Main extends Activity {
   Vault.Item x=sequence.get(at);
   if(x.video){if(retryClip==x)compatible(x);else play(x);return;}
   boolean enhanced=nextEnhanced&&x.enhanced();
-  int serial=epoch;action.setEnabled(false);message(enhanced?"正在从电脑读取增强版…":"正在连接电脑并读取原图…");
+  int serial=epoch;action.setEnabled(false);loadingMessage(enhanced?"正在从电脑读取增强版…":"正在连接电脑并读取原图…");
   media.execute(()->{
    try{
     Bitmap b=vault.picture(x,enhanced,()->epoch==serial);
     ui(()->{if(epoch==serial&&photo!=null&&!photo.closing){
      online=true;deck.invalidatePage(4);photo.put(b);
-     message((enhanced?"增强版":"原图")+"预览，双指或双击缩放");
+     previewHint(enhanced);
      nextEnhanced=x.enhanced()&&!enhanced;
-     action.setText(nextEnhanced?"查看增强版":enhanced?"查看原图":"已打开原图");
+     viewerAction(nextEnhanced?"查看增强版":enhanced?"查看原图":"已打开原图",nextEnhanced?"wand":"original");
      action.setEnabled(x.enhanced());
     }});
    }catch(Throwable e){ui(()->{if(epoch==serial){
-    if(enhanced){nextEnhanced=false;action.setText("查看原图");message("增强版暂不可用，请更新预览或查看原图");}
+    if(enhanced){nextEnhanced=false;viewerAction("查看原图","original");message("增强版暂不可用，请更新预览或查看原图");}
     else message(reason(e));
     action.setEnabled(true);
    }});}
@@ -4398,7 +4913,11 @@ public class Main extends Activity {
   }
  }
  void release(){
-  controls=null;audio=null;playShape=null;
+  if(controls!=null){
+   viewerDock.removeView(controls);controls=null;viewerGeometry=-1;
+   pause=audio=firstFrame=null;timeline=null;elapsed=totalTime=null;playShape=null;
+   if(heartButton!=null)arrangeViewerActions();
+  }
   handler.removeCallbacks(tick);
   if(video!=null){video.close();video=null;}
   if(player!=null){MediaPlayer p=player;player=null;media.execute(()->{try{p.release();}catch(Exception ignored){}});}
@@ -4410,7 +4929,7 @@ public class Main extends Activity {
    if(player==null)return;
    try{
     int position=player.getCurrentPosition();
-    if(!timeline.isPressed())timeline.setProgress(position);
+    if(!timeline.isPressed()){timeline.setProgress(position);elapsedTime(position);}
     if(playShape!=null)playShape.set(player.isPlaying(),(float)position/Math.max(1,timeline.getMax()));
     long now=SystemClock.elapsedRealtime();
     if(video!=null&&foreground&&player.isPlaying()&&now-playbackNotice>60000){
@@ -4427,7 +4946,7 @@ public class Main extends Activity {
  void compatible(Vault.Item x){
   int serial=++epoch;
   retryClip=null;action.setEnabled(false);
-  message("电脑正在转换这段视频，原件会保留…");
+  loadingMessage("电脑正在转换这段视频，原件会保留…");
   media.execute(()->{
    try{
     if(epoch!=serial)return;
@@ -4445,36 +4964,77 @@ public class Main extends Activity {
  void playbackFailed(Vault.Item x,boolean converted){
   display(at);
   if(!converted&&x.phoneMovie()){
-   retryClip=x;action.setText("兼容播放");
+   retryClip=x;viewerAction("兼容播放","filmPlay");
    message("手机未能直接播放，可让电脑临时转换这段视频");
   }else message("视频读取失败，请检查连接或在电脑上播放");
  }
- void play(Vault.Item x){play(x,null);}
- void play(Vault.Item x,byte[] clip){
-  if(player!=null){display(at);return;}
-  final int serial=++epoch;
-  stage.clearPages();filmGeneration++;film.removeAllViews();film.setVisibility(View.GONE);
-  stage.setPadding(0,dp(68),0,dp(104));
-  message("正在连接电脑，按需加载视频…");action.setText("返回首帧");
-  TextureView screen=new TextureView(this);
-  stage.addView(screen,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-  controls=row(false);pad(controls,8,4);
-  pause=button("暂停",true,()->{if(player!=null)try{if(player.isPlaying()){player.pause();pause.setText("播放");playShape.set(false,playShape.fraction);}else{player.start();pause.setText("暂停");playShape.set(true,playShape.fraction);}}catch(Exception ignored){}});
-  playShape=new Motion.Playback(this);pause.setCompoundDrawables(playShape,null,null,null);
-  pause.setCompoundDrawablePadding(dp(3));
-  pause.setEnabled(false);controls.addView(pause);timeline=new SeekBar(this);timeline.setEnabled(false);add(controls,timeline,0,dp(45),1,2);
-  audio=button("开启声音",true,()->{});audio.setEnabled(false);controls.addView(audio);
+ int clockSecond=-1;
+ String mediaTime(int sec){
+  return (sec/60)+":"+(sec%60<10?"0":"")+sec%60;
+ }
+ void elapsedTime(int ms){
+  int sec=Math.max(0,ms/1000);
+  if(elapsed==null||sec==clockSecond)return;
+  clockSecond=sec;
+  elapsed.setText(mediaTime(sec));
+ }
+ void playbackBar(int serial){
+  controls=row(false);pad(controls,6,0);
+  pause=new ImageButton(this);pause.setPadding(0,0,0,0);
+  pause.setScaleType(ImageView.ScaleType.CENTER);
+  playShape=new Motion.Playback(this);pause.setImageDrawable(playShape);
+  playbackState("暂停",true);pause.setEnabled(false);
+  pause.setOnClickListener(v->{
+   if(player==null||epoch!=serial)return;
+   try{
+    if(player.isPlaying()){player.pause();playbackState("播放",false);}
+    else{player.start();playbackState("暂停",true);}
+   }catch(IllegalStateException ignored){}
+  });
+  firstFrame=new ImageButton(this);firstFrame.setPadding(0,0,0,0);firstFrame.setScaleType(ImageView.ScaleType.CENTER);
+  firstFrame.setContentDescription("返回首帧");firstFrame.setTooltipText("返回首帧");
+  firstFrame.setOnClickListener(v->{if(epoch==serial&&sequence!=null)display(at);});
+  elapsed=text("",12,fg,false);elapsed.setMaxLines(1);elapsed.setGravity(Gravity.CENTER);
+  elapsed.setTypeface(Typeface.MONOSPACE);clockSecond=-1;elapsedTime(0);
+  add(controls,elapsed,-2,dp(48),0,0);
+  timeline=new SeekBar(this);timeline.setEnabled(false);timeline.setContentDescription("播放进度");
+  add(controls,timeline,0,dp(48),1,0);
+  audio=new ImageButton(this);audio.setPadding(0,0,0,0);audio.setScaleType(ImageView.ScaleType.CENTER);
+  totalTime=text("0:00",12,muted,false);totalTime.setMaxLines(1);totalTime.setGravity(Gravity.CENTER);
+  totalTime.setTypeface(Typeface.MONOSPACE);add(controls,totalTime,-2,dp(48),0,0);
+  audio.setEnabled(false);
   audio.setOnClickListener(v->{
    if(player==null||epoch!=serial)return;
    boolean enable=!audio.isSelected();
-   try{player.setVolume(enable?1f:0f,enable?1f:0f);audio.setSelected(enable);audio.setText(enable?"静音":"开启声音");}catch(IllegalStateException ignored){}
+   try{player.setVolume(enable?1f:0f,enable?1f:0f);soundState(enable);}catch(IllegalStateException ignored){}
   });
-  stage.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));styleViewer();
+  viewerDock.addView(controls,0,new LinearLayout.LayoutParams(-1,dp(48)));arrangeViewerActions();styleViewer();
   timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onProgressChanged(SeekBar b,int v,boolean u){}
+   public void onProgressChanged(SeekBar b,int v,boolean u){if(u&&timeline==b)elapsedTime(v);}
    public void onStartTrackingTouch(SeekBar b){}
    public void onStopTrackingTouch(SeekBar b){if(player!=null&&timeline==b&&b.isEnabled())try{player.seekTo(b.getProgress());}catch(IllegalStateException ignored){}}
   });
+ }
+ void play(Vault.Item x){play(x,null);}
+ void play(Vault.Item x,byte[] clip){
+  if(controls!=null){display(at);return;}
+  final int serial=++epoch;
+  stage.clearPages();filmOpen=false;refreshFilm();
+  viewerGeometry=-1;
+  loadingMessage("正在连接电脑…");
+  TextureView screen=new TextureView(this);
+  stage.addView(screen,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+  playbackBar(serial);
+  // Scrubbing and playback controls are siblings of this surface and keep their own touches.
+  GestureDetector gestures=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
+   public boolean onDown(MotionEvent e){return true;}
+   public boolean onSingleTapUp(MotionEvent e){if(epoch==serial)chrome(!chromeHidden,true);return true;}
+   public boolean onFling(MotionEvent a,MotionEvent b,float vx,float vy){
+    if(epoch!=serial||a==null||Math.abs(vx)<Math.abs(vy)*1.4f||Math.abs(b.getX()-a.getX())<dp(36))return false;
+    chrome(false,false);stage.step(vx<0?1:-1);return true;
+   }
+  });
+  screen.setOnTouchListener((v,e)->gestures.onTouchEvent(e));
   screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
    public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h){
     if(epoch!=serial)return;
@@ -4485,10 +5045,10 @@ public class Main extends Activity {
      p.setOnPreparedListener(mp->{
       if(epoch!=serial||mp!=player)return;
       online=true;deck.invalidatePage(4);mp.setVolume(0f,0f);audio.setEnabled(true);fit(screen,mp);
-      timeline.setMax(mp.getDuration());timeline.setEnabled(true);pause.setEnabled(true);
-      message((clip==null?"在线播放":"兼容播放")+"    "+mp.getVideoWidth()+" × "+mp.getVideoHeight());mp.start();handler.post(tick);
+      timeline.setMax(mp.getDuration());totalTime.setText(mediaTime(Math.max(0,mp.getDuration()/1000)));timeline.setEnabled(true);pause.setEnabled(true);
+      message("");mp.start();handler.post(tick);
      });
-     p.setOnCompletionListener(mp->{if(mp==player)pause.setText("重播");});
+     p.setOnCompletionListener(mp->{if(mp==player){playbackState("重播",false);elapsedTime(mp.getDuration());}});
      p.setOnErrorListener((mp,a,b)->{if(epoch==serial&&player==mp)playbackFailed(x,clip!=null);return true;});
      p.prepareAsync();
     }catch(Exception e){if(epoch==serial)playbackFailed(x,clip!=null);}
@@ -4503,7 +5063,7 @@ public class Main extends Activity {
   float f=Math.min(v.getWidth()/w,v.getHeight()/h);
   Matrix m=new Matrix();m.setScale(f*w/v.getWidth(),f*h/v.getHeight(),v.getWidth()/2f,v.getHeight()/2f);v.setTransform(m);
  }
- protected void onPause(){try{if(player!=null&&pause!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();pause.setText("播放");}}catch(IllegalStateException ignored){}super.onPause();}
+ protected void onPause(){try{if(player!=null&&pause!=null&&pause.isEnabled()&&player.isPlaying()){player.pause();playbackState("播放",false);}}catch(IllegalStateException ignored){}super.onPause();}
  public void onTrimMemory(int level){
   super.onTrimMemory(level);
   if(level>=TRIM_MEMORY_RUNNING_LOW){
@@ -4523,7 +5083,7 @@ public class Main extends Activity {
   if(vault!=null&&!busy)vault.tunnel.stop();super.onStop();
  }
 
- protected void onDestroy(){releaseCards();handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
+ protected void onDestroy(){if(assistantDock!=null)assistantDock.reset();releaseCards();handler.removeCallbacks(checkAppearance);if(vault!=null)vault.tunnel.stop();if(sectionDialog!=null)sectionDialog.dismiss();
   if(spacePopup!=null)spacePopup.dismiss();
   if(viewer!=null){epoch++;release();viewer.dismiss();}
   clearPreviews();if(grid instanceof PinchGrid)((PinchGrid)grid).resetZoom();
@@ -4533,17 +5093,21 @@ public class Main extends Activity {
  Guide guide;
  void tour(){
   if(guide!=null)return;
+  if(selection.active||viewer!=null||activeCard!=null||busy){toast("请先结束当前操作再打开教程");return;}
   search.clearFocus();
   getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(),0);
   guide=new Guide();
+  root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+  root.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
   addContentView(guide,new ViewGroup.LayoutParams(-1,-1));
  }
  void endTour(){
-  if(guide!=null){Guide old=guide;guide=null;old.finishTour();if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
+  if(guide!=null){Guide old=guide;guide=null;root.setImportantForAccessibility(old.accessibility);root.setDescendantFocusability(old.focusMode);old.finishTour();if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);}
  }
- @Override public void onBackPressed(){if(deck.slot==HomeSwipe.AI&&deck.assistant!=null&&deck.assistant.editing>=0&&!deck.assistant.busy&&!deck.assistant.waiting){deck.assistant.endEdit(true);return;}if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(guide!=null){if(guide.current!=null)guide.showTopics();else endTour();}else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){if(!((SearchTray)find).closing)searchPanel();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=home()||deck.mainGrid()&&tab!=(home()==3?6:0))deck.open(home());else super.onBackPressed();}
+ @Override public void onBackPressed(){if(guide!=null){if(guide.current!=null)guide.showTopics();else endTour();return;}if(deck.slot==HomeSwipe.AI&&deck.assistant!=null&&deck.assistant.editing>=0&&!deck.assistant.busy&&!deck.assistant.waiting){deck.assistant.endEdit(true);return;}if(activeCard!=null)activeCard.close();else if(closingCard!=null)closingCard.remove();else if(selection.active)stopSelection();else if(find.getVisibility()==View.VISIBLE){if(!((SearchTray)find).closing)searchPanel();}else if(deck.detail>=0)deck.open(deck.detail);else if(deck.slot!=home()||deck.mainGrid()&&tab!=(home()==3?6:0))deck.open(home());else super.onBackPressed();}
  class Guide extends FrameLayout{
   int step;
+  final int accessibility=root.getImportantForAccessibility(),focusMode=root.getDescendantFocusability();
   int previousScreen=deck.current();
   int previousScroll=deck.pages[4] instanceof ScrollView?deck.pages[4].getScrollY():0;
   final class Tip {
@@ -4560,39 +5124,149 @@ public class Main extends Activity {
   View filterTarget(){return photoHeader?coverFilter:extra;}
   final Tip[] tips;
   Tip timeTip;
+  final View spotlight=new View(Main.this),barrier=new View(Main.this);
+  int albumStart=-10,viewerStart=-10;
+  boolean picked,ownSelection,ownViewer,ownSearch;
+  Vault.Item chosen;
+  Tip searchStep;
+  // Mount the actual form body in this activity, below the input shield. Never show a second window.
+  final FrameLayout sheet=new FrameLayout(Main.this);
+  final java.util.Map<Tip,Runnable> panels=new java.util.IdentityHashMap<>();
+  void mount(View content){
+   if(content.getParent() instanceof ViewGroup)((ViewGroup)content.getParent()).removeView(content);
+   sheet.addView(content,new FrameLayout.LayoutParams(-1,-2));
+   sheet.setVisibility(VISIBLE);
+  }
+  void scrollPanel(View content){
+   ScrollView sc=new ScrollView(Main.this);sc.addView(content);mount(sc);
+  }
+  void dialogBody(AlertDialog d){
+   ViewGroup host=d.findViewById(android.R.id.content);
+   mount(host.getChildAt(0));
+  }
+  void inside(ArrayList<Tip> list,String title,String help,Runnable bind){
+   Tip tip=new Tip(list.get(list.size()-1).screen,title,help,()->sheet);
+   list.add(tip);panels.put(tip,bind);
+  }
+  void practice(){
+   if(step<0||hole.isEmpty())return;
+   if(step==albumStart+1&&chosen!=null&&ownSelection){
+    selection.toggle(chosen.tag);picked=selection.has(chosen.tag);refreshSelection();
+    String feedback=picked?"已选中 1 张。再点可取消，或点「下一步」。":tips[step].description;
+    body.setText(feedback);announceForAccessibility(feedback);
+   }else next.performClick();
+  }
+  Vault.Item usable(List<Vault.Item> items){
+   for(Vault.Item x:items)if(!x.video&&!suspect(x))return x;
+   return null;
+  }
+  View activeCell(){
+   if(chosen==null)return null;
+   photoTarget(); // also measures the unobstructed viewport
+   return grid.findViewWithTag(chosen);
+  }
+  void choosePhoto(){
+   if(chosen!=null&&shown.contains(chosen))return;
+   View v=photoTarget();
+   chosen=v==null?null:(Vault.Item)v.getTag();
+   if(chosen==null||suspect(chosen))chosen=usable(shown);
+   if(chosen!=null&&v==null)revealPhoto(shown.indexOf(chosen));
+  }
+  void showToolbar(int i,int last){
+   choosePhoto();
+   if(chosen==null)return;
+   if(!selection.active){startSelection(-1);ownSelection=selection.active;}
+   if(!ownSelection)return;
+   picked=i>albumStart+1||i==albumStart+1&&last==albumStart+2;
+   if(selection.has(chosen.tag)!=picked)selection.toggle(chosen.tag);
+   refreshSelection();
+   if(i==albumStart+3)dialogBody(new Books(Main.this).picker(java.util.Collections.singletonList(chosen.id)));
+  }
+  void showViewer(){
+   if(ownViewer)return;
+   choosePhoto();if(chosen==null)return;
+   // Bind only the gallery's local preview. Never run the viewer's original/video actions.
+   sequence=shown;at=shown.indexOf(chosen);chromeHidden=false;reveal=0;
+   buildViewer();ownViewer=true;styleViewer();
+   viewerBody.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+   viewerBody.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+   addView(viewerBody,0,new FrameLayout.LayoutParams(-1,-1));
+   photo=preview(at);stage.position();caption();
+  }
+  void clearStep(boolean keepSelection,boolean keepViewer){
+   sheet.setVisibility(GONE);sheet.removeAllViews();
+   if(ownSearch){hideSearch();ownSearch=false;}
+   if(ownSelection&&!keepSelection){stopSelection();ownSelection=false;picked=false;}
+   if(ownViewer&&!keepViewer){
+    removeView(viewerBody);filmGeneration++;stage.clearPages();sequence=null;
+    clearViewerViews();ownViewer=false;
+   }
+   if(!keepSelection&&!keepViewer)chosen=null;
+   if(spacePopup==null){spaceStatus=null;reviewButton=null;reportDetails=null;}
+  }
+  void newBook(){dialogBody(new Books(Main.this).createDialog(java.util.Collections.emptyList()));}
   void lessons(ArrayList<Tip> list){
+   group(list,"加入相册","albumAdd");
+   boolean photos=usable(vault.list)!=null;
+   if(photos){
+    albumStart=list.size();
+    list.add(new Tip(0,"打开多选","点右上角的四角勾。这里的选择只在教程中有效。",()->chooseButton));
+    list.add(new Tip(0,"挑一张照片","点亮起的照片，看看左上角的勾。也可以点「下一步」自动选好。",this::activeCell));
+    list.add(new Tip(0,"打开相册列表","点底部的「加入相册」。平时可以长按照片，滑过其他照片连续选择。",()->selectionBottom.findViewWithTag("addBook")));
+    list.add(new Tip(0,"选一本相册",new Books(Main.this).all().isEmpty()?"还没有普通相册。点「新建相册」即可创建并加入。文件夹不会出现在这里。":"点已有的普通相册就会加入。也可以新建。教程中不会保存。",()->sheet));
+    list.add(new Tip(1,"在哪里查看","正式加入后，在「相册」里点相册封面查看。原件位置不变，本次没有写入。",()->destination(1)));
+   }else{
+    list.add(new Tip(4,"先准备照片","这里还没有可演示的普通照片。可从电脑同步预览，或在管理页导入离线包。",()->tagged(4,"guideconnect")));
+    list.add(new Tip(1,"也可以先建空相册","点右上角的新建图标。以后选中照片，点底部「加入相册」再选它。",()->tagged(1,"albumCreate")));
+    inside(list,"给相册起名","输入名称后点新建。教程不会创建相册。",this::newBook);
+   }
    group(list,"浏览与导航","grid");
    if(Integer.bitCount(homePages)>1)list.add(new Tip(0,"快速切换页面","轻点底栏可以切换页面。也可以长按图标，沿底栏左右滑动，松手打开高亮的页面。",()->filters));
    list.add(new Tip(0,"一屏看更多照片","双指在不同照片上捏合，按月或按年浏览。张开双指放大。也可以在「照片布局」里选列数和排列方式。",()->photoHeader?coverFilter:colButton));
-   list.add(timeTip=new Tip(0,"快速跳到某个月","照片跨月时，滚动就能看到右侧时间线。上下拖动滑块，找到月份后松手。",()->months));
+   if(!vault.list.isEmpty())list.add(timeTip=new Tip(0,"快速跳到某个月","照片跨月时，滚动就能看到右侧时间线。上下拖动滑块，找到月份后松手。",()->months));
    list.add(new Tip(4,"自定义底栏","照片、相册和管理始终保留。「页面显示」里可以开关人物、保留和 AI。主题和明暗也在管理页调整。",()->tagged(4,"guidepages")));
-   group(list,"搜索与筛选","search");
-   list.add(new Tip(0,"找日期、地点或画面","点搜索，输入日期或地点，也可以选「往年今日」。连接电脑后，点「搜画面」试试搜海边的日落。",()->photoHeader?coverSearch:findButton));
-   list.add(new Tip(0,"筛选照片","这里能看个人收藏、视频和截屏。开启「主图库隐藏截屏」后，仍可从「截屏」找回。",this::filterTarget));
+   inside(list,"决定底栏显示什么","上方是底栏预览。正式使用时，打开需要的页面，再点「保存」。",()->mount(pageSettingsCard().card));
+   group(list,visiblePage(HomeSwipe.AI)?"搜索与 AI":"搜索与筛选","search");
+   list.add(new Tip(0,"用日期或地点找照片","点放大镜，试着输入「杭州 2024年4月」。没有结果时先去掉地点，看看这个月拍了什么。",()->photoHeader?coverSearch:findButton));
+   list.add(searchStep=new Tip(0,"切换检索方式","输入日期或地点就能查找。想按画面内容找图，点「搜画面」。",()->find));
+   list.add(new Tip(0,"只记得画面怎么办","先连上电脑。打开搜索，选「搜画面」，输入「海边的日落」。没找到就试试「海边」。",()->photoHeader?coverSearch:findButton));
+   list.add(new Tip(0,"只看收藏或视频","点这里，选「个人收藏」或「视频」。隐藏的截屏也可以从这里的「截屏」找回。",this::filterTarget));
+   inside(list,"找回隐藏的截屏","在「浏览照片」里点「截屏」，就能找回主图库隐藏的截图。",()->collections(this));
+   if(visiblePage(HomeSwipe.AI))list.add(new Tip(0,"用 AI 挑照片","在电脑授权后，打开 AI 试着说「帮我挑几张海边的照片」。点推荐图看大图，长按排除。使用外部模型可能收费。",()->destination(HomeSwipe.AI)));
    group(list,"大图与视频","screen");
-   list.add(new Tip(0,"看大图和视频","点开照片后，轻点画面可收起按钮。左右滑动翻页，下拉返回。离线可看已同步的预览，原图和视频需要连接电脑。",this::photoTarget));
-   list.add(new Tip(0,"放大和旋转","在大图上双指张开放大，捏合缩小。双指转动可旋转，上滑查看详情可镜像或复位，原图不变。",this::photoTarget));
-   list.add(new Tip(0,"底片和收藏","在大图底部按住底片左右滑动，松手停在想看的照片。点爱心收藏，回到照片页从筛选里打开「个人收藏」。",this::photoTarget));
-   list.add(new Tip(0,"照片详情","未放大时上滑，或点大图右上角的信息图标。可查看当天、所在相册，或连接电脑查找相似照片。",this::photoTarget));
-   list.add(new Tip(0,"预览画质增强","在电脑上授权手机助手后，点大图右上角「增强」。先预览对比，确认后将增强版保存到电脑，原图保留。",this::photoTarget));
+   if(!photos){
+    list.add(new Tip(4,"先同步照片预览","当前没有适合演示的普通照片。连接电脑同步预览后，再回来学习看图手势。",()->tagged(4,"guideconnect")));
+   }else{
+   list.add(new Tip(0,"看大图和视频","轻点照片打开大图，左右滑动换片，下拉回到列表。带播放标记的是视频，播放电脑上的视频需要先连接电脑。",this::photoTarget));
+   viewerStart=list.size();
+   list.add(new Tip(0,"展开底片","点右下角的胶片图标展开底片，再点一次收起。左右滑动大图也能换片。",()->filmButton));
+   list.add(new Tip(0,"拖动底片快速翻找","点小图直接跳转，或按住左右拖，看到想找的照片就松手。",()->film));
+   list.add(new Tip(0,"收藏当前照片","轻点下方的爱心，图标亮起表示已经收藏。回到照片页，打开筛选，选「个人收藏」就能找到它。",()->heartButton));
+   list.add(new Tip(0,"查看拍摄信息","点右上角的信息图标查看日期和所在相册。也可以先用双指捏合还原照片，再向上滑。",()->infoButton));
+   list.add(new Tip(0,"检查增强前后的差别","在电脑授权手机助手后，点这根魔法棒。先预览，双指张开放大对比。确认保存后，增强版会存到电脑，原图保留。",()->enhanceButton));
+   }
    group(list,visiblePage(2)?"相册与人物":"我的相册","pages");
-   list.add(new Tip(1,"找相册","点放大镜，输入相册名、目录、文件名或拍摄地点和日期，例如“武汉 2026年12月”。再点一次放大镜，收起搜索并显示全部封面。",()->tagged(1,"toggleSearch")));
-   list.add(new Tip(1,"新建相册","点加号可以先建一个空相册。也可以先选照片，再点「加入相册」。原文件的位置不变。",()->tagged(1,"albumCreate")));
+   list.add(new Tip(1,"找相册","点放大镜，输入相册名、目录、文件名或拍摄地点和日期，例如“杭州 2024年4月”。再点一次放大镜，收起搜索并显示全部封面。",()->tagged(1,"toggleSearch")));
+   list.add(new Tip(1,"新建相册","点右上角的文件夹加号可以先建一个空相册。也可以先选照片，再点「加入相册」。原文件的位置不变。",()->tagged(1,"albumCreate")));
+   inside(list,"给相册起名","填好名称点「新建」。选中照片后，点「加入相册」就能找到它。",this::newBook);
    list.add(new Tip(1,"排列与同步","点更多，调整封面列数或同步相册。首次同步需要先在电脑「连接手机」里允许相册同步。",()->tagged(1,"albumOptions")));
    if(visiblePage(2))list.add(new Tip(1,"按人物浏览","点「人物」按人名查找，点头像看照片。需要改名或纠正分组时，在电脑的人物页操作。",()->destination(2)));
-   group(list,visiblePage(HomeSwipe.AI)?"选片与 AI":"批量选片","keep");
-   list.add(new Tip(0,"批量选片","点「选择」或长按照片，滑过多张连续选中。沿原路滑回可缩小范围。选好后在底部收藏或加入相册。",()->chooseButton));
-   if(visiblePage(HomeSwipe.AI))list.add(new Tip(0,"用 AI 挑照片","先在电脑授权助手，再到 AI 页描述想找的照片。点候选看大图，长按排除。发送给模型的文字可能产生费用。",()->destination(HomeSwipe.AI)));
    group(list,"证件与清理","lock");
-   list.add(new Tip(0,"遮挡证件","打开「遮挡疑似证件缩略图」，列表里会显示人像图标。点开大图仍能查看原图。",this::filterTarget));
+   list.add(new Tip(0,"遮挡证件","点这里，开启「遮挡疑似证件缩略图」。列表里的证件会换成人像图标。它只遮住预览，点开仍能看原图。",this::filterTarget));
    if(visiblePage(3))list.add(new Tip(0,"取消保留","打开「保留」，选择照片后点「取消保留」。原件还在，但以后释放空间时可能被选中。",()->destination(3)));
    if(visiblePage(3))list.add(new Tip(4,"移出误判的证件","在「疑似证件」里选中误判项，点「取消保留」。这会解除手机清理保护，不改电脑的证件分类。",()->tagged(4,"guidedocuments")));
    list.add(new Tip(4,"释放空间前先核对","核对电脑备份，留意证件。系统确认后，所选手机原件将永久删除。",()->tagged(4,"guidespace")));
+   inside(list,"先检查，再选择","确认电脑备份后再选清理范围。教程不会检查、申请权限或删除原件。",()->dialogBody(spaceForm()));
    list.add(new Tip(4,"跨设备删除同步","用数据线连接电脑，在电脑「相册管理」中发起跨设备删除同步。手机长按预览，核对后再交给系统确认。保留项会跳过。",()->destination(4)));
    group(list,"连接与备份","wifi");
-   list.add(new Tip(4,"连接电脑","在电脑打开「连接手机」，按提示填写地址和配对码。配对后可在这里更新预览，查看电脑上的原图。",()->tagged(4,"guideconnect")));
-   list.add(new Tip(4,"备份手机原件","电脑开启 Wi-Fi 备份接收后，手机点「Wi-Fi 增量备份」再选「立即上传」。备份不会删除手机原件。",()->tagged(4,"guidebackup")));
+   list.add(new Tip(4,"连接电脑","电脑打开「连接手机」，开启「无线看原图」。再点手机上方的「连接电脑」，填入电脑显示的地址和配对码。",()->tagged(4,"guideconnect")));
+   inside(list,"核对连接状态",vault.token().isEmpty()?"填电脑显示的地址和 8 位配对码，再点「配对并同步」。":"已配对时可直接更新离线预览。要换电脑，点右上角更多。",()->mount(connectionPage(new Dialog(Main.this,albumTheme()))));
+   list.add(new Tip(4,"备份手机原件","电脑先开启 Wi-Fi 备份接收。手机点「Wi-Fi 增量备份」，再点「立即上传」。传完后手机里的原件还在。",()->tagged(4,"guidebackup")));
+   inside(list,"选好上传范围","选择是否排除截屏或微信图片，再点「立即上传」。本次不会上传或修改设置。",()->{
+    Wireless.Panel panel=new Wireless(Main.this).new Panel();panel.bind();mount(panel.window.card);
+   });
    list.add(new Tip(4,"无线更新应用","电脑「连接手机」里点「发送更新」，手机打开管理，下载后按系统提示安装。也可以点这里主动检查。",()->tagged(4,"appUpdate")));
+   list.add(new Tip(4,"核对版本","这里显示当前版本或更新进度。只有发现新版时才会弹出下载提示，教程不会联网检查。",()->tagged(4,"appUpdate")));
    list.add(new Tip(4,"导入离线包","已有电脑导出的离线包时，点这里选取文件，导入后可离线浏览预览。",()->tagged(4,"guideoffline")));
   }
   final LinearLayout card=row(true),menu=row(true),copy=row(true),nav=row(false);
@@ -4617,19 +5291,32 @@ public class Main extends Activity {
    lessons(list);
    tips=list.toArray(new Tip[0]);
    topics.get(topics.size()-1).end=tips.length;
-   card.setBackground(Ui.panel(Main.this,24));pad(card,16,12);
+   setMotionEventSplittingEnabled(false);
+   sheet.setClipToOutline(true);sheet.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+   GradientDrawable paper=new GradientDrawable();
+   paper.setCornerRadius(dp(16));paper.setColor(surface|0xff000000);
+   sheet.setBackground(paper);sheet.setVerticalScrollBarEnabled(false);
+   sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+   sheet.setVisibility(GONE);addView(sheet);
+   // Clicks, gestures and keyboard focus terminate above the live controls, even during layout changes.
+   barrier.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+   barrier.setOnClickListener(v->endTour());addView(barrier,-1,-1);
+   spotlight.setOnClickListener(v->practice());
+   addView(spotlight);
+   card.setBackgroundColor(Color.TRANSPARENT);pad(card,16,12);
    LinearLayout top=row(false);
    add(top,title,0,-2,1,4);
    chapter=button("",false,this::showTopics);
-   chapter.setTextSize(15);pad(chapter,10,5);chapter.setMaxLines(2);
+   chapter.setBackgroundColor(Color.TRANSPARENT);chapter.setTextSize(14);pad(chapter,10,5);chapter.setMaxLines(2);
    chapter.setEllipsize(TextUtils.TruncateAt.END);
    add(top,chapter,-2,-2,0,0);
    counter.setGravity(Gravity.CENTER);
    add(top,counter,0,-2,1,0);
-   TextView skip=button("退出",false,Main.this::endTour);skip.setTextSize(14);pad(skip,12,5);
+   TextView skip=button("",false,Main.this::endTour);skip.setContentDescription("退出教程");Ui.symbol(Main.this,skip,"close");
    add(top,skip,-2,-2,0,0);card.addView(top);
-   pad(heading,0,6);copy.addView(heading);body.setLineSpacing(dp(3),1);copy.addView(body);
-   copy.setPadding(dp(4),dp(4),dp(4),dp(14));
+   pad(heading,0,4);copy.addView(heading);body.setLineSpacing(dp(3),1);copy.addView(body);
+   copy.setPadding(dp(4),0,dp(4),dp(12));
+   TextView hint=text("点亮起的地方试一试，或点「下一步」看演示。不会改动照片。",14,muted,false);pad(hint,5,10);
    for(Topic topic:topics){
     LinearLayout link=row(false);link.setMinimumHeight(dp(50));pad(link,6,7);
     link.addView(Ui.icon(Main.this,topic.icon,20,green),dp(22),dp(22));
@@ -4640,47 +5327,68 @@ public class Main extends Activity {
     link.setBackground(touchSurface(Color.TRANSPARENT,14));
     link.setOnClickListener(v->page(topic.start));menu.addView(link,-1,-2);
    }
+   menu.addView(hint);
    scroll.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
    add(card,scroll,-1,-2,1,0);
    prev=button("上一步",false,()->{if(step==current.start)showTopics();else page(step-1);});
    next=button("下一步",true,()->{if(step+1==current.end)showTopics();else page(step+1);});
-   add(nav,prev,0,-2,1,3);add(nav,next,0,-2,1,3);card.addView(nav);
-   addView(card);
+   prev.setBackgroundColor(Color.TRANSPARENT);pad(prev,7,8);
+   prev.setTextSize(14);next.setTextSize(14);pad(next,19,9);
+   add(nav,prev,-2,-2,0,1);add(nav,new View(Main.this),0,1,1,0);
+   add(nav,next,-2,-2,0,2);card.addView(nav);
+   card.setClickable(true);addView(card);
    showTopics();
   }
   void showTopics(){
    if(guide==this)months.guide(false);
-   current=null;step=-1;
+   clearStep(false,false);current=null;step=-1;
    title.setVisibility(VISIBLE);counter.setVisibility(GONE);chapter.setVisibility(GONE);nav.setVisibility(GONE);
    scroll.removeAllViews();scroll.addView(menu);scroll.scrollTo(0,0);
    requestLayout();invalidate();announceForAccessibility("使用教程，选择要了解的功能");
   }
   void finishTour(){
+   clearStep(false,false);
    months.guide(false);
    if(deck.current()!=previousScreen)deck.open(previousScreen);
    if(previousScreen==4&&deck.pages[4] instanceof ScrollView)deck.pages[4].scrollTo(0,previousScroll);
   }
   void page(int i){
    if(i<0||i>=tips.length)return;
-   step=i;
+   int last=step;step=i;
    for(Topic topic:topics)if(i>=topic.start&&i<topic.end){current=topic;break;}
    Tip tip=tips[i];
+   boolean selecting=albumStart>=0&&i>albumStart&&i<=albumStart+3;
+   boolean viewing=viewerStart>=0&&i>=viewerStart&&i<viewerStart+5;
+   clearStep(selecting,viewing);
    if(guide==this){
     if(deck.current()!=tip.screen)deck.open(tip.screen);
     months.guide(tip==timeTip);
+    if(selecting)showToolbar(i,last);
+    if(viewing){
+     showViewer();
+     if(ownViewer){filmOpen=i==viewerStart+1;refreshFilm();}
+    }
+    if(tip==searchStep){ownSearch=true;((SearchTray)find).reset();find.setVisibility(VISIBLE);searchStyle(true);}
+    Runnable bind=panels.get(tip);if(bind!=null)bind.run();
    }
    title.setVisibility(GONE);counter.setVisibility(VISIBLE);chapter.setVisibility(VISIBLE);nav.setVisibility(VISIBLE);
    if(copy.getParent()!=scroll){scroll.removeAllViews();scroll.addView(copy);}
    counter.setText((i-current.start+1)+" / "+(current.end-current.start));
    chapter.setText(current.name);Ui.end(Main.this,chapter,"down");chapter.setContentDescription(current.name+"，切换教程");
-   heading.setText(tip.title);body.setText(tip.description);scroll.scrollTo(0,0);
-   prev.setText(i==current.start?"换一组":"上一步");next.setText(i+1==current.end?"完成":"下一步");
-   requestLayout();invalidate();announceForAccessibility(tip.title+"。"+tip.description);
+   spotlight.setContentDescription("练习，"+tip.title);
+   String help=tip.description;
+   if((selecting||viewing)&&chosen==null)help="当前列表没有可供演示的普通照片。请先同步预览，或取消筛选后再试。";
+   else if(viewing&&i<=viewerStart+1&&sequence.size()<2)help="当前只有一项。有多张照片时，点大图右下角的胶片图标，就能展开底片换片。";
+   else if(viewing&&i==viewerStart+4&&enhanceButton.getVisibility()!=VISIBLE)help="当前是增强版。请打开未增强的普通照片查看魔法棒。";
+   heading.setText(tip.title);body.setText(help);scroll.scrollTo(0,0);
+   prev.setText(i==current.start?"选章节":"上一步");next.setText(i+1==current.end?"完成本章":"下一步");
+   requestLayout();invalidate();announceForAccessibility(tip.title+"。"+help);
   }
+  final RectF inset=new RectF();
   final RectF hole=new RectF(),bounds=new RectF(),visibleGrid=new RectF();
   final Rect clip=new Rect(),viewport=new Rect();
   final Point origin=new Point();
-  final Path mask=new Path(),outline=new Path();
+  final Path mask=new Path(),outline=new Path(),arrow=new Path(),bubble=new Path();
   final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   // Also follow translations and scroll offsets that do not request a layout.
   final ViewTreeObserver.OnPreDrawListener follow=()->{place(false);return true;};
@@ -4727,7 +5435,7 @@ public class Main extends Activity {
     for(int j=0;j<cells.getChildCount();j++){
      View tile=cells.getChildAt(j);
      Object tag=tile.getTag();
-     if(!(tag instanceof Vault.Item)||((Vault.Item)tag).video||shielded((Vault.Item)tag)||!tile.isShown())continue;
+     if(!(tag instanceof Vault.Item)||((Vault.Item)tag).video||suspect((Vault.Item)tag)||!tile.isShown())continue;
      rect(tile,bounds);
      if(bounds.isEmpty())continue;
      if(visibleGrid.contains(bounds)&&bounds.height()>=tile.getHeight()-1)return tile;
@@ -4740,7 +5448,11 @@ public class Main extends Activity {
   }
   void locate(){
    bounds.setEmpty();
-   if(step<0||!getGlobalVisibleRect(viewport,origin)||deck.current()!=tips[step].screen)return;
+   if(step<0)return;
+   if(sheet.getVisibility()==VISIBLE){bounds.set(sheet.getLeft(),sheet.getTop(),sheet.getRight(),sheet.getBottom());return;}
+   if(!getGlobalVisibleRect(viewport,origin))return;
+
+   if(deck.current()!=tips[step].screen)return;
    View target=tips[step].target.get();
    if(target==null||!target.isShown()){bounds.setEmpty();return;}
    if(deck.current()==4&&target!=destination(4))revealRow(target);
@@ -4754,20 +5466,67 @@ public class Main extends Activity {
      bounds.setEmpty();return;
     }
    }
-   bounds.inset(-dp(2),-dp(2));
+   if(!(target.getTag() instanceof Vault.Item))bounds.inset(-dp(2),-dp(2));
    if(!bounds.intersect(dp(1),dp(1),getWidth()-dp(1),getHeight()-dp(1)))bounds.setEmpty();
   }
   @Override protected void onLayout(boolean changed,int l,int t,int r,int b){place(true);}
+  int clampInside(int start,int length,int size,float center){
+   return Math.max(start,Math.min(start+length-size,Math.round(center-size/2f)));
+  }
+  Rect anchor(GuidePlacement a,int w,int h){
+   int x=a.left+(a.width-w)/2,y=a.top+(a.height-h)/2;
+   if(a.highlight){
+    x=clampInside(a.left,a.width,w,hole.centerX());
+    y=clampInside(a.top,a.height,h,hole.centerY());
+    if(a.top>=hole.bottom)y=a.top;
+    else if(a.top+a.height<=hole.top)y=a.top+a.height-h;
+    else if(a.left>=hole.right)x=a.left;
+    else x=a.left+a.width-w;
+   }
+   return new Rect(x,y,x+w,y+h);
+  }
+  void pointer(Rect card,int half){
+   float x=hole.centerX(),y=hole.centerY();
+   int pad=dp(30);
+   if(card.top>=hole.bottom||card.bottom<=hole.top){
+    boolean below=card.top>=hole.bottom;
+    float edge=below?card.top+1:card.bottom-1;
+    float middle=Math.max(card.left+pad,Math.min(x,card.right-pad));
+    arrow.moveTo(middle-half,edge);arrow.lineTo(x,below?hole.bottom+dp(5):hole.top-dp(5));arrow.lineTo(middle+half,edge);
+   }else{
+    boolean right=card.left>=hole.right;
+    float edge=right?card.left+1:card.right-1;
+    float middle=Math.max(card.top+pad,Math.min(y,card.bottom-pad));
+    arrow.moveTo(edge,middle-half);arrow.lineTo(right?hole.right+dp(5):hole.left-dp(5),y);arrow.lineTo(edge,middle+half);
+   }
+   arrow.close();
+  }
   void place(boolean layout){
    int w=getWidth(),h=getHeight();
    if(w<=0||h<=0)return;
+   if(layout)barrier.layout(0,0,w,h);
+   if(layout&&ownViewer)viewerBody.layout(0,0,w,h);
+   if(layout&&sheet.getVisibility()==VISIBLE){
+    boolean side=w>=dp(540)&&w>h;
+    int reserve=side?Math.min(dp(334),Math.max(dp(294),w-dp(230))):dp(36);
+    int sw=Math.max(1,Math.min(dp(355),w-reserve));
+    int cap=side?h-dp(48):h-dp(62)-lineHeight(183,58,103);
+    sheet.measure(MeasureSpec.makeMeasureSpec(sw,MeasureSpec.EXACTLY),
+                  MeasureSpec.makeMeasureSpec(Math.max(1,cap),MeasureSpec.AT_MOST));
+    int sh=sheet.getMeasuredHeight();
+    int x=side?(w-sw-reserve)/2:(w-sw)/2;
+    int y=side?(h-sh)/2:Math.max(dp(18),(cap-sh)/2+dp(18));
+    sheet.layout(x,y,x+sw,y+sh);
+   }
    locate();
    GuidePlacement area=GuidePlacement.fit(w,h,(int)bounds.left,(int)bounds.top,(int)bounds.right,(int)bounds.bottom,
-     dp(10),dp(12),dp(290),lineHeight(190,58,103));
+     dp(13),dp(19),dp(276),lineHeight(183,58,103));
    if(!area.highlight)bounds.setEmpty();
    if(!layout&&hole.equals(bounds))return;
    hole.set(bounds);
-   int width=Math.min(area.width,dp(w>h?520:390));
+   spotlight.setImportantForAccessibility(hole.isEmpty()?IMPORTANT_FOR_ACCESSIBILITY_NO:IMPORTANT_FOR_ACCESSIBILITY_YES);
+   spotlight.layout((int)hole.left,(int)hole.top,(int)hole.right,(int)hole.bottom);
+   int width=Math.min(area.width,dp(step<0?(w>h?520:390):314));
    // Let a long group name wrap before squeezing out the count or exit.
    int limit=Math.max(dp(72),width-card.getPaddingLeft()-card.getPaddingRight()
      -(int)Math.ceil(counter.getPaint().measureText(counter.getText().toString()))-dp(54)
@@ -4775,22 +5534,34 @@ public class Main extends Activity {
    if(chapter.getMaxWidth()!=limit)chapter.setMaxWidth(limit);
    card.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(area.height,MeasureSpec.AT_MOST));
-   int height=card.getMeasuredHeight(),left=area.left+(area.width-width)/2;
-   int top=area.top+(area.height-height)/2;
-   if(area.highlight&&area.top>=hole.bottom)top=area.top+area.height-height;
-   else if(area.highlight&&area.top+area.height<=hole.top)top=area.top;
-   card.layout(left,top,left+width,top+height);
+   int height=card.getMeasuredHeight();
+   Rect at=anchor(area,width,height);
+   card.layout(at.left,at.top,at.right,at.bottom);
+   arrow.rewind();
+   bubble.rewind();
+   bubble.addRoundRect(at.left,at.top,at.right,at.bottom,dp(21),dp(21),Path.Direction.CW);
+   if(area.highlight){
+    pointer(at,dp(10));
+    bubble.op(arrow,Path.Op.UNION);
+   }
    mask.rewind();outline.rewind();
    mask.setFillType(Path.FillType.EVEN_ODD);
    mask.addRect(0,0,w,h,Path.Direction.CW);
    if(!hole.isEmpty()){
-    float radius=Math.min(dp(14),Math.min(hole.width(),hole.height())/2);
-    outline.addRoundRect(hole,radius,radius,Path.Direction.CW);
+    float radius=Math.min(dp(hole.width()<=dp(55)?28:14),Math.min(hole.width(),hole.height())/2);
+    if(sheet.getVisibility()==VISIBLE)radius=dp(16);
+    inset.set(hole);inset.inset(dp(1),dp(1));
+    outline.addRoundRect(inset,radius-dp(1),radius-dp(1),Path.Direction.CW);
     mask.addPath(outline);
    }
    invalidate();
   }
-  @Override protected void onDraw(Canvas c){
+  // The mask and card are drawn after the current page and its real controls.
+  @Override protected boolean drawChild(Canvas c,View child,long time){
+   if(child==card)drawSpotlight(c);
+   return super.drawChild(c,child,time);
+  }
+  void drawSpotlight(Canvas c){
    paint.setStyle(Paint.Style.FILL);
    paint.setColor(frost?0xb3232326:aurora?0xb30e1030:0xb309201c);
    c.drawPath(mask,paint);
@@ -4798,6 +5569,12 @@ public class Main extends Activity {
     paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(2));
     paint.setColor(frost?0xfff8f7f5:aurora?0xffb9baff:0xff9deacb);c.drawPath(outline,paint);
    }
+   // A single opaque outline keeps the pointer visible over photos and masks the text underneath.
+   paint.setStyle(Paint.Style.FILL);
+   paint.setColor(frost?(night?0xff39393f:0xfffaf9f8):(surface|0xff000000));
+   c.drawPath(bubble,paint);
+   paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(Math.max(1,dp(1)));
+   paint.setColor(night?0x68ffffff:0x40232a3e);c.drawPath(bubble,paint);
   }
  }
 
@@ -4808,6 +5585,14 @@ public class Main extends Activity {
  boolean allowed(){for(String p:permissions())if(checkSelfPermission(p)!=0)return false;return true;}
  void spaceDialog(){
   if(busy){toast("请等当前操作完成");return;}
+  AlertDialog d=spaceForm();
+  spacePopup=d;d.setOnDismissListener(z->{if(spaceTask!=null)spaceTask.stopped=true;clearReview();spacePopup=null;});
+  d.show();d.getButton(-1).setOnClickListener(e->{
+   if(vault.token().isEmpty()){spaceStatus.setText("请先连接并配对电脑");return;}
+   if(!allowed())requestPermissions(permissions(),82);else beginSpace();
+  });
+ }
+ AlertDialog spaceForm(){
   LinearLayout content=row(true);pad(content,18,4);
   Prompt.line(this,content,"核对电脑备份",green,true);
   Prompt.line(this,content,"先比对原件并检查预览，再按日期和类型选择。证件初筛可能遗漏，请核对后再删除。",muted,false);
@@ -4821,12 +5606,7 @@ public class Main extends Activity {
   reportDetails=button("查看检查详情",false,()->{if(verified!=null)new Prompt(this).setTitle("本次核对").setMessage(verified.details).setPositiveButton("返回",null).show();});
   reportDetails.setVisibility(View.GONE);add(content,reportDetails,-1,-2,0,6);
   ScrollView sc=new ScrollView(this);sc.addView(content);
-  AlertDialog d=new Prompt(this).setTitle("释放空间").setView(sc).setNegativeButton("关闭",null).setPositiveButton("开始检查",null).create();
-  spacePopup=d;d.setOnDismissListener(z->{if(spaceTask!=null)spaceTask.stopped=true;clearReview();spacePopup=null;});
-  d.show();d.getButton(-1).setOnClickListener(e->{
-   if(vault.token().isEmpty()){spaceStatus.setText("请先连接并配对电脑");return;}
-   if(!allowed())requestPermissions(permissions(),82);else beginSpace();
-  });
+  return new Prompt(this).setTitle("释放空间").setView(sc).setNegativeButton("关闭",null).setPositiveButton("开始检查",null).create();
  }
  @Override public void onRequestPermissionsResult(int code,String[] p,int[] result){
   super.onRequestPermissionsResult(code,p,result);

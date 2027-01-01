@@ -37,6 +37,18 @@ public class AlbumDirectoryTest{
   Main a=boot();
   a.deck.open(1);layout(a.root,412,820);
   Main.AlbumDirectory directory=a.deck.albums;
+  TextView create=directory.body.findViewWithTag("albumCreate");
+  TextView search=directory.body.findViewWithTag("toggleSearch");
+  TextView more=directory.body.findViewWithTag("albumOptions");
+  for(TextView v:new TextView[]{create,search,more}){
+   assertTrue(v.isClickable());assertEquals(0,v.length());
+   assertEquals(v.getContentDescription(),v.getTooltipText());
+   assertEquals(v==create?a.green:a.headerInk(false),((Ui.Symbol)v.getCompoundDrawablesRelative()[0]).p.getColor());
+   android.graphics.drawable.RippleDrawable bg=(android.graphics.drawable.RippleDrawable)v.getBackground();
+   assertEquals(0,((android.graphics.drawable.GradientDrawable)bg.getDrawable(0)).getColor().getDefaultColor());
+  }
+  search.performClick();assertEquals("收起搜索",search.getTooltipText());
+  search.performClick();assertEquals(a.headerInk(false),search.getCompoundDrawableTintList().getDefaultColor());
   assertEquals(2,directory.getCount());
   a.deck.open(0);
   Vault.Item screenshot=a.vault.list.get(3);

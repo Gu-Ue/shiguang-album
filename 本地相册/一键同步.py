@@ -1,18 +1,17 @@
-import os,sys
-"""Paired OPPO one-click sync. Phone access is read-only except Android private previews."""
+"""Registered Android one-click sync. Phone access is read-only except Android private previews."""
 from pathlib import Path
 import sys,subprocess,tempfile,shlex,json,re,time,secrets,msvcrt,urllib.request,datetime
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'手机端'))
 import app,bridge,documents,相册备份 as backup
-from import_checks import CopyIndex
+from import_checks import CopyIndex, adb_program, require_device, device_key
 STATE=app.DATA/'手机导入'
 LIB=app.ROOT/app.PHONE
-ADB=Path(os.environ.get('ALBUM_ADB','adb.exe'))
-SERIAL=os.environ.get('ALBUM_DEVICE','')
+SERIAL = ''
+
 def adb(*args,timeout=60,cwd=None):
-    if not SERIAL:raise RuntimeError('请先设置 ALBUM_DEVICE')
-    cmd=[str(ADB),'-s',SERIAL,*args]
+    if not SERIAL:raise RuntimeError('请先选择已登记的手机')
+    cmd=[str(adb_program()),'-s',SERIAL,*args]
     result=subprocess.run(cmd,capture_output=True,timeout=timeout,cwd=cwd)
     if result.returncode:raise IOError('USB 连接或文件读取失败，请检查数据线和调试授权')
     return result.stdout.decode('utf8','strict').strip()
@@ -57,7 +56,8 @@ def transfer():
             f=LIB/rel
             if not f.resolve().is_relative_to(LIB.resolve()) or f.resolve()!=f:raise ValueError('目录异常')
             remote='/storage/emulated/0/'+rel
-            key=f'{mid}|{rel}|{size}|{mtime}'
+            # MediaStore ids, generations and names can coincide on two phones.
+            key=f'{device_key(SERIAL)}|{mid}|{rel}|{size}|{mtime}'
             prior=known.get(key)
             if copies.unchanged(prior,generation,size) and prior['sha256'] not in marks:
                 skipped+=1
@@ -172,14 +172,18 @@ def main():
     with (STATE/'导入锁').open('ab') as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         try:
-            if adb('get-state')!='device':raise RuntimeError('请连接已授权的手机')
+            global SERIAL
+            SERIAL,model=require_device()
+            if adb('shell','getprop ro.product.model').replace(' ','_')!=model:
+                raise RuntimeError('手机型号不一致，请重新检测')
+            log(f'正在同步 {model}  {device_key(SERIAL)[:6]}')
             n,skip,err,size,other,ignored,archived=transfer()
             log(f'已删除内容跳过 {ignored} 项，U 盘历史记录匹配 {archived} 项（未复核）。未删除设备文件。')
             log(f'电脑新增 {n} 项（{size/1000000:.2f} MB），已存在 {skip} 项，不支持格式 {other} 项，待重试 {err} 项')
             failed=bool(err)
             scan()
             log(f'电脑相册共 {len(app.INDEX)} 项')
-            for label,job in [('索引',analyze),('离线预览',sync),('备份',backup.backup)]:
+            for label,job in [('索引',analyze),('离线预览',sync),('备份',backup.backup_after_sync)]:
                 try:log(job() or '已更新人物、地点和画面索引')
                 except Exception as e:
                     failed=True;log(label+'待重试，'+str(e))

@@ -77,7 +77,7 @@ final class Aurora extends Drawable {
   Rect r=getBounds();
   float h=r.height(),w=r.width();
   paint.setColor(Color.WHITE);
-  paint.setAlpha(dark?207:170);
+  paint.setAlpha(dark?82:46);
   rect.set(r.left,r.top,r.right,r.bottom);
   canvas.drawBitmap(field,null,rect,paint);
   if(phase<1f){

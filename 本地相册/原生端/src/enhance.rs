@@ -377,8 +377,7 @@ impl Preview {
                     u.spacing_mut().interact_size.y=32.;
                     u.label(RichText::new(if confirm {"移除增强版？"} else {"增强管理"}).size(21.).strong());
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                        close = u.add_sized([30.,30.],Button::new(RichText::new("×").size(21.))
-                            .corner_radius(15)).on_hover_text("关闭").clicked();
+                        close = crate::icons::close(u,"关闭",30.).clicked();
                     });
                 });
                 let ink = if confirm {warning_color(u)} else {accent(u)};
@@ -441,7 +440,7 @@ impl Preview {
                 close = false;
             }
             u.horizontal_wrapped(|u| {
-                close |= u.button("‹ 返回照片").clicked();
+                close |= crate::ui::back_button(u,"返回照片").clicked();
                 u.heading("画质增强");
                 u.label("本机处理  ·  原图保留");
                 if let Some(label) = self.source_label() {

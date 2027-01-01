@@ -1,5 +1,6 @@
 """Local face grouping. Only photo ids, crop boxes and user labels leave the server."""
 from contextlib import closing
+import math
 import json, sqlite3, threading, subprocess, sys, hashlib, os
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
@@ -294,6 +295,21 @@ def correct(items,body):
 def closest_group(groups,sim,used,name):
     """Avoid a full sort. An ambiguous detection stays unassigned to either name."""
     import numpy as np
+    # The common unlabelled case needs no candidate list. A borderline
+    # match is accepted only if it is clearly ahead of its nearest rival.
+    if not name and not used and sim.size:
+        i=int(sim.argmax())
+        score=float(sim[i])
+        if score < .45:
+            return -1
+        if not groups[i]['name']:
+            if score >= .51 or (sim.size == 1 and score >= .46):
+                return i
+            if sim.size == 1:
+                return -1
+            # Leave the caller's scores intact; no extra row-sized buffer.
+            rival=max(sim[:i].max(initial=-1.),sim[i+1:].max(initial=-1.))
+            return i if score-float(rival) >= .10 else -1
     best=-1
     candidates=np.flatnonzero(sim>=.46)
     for i in candidates:
@@ -301,6 +317,12 @@ def closest_group(groups,sim,used,name):
         label=groups[i]['name']
         if name and label and label!=name:continue
         if best<0 or sim[i]>sim[best]:best=i
+    if best>=0 and not name and not groups[best]['name'] and sim[best]<.51:
+        # A second face in the same photo cannot claim an occupied group.
+        # Compare only alternatives still eligible for this detection.
+        if any(i!=best and i not in used and sim[best]-sim[i]<.10
+               for i in np.flatnonzero(sim>=.36)):
+            return -1
     if best>=0 and not name and groups[best]['name']:
         label=groups[best]['name']
         for i in candidates:
@@ -336,10 +358,16 @@ def list_groups(items):
                         faces.append((k,f,key,vec))
             groups=[]
             centers=np.zeros((len(faces),128),dtype='f')
-            # The SQLite cursor yields all faces of a photo consecutively.
+            # Work on a permutation, then rebuild member lists in database
+            # order. Keep all faces of one photo together for the exclusion
+            # rule. This also keeps the earliest anchor when membership is
+            # unchanged. User-provided samples and edits are applied last.
+            quality={}
+            for k,f,_,_ in faces:
+                quality[k]=max(quality.get(k,0.),f['score'])
             last_photo=None
             used=set()
-            for k,f,key,v in faces:
+            for k,f,key,v in sorted(faces,key=lambda row: -quality[row[0]]):
                 if k!=last_photo:
                     used.clear()
                     last_photo=k
@@ -347,42 +375,81 @@ def list_groups(items):
                 best=-1
                 if groups:
                     sim=np.einsum('ij,j->i',centers[:len(groups)],v)
-                    best=closest_group(groups,sim,used,name)
+                    if used and not name:
+                        # 'sim' belongs exclusively to this detection. Mask
+                        # the occupied slots before using the same argmax
+                        # path as a single face, without copying the row.
+                        for taken in used:
+                            sim[taken]=-1.
+                        best=closest_group(groups,sim,(),name)
+                        if best>=0 and sim[best]<.46:
+                            best=-1
+                    else:
+                        best=closest_group(groups,sim,used,name)
                 if best<0:
                     best=len(groups)
-                    groups.append(dict(id=key,ids=[],name=name,anchors=[],members=[],quality=-1,total=np.zeros(128,dtype='f')))
-                used.add(best)
+                    groups.append(dict(ids=[],name=name,anchors=[],members=[],quality=-1,total=v))
+                else:
+                    # An unpaired group borrows its first immutable vector.
+                    # Never mutate a detection used by templates or edits.
+                    groups[best]['total']=groups[best]['total']+v
                 g=groups[best]
+                used.add(best)
+                if name:g['name']=name
+                total=g['total']
+                np.divide(total,max(math.sqrt(float(total@total)),.00001),out=centers[best])
+                f['_group']=best
+            del centers,quality
+            named=[g['name'] for g in groups if g['name']]
+            # Pure renames with distinct labels do not change membership.
+            # Only true edits, templates or name collisions need all vectors
+            # for a second pass once the original order has been restored.
+            rebuild=(len(set(named))!=len(named) or
+                     any('rename' not in e or e.get('faces') or 'add' in e or
+                         'sample' in e for e in edits))
+            for idx,(k,f,key,v) in enumerate(faces):
+                if not rebuild:
+                    faces[idx]=None
+                g=groups[f.pop('_group')]
+                g.setdefault('id',key)
                 g['ids'].append(k)
                 g['anchors'].append(key)
                 g['members'].append((k,k+':'+key,f['box'],f['score']))
-                if name:g['name']=name
-                g['total']+=v
-                centers[best]=g['total']/np.linalg.norm(g['total'])
                 if f['score']>g['quality']:
                     g.update(cover=k,box=f['box'],quality=f['score'])
-            add_templates(groups,edits,photos,names,faces,items)
-            merged={}
-            for g in groups:
-                key=('name',g['name']) if g['name'] else ('id',g['id'])
-                if key not in merged:merged[key]=g
-                else:
-                    other=merged[key]
-                    other['ids']=list(dict.fromkeys(other['ids']+g['ids']))
-                    other['anchors']+=g['anchors']
-                    other['members']+=g['members']
-                    if g['quality']>other['quality']:
-                        for prop in ('cover','box','quality'): other[prop]=g[prop]
-            groups=sorted(apply_edits(list(merged.values()),edits,photos,items),key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
-            # Reuse the detections already decoded for this snapshot. Manual
-            # membership and sample-only rows have no detection to average.
-            vectors={k+':'+key:v for k,_,key,v in faces}
-            for g in groups:
-                if not g['name'] and len(g['ids'])<2:continue
-                vs=[vectors[ref] for _,ref,_,_ in g['members'] if ref in vectors]
-                if vs:
-                    center=np.mean(vs,axis=0)
-                    g['_center']=center/max(float(np.linalg.norm(center)),.00001)
+            if not rebuild:
+                for g in groups:
+                    g['edited']=False
+                    center=g.pop('total')
+                    if g['name'] or len(g['ids'])>1:
+                        g['_center']=center/max(math.sqrt(float(center@center)),.00001)
+                groups.sort(key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
+            else:
+                for g in groups:g.pop('total')
+                add_templates(groups,edits,photos,names,faces,items)
+                merged={}
+                for g in groups:
+                    key=('name',g['name']) if g['name'] else ('id',g['id'])
+                    if key not in merged:merged[key]=g
+                    else:
+                        other=merged[key]
+                        other['ids']=list(dict.fromkeys(other['ids']+g['ids']))
+                        other['anchors']+=g['anchors']
+                        other['members']+=g['members']
+                        if g['quality']>other['quality']:
+                            for prop in ('cover','box','quality'): other[prop]=g[prop]
+                groups=sorted(apply_edits(list(merged.values()),edits,photos,items),key=lambda g:(not g['name'],-len(g['ids']),-g['quality']))
+                # Reuse the detections already decoded for this snapshot. Manual
+                # membership and sample-only rows have no detection to average.
+                vectors={k+':'+key:v for k,_,key,v in faces}
+                for g in groups:
+                    if not g['name'] and len(g['ids'])<2:continue
+                    vs=[vectors[ref] for _,ref,_,_ in g['members'] if ref in vectors]
+                    if vs:
+                        center=np.mean(vs,axis=0)
+                        g['_center']=center/max(float(np.linalg.norm(center)),.00001)
+                del vectors,merged
+            del faces
             signature=[(g['id'],g['name'],[(k,items[k].get('version')) for k in g['ids']]) for g in groups]
             revision=hashlib.sha256(json.dumps([signature,edits[-1]['action'] if edits else None]).encode()).hexdigest()
             cache=dict(groups=groups,revision=revision,canUndo=bool(edits),recent=recent(edits),total=len(photos),done=done,failed=failed)
@@ -394,17 +461,21 @@ def _suggest_pairs(groups):
     import numpy as np
     candidates=[(g,set(g['ids'])) for g in groups if '_center' in g]
     if not candidates:return []
+    # With more groups there are more chances for an unrelated match.
+    # Keep the two-group floor, tighten it per doubling, then cap it so
+    # increasing library size cannot suppress an otherwise strong pair.
+    threshold=min(.62, .36 + .04 * math.log2(max(1.,len(candidates)/2)))
     centers=np.stack([g['_center'] for g,_ in candidates])
     pairs=[]
     for i,(a,photos) in enumerate(candidates):
         # Bound temporary storage to one row. Recheck the original dot
         # product at the threshold, preserving scores and tie order.
         scores=np.einsum('ij,j->i',centers[:i],centers[i])
-        for j in np.flatnonzero(scores>.3599):
+        for j in np.flatnonzero(scores>threshold-.0001):
             b,other=candidates[j]
             if (a['name'] and b['name']) or not photos.isdisjoint(other):continue
             score=float(centers[i]@centers[j])
-            if score>.36:pairs.append(dict(a=a['id'],b=b['id'],score=round(score,3)))
+            if score>threshold:pairs.append(dict(a=a['id'],b=b['id'],score=round(score,3)))
     return sorted(pairs,key=lambda t:-t['score'])[:30]
 
 
@@ -446,14 +517,27 @@ def desktop_groups(items):
         return dict(result, recent=rows)
 
 
+def _hidden_groups(result,prefs):
+    # A regrouping may change the earliest face (the public group id).
+    # Keep old hidden anchors hidden even when another face becomes first.
+    hidden=set(prefs.get('people',[]))
+    with lock:
+        if cache and result.get('revision')==cache.get('revision'):
+            for g in cache['groups']:
+                if any(key in hidden for key in g['anchors']):
+                    hidden.add(g['id'])
+    return hidden
+
+
 def visible_groups(items):
     import catalog
     data=D.parent
     result=list_groups(items)
     if (data/catalog.DB).exists():
         with catalog.connect(data) as db:
-            hidden=set(catalog.setting(db,'preferences',{}).get('people',[]))
-        if hidden:
+            prefs=catalog.setting(db,'preferences',{})
+        if prefs.get('people'):
+            hidden=_hidden_groups(result,prefs)
             result=dict(result,groups=[g for g in result['groups'] if g['id'] not in hidden])
     return result
 
@@ -463,8 +547,9 @@ def refresh_hidden(items):
     with catalog.connect(D.parent) as db:
         prefs=catalog.setting(db,'preferences',{})
     if not prefs.get('people'):return
-    groups=list_groups(items)['groups']
-    extra={k for g in groups if g['id'] in prefs['people'] for k in g['ids']}
+    result=list_groups(items)
+    hidden=_hidden_groups(result,prefs)
+    extra={k for g in result['groups'] if g['id'] in hidden for k in g['ids']}
     if extra-set(prefs.get('hiddenIds',{})):
         with catalog.connect(D.parent) as db:
             prefs.setdefault('hiddenIds',{}).update(dict.fromkeys(extra,1))

@@ -251,6 +251,18 @@ class Desktop(unittest.TestCase):
         self.assertIn(key, chat['omitted'])
 
 
+    def test_mobile_local_date_variants(self):
+        year=date.today().year-1
+        for suffix in ("-10-10","/10/10",".10.10","1010"," 年 10 月 10 号"):
+            c=self.send("chat",offline=True,text=f"找{year}{suffix}的海边")["chat"]
+            self.assertTrue(c["rows"],suffix)
+            self.assertEqual((year,10,10),tuple(self.app._assistant.chats[0]["filters"][k] for k in ("year","month","day")))
+        self.assertFalse(self.send("chat",offline=True,text="只看10/9")["chat"]["rows"])
+        self.assertTrue(self.send("chat",offline=True,text=f"{year}/10")["chat"]["rows"])
+        self.rejected("chat",offline=True,text="2026-02-29")
+        self.rejected("chat",offline=True,text="2024-04-01到2024-04-16")
+        self.assertIsNone(desk.search_dates("IMG_20240416.jpg")[1])
+
     def test_exact_calendar_and_ambiguous_date(self):
         self.send('ask', text='去年 10 月 10 日的海边日落')
         rows = self.send('ask', text='保留 12 张')['chat']['rows']

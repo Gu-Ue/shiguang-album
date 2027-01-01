@@ -12,16 +12,19 @@ mod io;
 use io::*;
 mod bench;
 mod guide;
+mod placement;
 mod navigation;
 mod compare;
 mod slides;
 mod panels;
 mod ui;
+mod icons;
 mod work;
 mod history;
 mod aurora;
 mod frost;
 mod motion;
+mod flights;
 mod mosaic;
 mod viewer;
 mod collections_ui;
@@ -61,7 +64,11 @@ fn selected_versions(snapshot: &HashMap<String, String>, body: &Value) -> Value 
     out
 }
 fn fmt_size(v: usize) -> String {
-    if v > 1073741824 {
+    if v < 1024 {
+        format!("{v} B")
+    } else if v < 1048576 {
+        format!("{:.1} KB", v as f64 / 1024.)
+    } else if v >= 1073741824 {
         format!("{:.2} GB", v as f64 / 1073741824.)
     } else {
         format!("{:.1} MB", v as f64 / 1048576.)
@@ -160,6 +167,13 @@ fn is_screenshot(name: &str, album: &str) -> bool {
         .iter().any(|prefix| name.starts_with(prefix))
 }
 impl Photo {
+    fn linked_albums(&self) -> impl Iterator<Item=&str> {
+        arr(&self.notes["folderAlbums"]).iter().filter_map(Value::as_str)
+            .filter(|&key| !key.is_empty() && key != self.album)
+    }
+    fn in_album(&self, key:&str)->bool {
+        self.album == key || self.linked_albums().any(|v| v==key)
+    }
     fn new(v: &Value) -> Self {
         let name = st(&v["name"]);
         let path = st(&v["path"]);
@@ -206,6 +220,18 @@ impl Photo {
             source: st(&v["dateSource"]),
         }
     }
+}
+fn document_action(protected:bool,notes:&Value)->Option<&'static str>{
+    if protected {Some("移出证件")}
+    else if flag(&notes["notDocument"]) {Some("恢复证件")}
+    else {None}
+}
+#[test]
+fn document_correction_only_offered_for_affected_photos(){
+    assert_eq!(document_action(false,&Value::Null),None);
+    assert_eq!(document_action(true,&Value::Null),Some("移出证件"));
+    assert_eq!(document_action(false,&json!({"notDocument":true})),Some("恢复证件"));
+    assert_eq!(document_action(false,&json!({"notDocument":false})),None);
 }
 fn same_selection<'a>(selected:&HashSet<String>,ids:impl Iterator<Item=&'a str>)->bool {
     if selected.is_empty() {return false;}
@@ -257,22 +283,57 @@ impl SearchTerm<'_> {
             Self::Location => !p.place.trim().is_empty(),
             Self::Large => p.size >= 10_000_000,
             Self::Extension(ext) => p.name.rsplit_once('.').is_some_and(|(_, s)| s.eq_ignore_ascii_case(ext)),
+            Self::Date(date) if date.starts_with('-') => p.date.get(4..).is_some_and(|s|s.starts_with(date)),
             Self::Date(date) => p.date.starts_with(date),
             Self::Range(start, end) => p.date.get(..10).is_some_and(|d| d >= start.as_str() && d <= end.as_str()),
             Self::Anniversary(today) => !p.no_memory && p.date.get(..10).is_some_and(|d| d < *today && d.get(4..) == today.get(4..)),
         }
     }
 }
+// Parse whole search tokens once, before traversing the photo index.
+// A leading '-' denotes an annual month/day independent of the year.
 fn calendar_key(word: &str) -> Option<String> {
-    let (year, tail) = word.split_once('年')?;
-    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    if tail.is_empty() { return Some(year.to_owned()); }
-    let (month, tail) = tail.split_once('月')?;
-    let m = month.parse::<u8>().ok()?;
-    if !(1..=12).contains(&m) { return None; }
-    if tail.is_empty() { return Some(format!("{year}-{m:02}")); }
-    let d = tail.trim_end_matches(['日','号']).parse::<u8>().ok()?;
-    (1..=31).contains(&d).then(|| format!("{year}-{m:02}-{d:02}"))
+    fn digits(s: &str) -> bool { !s.is_empty() && s.bytes().all(|c|c.is_ascii_digit()) }
+    if !word.starts_with(|c:char| c.is_ascii_digit()) {return None;}
+    if word.ends_with(['日','号']) && !word.contains('月') {return None;}
+    let s=word.strip_suffix(['日','号']).unwrap_or(word);
+    let mut parts:Vec<_>=s.trim_end_matches(['年','月']).split(['年','月','-','/','.']).collect();
+    if parts.len()==1 && digits(s) && matches!(s.len(),6|8) {
+        parts=vec![&s[..4],&s[4..6]];
+        if s.len()==8 {parts.push(&s[6..]);}
+    }
+    if !parts.iter().all(|x|digits(x)) {return None;}
+    let full=parts[0].len()==4;
+    let year=if full {parts.remove(0)} else {"2000"};
+    if !full && (s.contains('年') || (s.contains('.')&&!s.contains('月'))) {return None;}
+    if year=="0000" || parts.len()>2 || parts.iter().any(|x|x.len()>2) {return None;}
+    if parts.is_empty() {return (full && !s.ends_with('月')).then(||year.to_owned());}
+    if !full && parts.len()==1 && !s.ends_with('月') {return None;}
+    let month=parts[0].parse::<u8>().ok()?;
+    let day=if parts.len()==2 {parts[1].parse::<u8>().ok()?} else {1};
+    let key=format!("{year}-{month:02}-{day:02}");
+    if !valid_iso_day(&key) {return None;}
+    Some(key[if full{0}else{4}..if parts.len()==2{10}else{7}].to_owned())
+}
+fn date_term(word:&str)->Option<SearchTerm<'static>>{
+    if let Some((a,b))=word.split_once("..").or_else(||word.split_once(['至','到','~','～'])){
+        let (a,b)=(calendar_key(a)?,calendar_key(b)?);
+        return (a.len()==10 && b.len()==10 && a<=b).then_some(SearchTerm::Range(a,b));
+    }
+    calendar_key(word).map(SearchTerm::Date)
+}
+fn joined_date(words:&[&str])->Option<(SearchTerm<'static>,usize)>{
+    let first=words[0];
+    if !first.starts_with(|c:char| c.is_ascii_digit()) {return None;}
+    let mut date=first.to_owned();
+    let mut used=1;
+    for next in words.iter().skip(1).take(11){
+        let separators=['年','月','日','号','-','.','/','至','到','~','～'];
+        if !(date.ends_with(separators)||next.starts_with(separators)) ||
+            !next.chars().all(|c|c.is_ascii_digit()||separators.contains(&c)){break;}
+        date.push_str(next);used+=1;
+    }
+    date_term(&date).map(|term|(term,used))
 }
 fn valid_iso_day(s: &str) -> bool {
     if s.len() != 10 || !s.bytes().enumerate().all(|(i, b)| {
@@ -290,7 +351,15 @@ fn valid_iso_day(s: &str) -> bool {
     y > 0 && d > 0 && d <= days
 }
 fn search_terms<'a>(query: &'a str, today: &'a str) -> Vec<SearchTerm<'a>> {
-    query.split_whitespace().map(|word| match word {
+    let words:Vec<_>=query.split_whitespace().collect();
+    let mut i=0;
+    let mut terms=Vec::with_capacity(words.len());
+    while i<words.len() {
+        if let Some((term,n))=joined_date(&words[i..]){
+            terms.push(term);i+=n;continue;
+        }
+        let word=words[i];i+=1;
+        terms.push(match word {
         "仅照片" => SearchTerm::Video(false),
         "仅视频" => SearchTerm::Video(true),
         "仅截屏" => SearchTerm::Screenshot,
@@ -303,12 +372,6 @@ fn search_terms<'a>(query: &'a str, today: &'a str) -> Vec<SearchTerm<'a>> {
             let start = (1..n).fold(today.to_owned(), |date, _| yesterday(&date));
             SearchTerm::Range(start, today.to_owned())
         }
-        _ if word.contains("..") => {
-            let (start, end) = word.split_once("..").unwrap();
-            if valid_iso_day(start) && valid_iso_day(end) && start <= end {
-                SearchTerm::Range(start.to_owned(), end.to_owned())
-            } else { SearchTerm::Text(word) }
-        }
         _ if word.starts_with("格式:") || word.starts_with("格式：") => {
             let ext = word.split_once([':', '：']).unwrap().1.trim_start_matches('.');
             if ext.is_empty() { SearchTerm::Text(word) } else { SearchTerm::Extension(ext) }
@@ -316,8 +379,10 @@ fn search_terms<'a>(query: &'a str, today: &'a str) -> Vec<SearchTerm<'a>> {
         "今天" => SearchTerm::Date(today.to_owned()),
         "昨天" => SearchTerm::Date(yesterday(today)),
         "往年今日" | "那年今日" => SearchTerm::Anniversary(today),
-        _ => calendar_key(word).map_or(SearchTerm::Text(word), SearchTerm::Date),
-    }).collect()
+        _ => SearchTerm::Text(word),
+        });
+    }
+    terms
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -332,19 +397,20 @@ enum Mode {
     Trash,
 }
 use Mode::*;
-const NAV: [(Mode, &str, &str); 9] = [
-    (All, "全部照片", "\u{eb9f}"),
-    (Albums, "我的相册", "\u{e8f1}"),
-    (Favorites, "个人收藏", "\u{eb51}"),
-    (Videos, "视频", "\u{e714}"),
-    (Docs, "疑似证件", "\u{e8d4}"),
-    (People, "人物", "\u{e716}"),
-    (Visual, "画面搜索", "\u{e721}"),
-    (Assistant, "AI 助手", "\u{e8f2}"),
-    (Trash, "回收站", "\u{e74d}"),
+const NAV: [(Mode, &str); 9] = [
+    (All, "全部照片"),
+    (Albums, "我的相册"),
+    (Favorites, "个人收藏"),
+    (Videos, "视频"),
+    (Docs, "疑似证件"),
+    (People, "人物"),
+    (Visual, "画面搜索"),
+    (Assistant, "AI 助手"),
+    (Trash, "回收站"),
 ];
 #[derive(Default)]
 struct LayoutData {
+    pace: flights::ScrollPace,
     tiles: Vec<Rect>,
     viewport: f32,
     style: mosaic::Style,
@@ -362,10 +428,17 @@ struct LayoutData {
 }
 #[derive(Default)]
 struct Dialog {
+    parent_settings: Option<(usize,bool)>,
+    album_key: Option<String>,
+    cover_picks:Vec<String>,
+    cover_slot:Option<usize>,
     field_focused: bool,
     editor: work::Editor,
     cross: Value,
+    reviewing_phone: bool,
     phone_tab: usize,
+    phone_help: bool,
+    phone_more: bool,
     option: usize,
     choice: String,
     extra: String,
@@ -376,6 +449,49 @@ struct Dialog {
     ids: Vec<String>,
     confirm: bool,
 }
+// The index uses slash-separated relative paths. Keep the parent path in the
+// key so equally named branches never share counts or expansion state.
+type FolderTree = BTreeMap<String, BTreeMap<String, usize>>;
+
+fn count_folders(tree: &mut FolderTree, path: &str) {
+    let mut parent = "";
+    for (end, _) in path.match_indices('/') {
+        let folder = &path[..end];
+        let children = match tree.get_mut(parent) {
+            Some(rows) => rows,
+            None => tree.entry(parent.to_owned()).or_default(),
+        };
+        match children.get_mut(folder) {
+            Some(count) => *count += 1,
+            None => { children.insert(folder.to_owned(), 1); }
+        }
+        parent = folder;
+    }
+}
+
+fn in_folder(path: &str, folder: &str) -> bool {
+    folder.is_empty() || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[test]
+fn folders_keep_ancestors_and_distinguish_duplicate_leaf_names() {
+    let mut tree = FolderTree::new();
+    for file in ["a/1.jpg", "a/同名/2.jpg", "a/同名/子/3.jpg", "ab/同名/4.jpg", "5.jpg"] {
+        count_folders(&mut tree, file);
+    }
+    assert_eq!(tree[""].len(), 2);
+    assert_eq!(tree[""]["a"], 3);
+    assert_eq!(tree["a"]["a/同名"], 2);
+    assert_eq!(tree["ab"]["ab/同名"], 1);
+    assert!(in_folder("a/同名/子/3.jpg", "a/同名"));
+    assert!(!in_folder("ab/同名/4.jpg", "a"));
+    assert!(!in_folder("a/同名副本/1.jpg", "a/同名"));
+    assert!(in_folder("5.jpg", ""));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeScope { General, Playback, Visual }
+
 struct App {
     client: Client,
     images: Images,
@@ -386,13 +502,16 @@ struct App {
     compare: Option<compare::Pair>,
     slides: Option<slides::Slides>,
     orders: [Vec<usize>; 3],
-    folders: BTreeMap<String, usize>,
+    folders: FolderTree,
     albums: BTreeMap<String, Vec<usize>>,
     album_cards: Vec<panels::Card>,
     filtered: Vec<usize>,
     root: String,
     revision: Value,
     ready: bool,
+    connecting_since: Instant,
+    awaiting_library: bool,
+    connection_failed: bool,
     guide_video: bool,
     brand: TextureHandle,
     light_field: TextureHandle,
@@ -406,13 +525,22 @@ struct App {
     folder: String,
     search: String,
     visual: String,
+    reference: Option<TextureHandle>,
+    similar_source: Option<String>,
     rank: Option<std::sync::Arc<Vec<String>>>,
     person: String,
     singles: bool,
     people_log: bool,
     groups: Value,
+    trash_failed: bool,
     trash: Value,
+    trash_oldest: bool,
     phone: Value,
+    rescan_pending: bool,
+    phone_status_error: Option<String>,
+    usb_status: Value,
+    checking_usb: bool,
+    usb_confirm: Option<(String,String)>,
     status: Value,
     backup: Value,
     host: String,
@@ -430,6 +558,7 @@ struct App {
     zoom_motion: Option<viewer::ZoomMotion>,
     picking_people: bool,
     picked_people: Vec<String>,
+    flights: flights::Flights,
     album_aliases: HashMap<String,String>,
     sort: usize,
     density: f32,
@@ -442,6 +571,8 @@ struct App {
     dialog: Dialog,
     work: work::Tools,
     msg: String,
+    notice_scope: NoticeScope,
+    missing_components: Vec<String>,
     history: history::History,
     until: Instant,
     busy: String,
@@ -469,6 +600,10 @@ struct App {
     clean_view: bool,
     nav: navigation::Navigation,
     tour: usize,
+    guide_menu: bool,
+    guide_item: Option<String>,
+    guide_count: usize,
+    guide_book: Option<(String,bool)>,
     saved: Option<guide::Saved>,
     focus_rect: Option<Rect>,
     placement: Option<Value>,
@@ -476,7 +611,13 @@ struct App {
 }
 impl App {
     fn configure_window(cc: &eframe::CreationContext<'_>) -> isize {
-        let c=&cc.egui_ctx;
+        Self::configure_fonts(&cc.egui_ctx);
+        match cc.window_handle().unwrap().as_raw() {
+            RawWindowHandle::Win32(w) => w.hwnd.get(),
+            _ => 0,
+        }
+    }
+    fn configure_fonts(c:&Context) {
         let mut fonts = FontDefinitions::default();
         for (key, path) in [
             ("yahei", r"C:\Windows\Fonts\msyh.ttc"),
@@ -505,10 +646,6 @@ impl App {
             .families
             .insert(FontFamily::Name("heading".into()), heading);
         c.set_fonts(fonts);
-        match cc.window_handle().unwrap().as_raw() {
-            RawWindowHandle::Win32(w) => w.hwnd.get(),
-            _ => 0,
-        }
     }
     fn new(cc: &eframe::CreationContext<'_>, benchmark: bool) -> Self {
         let c = &cc.egui_ctx;
@@ -521,11 +658,14 @@ impl App {
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default()
         };
-        let now = Instant::now();
-        let empty = String::new;
         let client = Client::new(c.clone());
         session();
         client.get("library");
+        Self::from_parts(c,hwnd,benchmark,pref,client,Images::new(c.clone()))
+    }
+    fn from_parts(c:&Context,hwnd:isize,benchmark:bool,pref:Value,client:Client,mut images:Images)->Self {
+        let now = Instant::now();
+        let empty = String::new;
         let im = image::open(base().join("桌面端/album.ico"))
             .unwrap_or_else(|_| image::DynamicImage::new_rgba8(32, 32))
             .thumbnail(80, 80);
@@ -548,7 +688,6 @@ impl App {
             searching: false,
             client,
             images: {
-                let mut images=Images::new(c.clone());
                 images.mask_docs=pref["maskDocuments"].as_bool().unwrap_or(true);
                 images
             },
@@ -566,19 +705,31 @@ impl App {
             root: empty(),
             revision: Value::Null,
             ready: false,
+            connecting_since: now,
+            awaiting_library: true,
+            connection_failed: false,
             guide_video: false,
             mode: All,
             album: empty(),
             folder: empty(),
             search: empty(),
             visual: empty(),
+            reference: None,
+            similar_source: None,
             rank: None,
             person: empty(),
             singles: false,
             people_log: false,
             groups: Value::Null,
+            trash_failed: false,
             trash: Value::Null,
+            trash_oldest: false,
             phone: Value::Null,
+            rescan_pending: false,
+            phone_status_error: None,
+            usb_status: Value::Null,
+            checking_usb: false,
+            usb_confirm: None,
             status: Value::Null,
             backup: Value::Null,
             host: empty(),
@@ -592,6 +743,7 @@ impl App {
             zoom_motion: None,
             picking_people: false,
             picked_people: vec![],
+            flights: flights::Flights{collages:serde_json::from_value(pref["coverGrids"].clone()).unwrap_or_default(),covers:serde_json::from_value(pref["covers"].clone()).unwrap_or_default(),..Default::default()},
             album_aliases: serde_json::from_value(pref["albumAliases"].clone()).unwrap_or_default(),
             sort: n(&pref["sort"]).min(2),
             album_width: pref["albumWidth"]
@@ -607,6 +759,8 @@ impl App {
             dialog: Default::default(),
             work: Default::default(),
             msg: empty(),
+            notice_scope: NoticeScope::General,
+            missing_components: Vec::new(),
             history: Default::default(),
             until: now,
             busy: empty(),
@@ -634,6 +788,10 @@ impl App {
             clean_view: false,
             nav: Default::default(),
             tour: 0,
+            guide_menu: false,
+            guide_item: None,
+            guide_count: 0,
+            guide_book: None,
             saved: None,
             focus_rect: None,
             placement: None,
@@ -695,7 +853,7 @@ impl App {
                 Color32::from_rgb(245, 248, 247)
             };
             v.window_stroke = Stroke::new(1_f32, main);
-            v.window_shadow.color = Color32::from_black_alpha(if dark { 65 } else { 22 });
+            v.window_shadow = Shadow{offset:[0,0], blur:14, spread:0, color:Color32::from_black_alpha(if dark { 52 } else { 20 })};
             v.popup_shadow=Shadow::NONE;
             v.indent_has_left_vline=false;
             v.window_corner_radius = 19.into();
@@ -740,7 +898,7 @@ impl App {
             s.visuals.widgets.inactive.corner_radius = 15.into();
             for (t, v) in [
                 (TextStyle::Body, 15.),
-                (TextStyle::Button, 15.),
+                (TextStyle::Button, 14.),
                 (TextStyle::Heading, 24.),
             ] {
                 s.text_styles.insert(t, FontId::proportional(v));
@@ -756,11 +914,26 @@ impl App {
         );
     }
     fn save_settings(&self) {
+        if self.tour != 0 {return;}
         if self.bench.is_none() {
-            let _=fs::write(prefs(),json!({"albumAliases":self.album_aliases,"timelineLayout":self.layouts[0].key(),"albumLayout":self.layouts[1].key(),"fitTiles":self.fit_tiles,"maskDocuments":self.images.mask_docs,"hiddenPages":self.hidden,"classic":!self.aurora,"frost":self.frost,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
+            let _=fs::write(prefs(),json!({"coverGrids":self.flights.collages,"covers":self.flights.covers,"albumAliases":self.album_aliases,"timelineLayout":self.layouts[0].key(),"albumLayout":self.layouts[1].key(),"fitTiles":self.fit_tiles,"maskDocuments":self.images.mask_docs,"hiddenPages":self.hidden,"classic":!self.aurora,"frost":self.frost,"albumWidth":self.album_width,"collapsed":self.collapsed,"density":self.density,"sort":self.sort,"theme":self.theme,"inside":self.inside,"movieVolume":self.movie_volume}).to_string());
         }
     }
     fn say(&mut self, text: impl Into<String>) {
+        self.say_for(NoticeScope::General,text);
+    }
+    fn clear_notice(&mut self, scope: NoticeScope) {
+        if self.notice_scope==scope {
+            self.msg.clear();
+            self.until=Instant::now();
+            self.notice_scope=NoticeScope::General;
+        }
+    }
+    fn missing_component(&self, folder: &str) -> bool {
+        self.missing_components.iter().any(|path|path.starts_with(folder))
+    }
+    fn say_for(&mut self, scope: NoticeScope, text: impl Into<String>) {
+        self.notice_scope = scope;
         self.msg = text.into();
         self.until = Instant::now() + Duration::from_secs(5);
     }
@@ -778,7 +951,12 @@ impl App {
         self.guide_video = flag(&v["guideVideo"]);
         let anchor = same_album.then(|| self.browse_anchor()).flatten();
         self.photos = arr(&v["items"]).iter().map(Photo::new).collect();
-        if !arr(&v["missing"]).is_empty() && !same_album {
+        if self.rescan_pending && !flag(&v["scanning"]) {
+            self.rescan_pending = false;
+            self.say(format!("图库已刷新，共 {} 项", self.photos.len()));
+        }
+        self.missing_components=arr(&v["missing"]).iter().map(st).collect();
+        if !self.missing_components.is_empty() && !same_album {
             self.say("部分离线模型缺失，请在相册管理查看清单");
         }
         self.favorites = arr(&v["favorites"]).iter().map(st).collect();
@@ -787,16 +965,20 @@ impl App {
         self.images.enhanced = v["enhanced"].as_object().into_iter().flatten()
             .filter_map(|(k,t)| t.as_str().map(|s| (k.clone(),s.to_owned()))).collect();
         self.images.versions = self.photos.iter().map(|p| (p.id.clone(), p.version.clone())).collect();
+        if !self.flights.previous.is_empty() && self.flights.move_at.is_none(){self.flights.move_at=Some(Instant::now());}
         self.index.clear();
         self.folders.clear();
         self.albums.clear();
         for (i, p) in self.photos.iter().enumerate() {
             self.index.insert(p.id.clone(), i);
-            *self
-                .folders
-                .entry(p.path.split('/').next().unwrap_or("").into())
-                .or_default() += 1;
+            count_folders(&mut self.folders, &p.path);
             self.albums.entry(p.album.clone()).or_default().push(i);
+        }
+        // Keep physical folders authoritative. Ignore links to folders no longer indexed.
+        for (i,p) in self.photos.iter().enumerate() {
+            for key in p.linked_albums() {
+                if let Some(members)=self.albums.get_mut(key) { members.push(i); }
+            }
         }
         let photos = &self.photos;
         for (k, o) in self.orders.iter_mut().enumerate() {
@@ -841,6 +1023,10 @@ impl App {
             && !matches!(self.mode, Albums | Trash | Assistant)
             && (self.mode != People || !self.person.is_empty())
     }
+    fn matches_query(&self,p:&Photo,terms:&[SearchTerm<'_>])->bool {
+        terms.iter().all(|term| term.matches(p, &self.favorites)
+                    || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s) || self.album_alias(&p.album).to_lowercase().contains(*s)))
+    }
     fn rebuild(&mut self) {
         self.picking_people=false;
         self.picked_people.clear();
@@ -854,15 +1040,14 @@ impl App {
             .unwrap_or_default();
         let ok = |i: &usize| {
             let p = &self.photos[*i];
-            (self.folder.is_empty() || p.path.split('/').next() == Some(&self.folder))
-                && (self.album.is_empty() || self.album == p.album)
+            in_folder(&p.path, &self.folder)
+                && (self.album.is_empty() || p.in_album(&self.album))
                 && (self.person.is_empty() || ids.contains(p.id.as_str()))
                 && (self.mode != Videos || p.video)
                 && (self.mode != Favorites || self.favorites.contains(&p.id))
                 && (self.mode != Docs || self.docs.contains(&p.id))
                 && self.work.matches(p, &self.favorites)
-                && terms.iter().all(|term| term.matches(p, &self.favorites)
-                    || matches!(term, SearchTerm::Text(s) if self.work.has_text(p,s) || self.album_alias(&p.album).to_lowercase().contains(*s)))
+                && self.matches_query(p,&terms)
         };
         self.filtered = if self.mode == Assistant {
             self.assistant.indices(&self.index)
@@ -896,12 +1081,25 @@ impl App {
         self.selection.clear();
         self.selecting = false;
     }
+    fn reference_search(&mut self,ctx:&Context,key:Option<String>){
+        if !self.busy.is_empty(){self.say("请等待当前操作完成");return;}
+        let Some(key)=key else{self.say_for(NoticeScope::Visual,"请使用可读取的图片，或重新复制后粘贴");return};
+        self.go(Visual);
+        self.reference=assistant::decode_preview(ctx,&key[5..]);
+        self.post("visual",json!({"reference":key}));
+    }
     fn go(&mut self, m: Mode) {
         self.reset_navigation(m);
         self.rebuild();
     }
     fn reset_navigation(&mut self,m:Mode){
+        self.clear_notice(NoticeScope::Visual);
+        self.clear_slide_warning();
         self.work.clear_scope();
+        self.flights.lift=None;
+        self.flights.previous.clear();
+        self.flights.still=None;
+        self.flights.book=None;
         self.arrival=None;
         self.returning_photo=None;
         self.mode = m;
@@ -912,11 +1110,14 @@ impl App {
         self.person.clear();
         self.search.clear();
         self.rank = None;
+        self.similar_source=None;
         self.visual.clear();
+        self.reference=None;
         if m == People {
             self.client.get("people")
         }
         if m == Trash {
+            self.trash_failed=false;
             self.client.get("trash")
         }
     }
@@ -927,11 +1128,19 @@ impl App {
         self.batch_favorite=batch && self.busy=="favorites";
     }
     fn post(&mut self, k: &str, mut b: Value) {
+        if self.tour != 0 && k!="guide-video" {return;} // Only the explicit local demo is allowed.
         if self.busy.is_empty() {
             if k == "person-name" || k == "person-correct" && flag(&b["undo"]) {
                 b["peopleVersion"] = self.groups["revision"].clone();
-            } else if k == "restore" {
-                b["versions"] = row_versions(&self.trash, "trashId", "trashVersion");
+            } else if matches!(k, "restore" | "purge") {
+                let ids:HashSet<_>=arr(&b["ids"]).iter().filter_map(Value::as_str).collect();
+                let mut stamps=json!({});
+                for row in arr(&self.trash) {
+                    if let Some(id)=row["trashId"].as_str().filter(|id|ids.contains(id)){
+                        stamps[id]=row["trashVersion"].clone();
+                    }
+                }
+                b["versions"]=stamps;
             } else if k == "cross-review" && b["action"] == "remove" {
                 b["versions"] = row_versions(&self.dialog.cross["items"], "key", "version");
             } else if matches!(k, "studio" | "favorites" | "rename" | "move" | "delete" | "person-sample" | "person-correct") {
@@ -952,24 +1161,48 @@ impl App {
                 "annotation"
             } else {k};
             if k=="person-correct"{self.undo_request=flag(&b["undo"]);}
+            if k == "cross-review" {
+                self.dialog.reviewing_phone = b["action"] == "phone";
+            }
             self.busy = route.into();
             self.client.post(route, b);
         }
     }
     fn phone_cmd(&mut self, action: &str) {
         self.phone_at = Instant::now();
-        self.post("phone", json!({"action":action,"host":self.host}));
+        self.post("phone", json!({"action":action,"host":self.host,"usbKey":self.usb_status["active"]}));
     }
     fn receive(&mut self, c: &Context) {
         while let Ok((op, res)) = self.client.rx.try_recv() {
+            if op == "library" && !self.ready {
+                self.awaiting_library = false;
+                self.connection_failed = res.is_err();
+            }
+            if op == "usb-status" {
+                self.checking_usb = false;
+                self.usb_status = res.unwrap_or_else(|err| json!({"available":false,"reason":err}));
+                continue;
+            }
             let busy = self.busy == op;
             if busy {
                 self.busy.clear()
+            }
+            // A failed review invalidates its preview, not the user's current page.
+            if op == "cross-review" && self.dialog.kind == "相册管理" && self.dialog.option == 4 {
+                self.dialog.apply_review(res);
+                continue;
             }
             let batch_favorite=busy && op=="favorites" && std::mem::take(&mut self.batch_favorite);
             let v = match res {
                 Ok(v) => v,
                 Err(err) => {
+                    if op=="phone" && !busy {
+                        // A status poll is background work. Avoid repeating a toast on
+                        // every retry or offering stale connection controls.
+                        self.phone_status_error=Some(err);
+                        continue;
+                    }
+                    if op=="trash" { self.trash_failed=true; }
                     if op=="annotation" && self.dialog.kind=="标签与备注" {
                         self.dialog.editor.status=format!("未保存 · {err}");
                         continue;
@@ -978,10 +1211,12 @@ impl App {
                         self.history.failed(err);
                         continue;
                     }
-                    if self.ready || busy {
+                    if op=="visual" {
+                        if self.mode==Visual {self.say_for(NoticeScope::Visual,err);}
+                    } else if self.ready || busy {
                         self.say(err)
                     }
-                    if busy && matches!(op.as_str(), "rename" | "move" | "delete" | "restore" | "cross-review" | "person-sample" | "person-correct" | "person-name") {
+                    if busy && matches!(op.as_str(), "rename" | "move" | "delete" | "restore" | "purge" | "person-sample" | "person-correct" | "person-name") {
                         self.close_view();
                         self.dialog = Default::default();
                         self.selection.clear();
@@ -993,13 +1228,7 @@ impl App {
                 }
             };
             match op.as_str() {
-                "cross-review" => {
-                    if self.dialog.kind == "相册管理" && self.dialog.option==4 {
-                        self.dialog.cross = v;
-                        self.dialog.targets.clear();
-                        self.dialog.confirm = false;
-                    }
-                }
+                "cross-review" => {} // The user left this page while the request was in flight.
                 "library" => {
                     if self.tour == 0
                         && self.view.is_none() && self.compare.is_none() && self.slides.is_none()
@@ -1012,7 +1241,7 @@ impl App {
                 "status" => {
                     if self.ready
                         && self.tour == 0
-                        && (self.work.edited || self.revision != v["revision"])
+                        && (self.rescan_pending || self.work.edited || self.revision != v["revision"])
                         && !flag(&v["scanning"])
                         && self.view.is_none() && self.compare.is_none() && self.slides.is_none()
                         && !self.selecting
@@ -1025,14 +1254,21 @@ impl App {
                     }
                     self.status = v
                 }
-                "trash" if self.dialog.kind != "恢复文件" => {
+                "trash" if v.is_array() && !matches!(self.dialog.kind.as_str(),"恢复文件"|"永久删除") => {
+                    self.trash_failed=false;
                     self.trash=v;
                     if let Some(items)=self.trash.as_array_mut(){
                         items.sort_by(|a,b|b["deletedAt"].as_str().cmp(&a["deletedAt"].as_str()));
+                        if self.trash_oldest { items.reverse(); }
+                        if self.mode==Trash && self.selecting {
+                            let keys:HashSet<_>=items.iter().map(|r|st(&r["trashId"])).collect();
+                            self.selection.retain(|key|keys.contains(key));
+                        }
                     }
                 },
                 "backup-status" => self.backup = v,
                 "phone" => {
+                    self.phone_status_error=None;
                     if flag(&self.phone["running"]) && !flag(&v["running"]) {
                         self.say("同步结束，请查看同步结果");
                         self.revision = Value::Null
@@ -1107,22 +1343,33 @@ impl App {
                 "similar" => self.show_similar(&v),
                 "visual" => {
                     if self.mode == Visual {
-                        self.rank = Some(arr(&v).iter().map(st).collect::<Vec<_>>().into());
+                        if flag(&v["reference"])!=self.reference.is_some(){continue;}
+                        let ids=if self.reference.is_some(){
+                            if arr(&v["ids"]).is_empty(){self.say_for(NoticeScope::Visual,st(&v["note"]));}
+                            &v["ids"]
+                        }else{&v};
+                        self.similar_source=None;
+                        self.rank = Some(arr(ids).iter().map(st).collect::<Vec<_>>().into());
                         self.rebuild()
                     }
                 }
                 "rescan" => {
+                    if self.dialog.kind == "相册管理" {
+                        self.dialog = Default::default();
+                    }
+                    self.rescan_pending = true;
+                    self.last = Instant::now();
                     self.say("正在检查新文件");
                     self.revision = Value::Null
                 }
-                "rename" | "move" | "delete" | "restore" => {
+                "rename" | "move" | "delete" | "restore" | "purge" => {
                     self.close_view();
                     self.dialog = Default::default();
                     self.selection.clear();
                     self.selecting = false;
                     self.client.get("library");
                     self.client.get("trash");
-                    if op=="rename"{self.say("✓ 已保存文件名")}else{self.say(format!("已处理 {} 项", arr(&v["completed"]).len()))}
+                    if op=="rename"{self.say("✓ 已保存文件名")}else if op=="move"&&arr(&v["completed"]).is_empty(){self.say("所选文件已在目标目录，没有移动")}else{self.say(format!("已处理 {} 项", arr(&v["completed"]).len()))}
                 }
                 "person-name" | "person-sample" | "person-correct" => {
                     if flag(&v["confirm"]) {
@@ -1160,10 +1407,21 @@ impl App {
                 _ => {}
             }
         }
-        if self.last.elapsed() > Duration::from_millis(if self.ready { 4000 } else { 200 }) {
+        let period = Duration::from_millis(if !self.ready {
+            if self.connecting_since.elapsed() >= Duration::from_secs(5) { 1000 } else { 200 }
+        } else if self.rescan_pending && self.dialog.kind.is_empty() && !flag(&self.status["scanning"]) {
+            750
+        } else {
+            4000
+        });
+        if self.last.elapsed() >= period {
             self.last = Instant::now();
             if !self.ready {
-                self.client.get("library")
+                // Cold starts may need several paginated reads. Keep only one in flight.
+                if !self.awaiting_library {
+                    self.awaiting_library = true;
+                    self.client.get("library");
+                }
             } else {
                 self.client.get("status");
                 if self.mode == People
@@ -1187,7 +1445,6 @@ impl App {
             self.phone_at = Instant::now();
             self.client.post("phone", json!({"action":"status"}));
         }
-        let period = Duration::from_millis(if self.ready { 4000 } else { 200 });
         let mut delay = period.saturating_sub(self.last.elapsed());
         if self.dialog.kind == "连接手机" || flag(&self.phone["running"]) {
             delay = delay.min(Duration::from_secs(3).saturating_sub(self.phone_at.elapsed()).max(Duration::from_millis(200)));
@@ -1199,7 +1456,14 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        if assistant::take_paste() && raw.focused && self.dialog.kind.is_empty() && self.view.is_none() {
+            let used=if self.mode==Assistant {self.assistant.paste_picture(ctx)}
+                else if self.mode==Visual && !self.searching {
+                    if let Some(key)=assistant::clipboard_reference(){self.reference_search(ctx,Some(key));true}else{false}
+                }else{false};
+            if used{raw.events.retain(|event| !matches!(event,Event::Paste(_)));}
+        }
         if let Some(test) = &self.bench {
             test.layout_input(raw)
         }
@@ -1252,7 +1516,6 @@ extern "system" {
     fn SetForegroundWindow(handle: isize) -> i32;
     fn IsIconic(handle: isize) -> i32;
     fn ShowWindow(handle: isize, cmd: i32) -> i32;
-    fn GetSystemMetrics(code: i32) -> i32;
 }
 fn main() {
     if std::env::args().nth(1).as_deref()==Some("--player") {
@@ -1281,20 +1544,7 @@ fn gallery() {
                 return;
             }
         }
-        let g = geometry();
-        let value = |k: &str| g[k].as_f64().unwrap_or(0.) as f32;
-        let (w, h, x, y) = (value("width"), value("height"), value("x"), value("y"));
-        if (890.0..8192.).contains(&w) && (550.0..8192.).contains(&h) {
-            viewport = viewport.with_inner_size([w, h]);
-            if x >= 0.
-                && y >= 0.
-                && x + 180. < unsafe { GetSystemMetrics(0) } as f32
-                && y + 80. < unsafe { GetSystemMetrics(1) } as f32
-            {
-                viewport = viewport.with_position([x, y])
-            }
-        }
-        viewport = viewport.with_maximized(flag(&g["max"]));
+
     }
     if let Ok(bytes) = fs::read(base().join("桌面端/album.ico")) {
         if let Ok(ic) = eframe::icon_data::from_png_bytes(&bytes) {
@@ -1303,7 +1553,12 @@ fn gallery() {
     }
     let opt = eframe::NativeOptions {
         viewport,
+        window_builder: (!bench).then(|| Box::new(placement::restore) as eframe::WindowBuilderHook),
         vsync: true,
+        event_loop_builder:Some(Box::new(|builder|{
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(assistant::observe_paste);
+        })),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(
@@ -1318,6 +1573,24 @@ fn gallery() {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+    #[test]
+    fn small_files_do_not_display_as_empty_megabytes() {
+        assert_eq!(fmt_size(0), "0 B");
+        assert_eq!(fmt_size(321), "321 B");
+        assert_eq!(fmt_size(1536), "1.5 KB");
+        assert_eq!(fmt_size(1048576), "1.0 MB");
+        assert_eq!(fmt_size(1073741824), "1.00 GB");
+    }
+    #[test]
+    fn flexible_calendar_search() {
+        let p=Photo::new(&json!({"date":"2024-02-09 18:30:00","name":"海边.jpg","path":"相机/海边.jpg"}));
+        let check=|q:&str|search_terms(q,"2026-08-09").iter().all(|x|x.matches(&p,&HashSet::new()));
+        for q in ["2024-2-9","2024.2.09","2024/02/9","20240209","2024年2月9号","2024 年 2 月 9 日","2024 / 02 / 09","202402","2024年2月","2月9日","02-09","2/9","2024.2.3 至 2024/2/9","20240209..20240212","2024-2-9 海边"] {
+            assert!(check(q),"{q}");
+        }
+        for q in ["2024-2-8","2024-2-29","2月8日","2024/2/10~2024/2/11","20240230","2024/2/30"] {assert!(!check(q),"{q}");}
+        for q in ["IMG_20240209.jpg","123","20240209.png","旅行2024","2024年会"] {assert!(matches!(search_terms(q,"2026-08-09")[0],SearchTerm::Text(_)));}
+    }
     #[test]
     fn date_windows_include_both_ends_and_respect_leap_days() {
         let favorite = HashSet::new();
@@ -1403,4 +1676,17 @@ fn undo_animation_only_uses_returned_members(){
     assert_eq!(restored_member(&old,&new),Some(("p".into(),"b".into())));
     assert_eq!(restored_member(&new,&old),None);
     assert_eq!(restored_member(&old,&old),None);
+}
+
+#[test]
+fn linked_folder_membership_keeps_the_physical_source_and_ignores_self_links() {
+    let photo=Photo::new(&json!({"album":"来源/相机","notes":{
+        "folderAlbums":["来源/相机","手机/旅行","电脑/旅行","",null],
+        "albums":["家人"]
+    }}));
+    assert_eq!(photo.linked_albums().collect::<Vec<_>>(),["手机/旅行","电脑/旅行"]);
+    for name in ["来源/相机","手机/旅行","电脑/旅行"] {assert!(photo.in_album(name));}
+    assert!(!photo.in_album("旅行"));
+    assert!(!photo.in_album("家人"));
+    assert_eq!(photo.album,"来源/相机");
 }

@@ -140,7 +140,7 @@ final class HomeDeck extends FrameLayout {
  }
  void refresh(){
   if(slot==HomeSwipe.AI&&detail<0&&assistant!=null)assistant.activate();
-  m.renderedSlot=-1;m.nav();
+  m.renderedSlot=-1;m.nav();m.assistantDock.sync();
   if(stale[slot]&&slot!=0&&slot!=3)invalidatePage(slot);
  }
  boolean reserved(View v,float px,float py){

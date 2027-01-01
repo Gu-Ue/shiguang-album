@@ -90,14 +90,28 @@ impl Slides {
     }
 }
 
+const NO_SLIDES: &str = "没有可播放的照片。已跳过视频、疑似证件和缺少预览的项目";
+
 impl App {
+    pub(super) fn clear_slide_warning(&mut self) {
+        if self.msg == NO_SLIDES {
+            self.until = Instant::now();
+        }
+    }
     pub(super) fn start_slides(&mut self) {
+        if self.view.is_none() {
+            self.start_slides_at(None);
+        }
+    }
+
+    // Keep the viewer and its selection intact while the slideshow owns the screen.
+    pub(super) fn start_slides_at(&mut self, origin: Option<usize>) {
         if !self.ready
             || self.tour != 0
             || !self.busy.is_empty()
             || !self.dialog.kind.is_empty()
             || (!self.photo_list() && self.mode != Assistant)
-            || self.view.is_some()
+            || self.view.and_then(|j| self.filtered.get(j).copied()) != origin
             || self.compare.is_some()
             || self.slides.is_some()
         {
@@ -116,10 +130,20 @@ impl App {
             })
             .collect();
         if photos.is_empty() {
-            self.say("没有可播放的照片。已跳过视频、疑似证件和缺少预览的项目");
+            self.say(NO_SLIDES);
             return;
         }
-        self.slides = Some(Slides::new(photos));
+        let mut slides = Slides::new(photos);
+        if let Some(index) = origin {
+            let Some(at) = slides.photos.iter().position(|&i| i == index) else {
+                self.say("当前照片不在可播放范围内，请先检查选片或回忆设置");
+                return;
+            };
+            slides.at = at;
+            slides.playing = slides.next().is_some();
+        }
+        self.clear_slide_warning();
+        self.slides = Some(slides);
     }
 
     pub(super) fn slides_view(&mut self, c: &Context) {
@@ -152,7 +176,7 @@ impl App {
                 u.spacing_mut().button_padding = vec2(11., 7.);
                 u.horizontal(|u| {
                     let center = u.available_rect_before_wrap().center().x;
-                    close |= u.button("‹  返回").on_hover_text("Esc").clicked();
+                    close |= crate::ui::back_button(u,"返回上一页  Esc").clicked();
                     // Leave a stable centre for playback as the index changes digit count.
                     u.add_space((center - 232. - u.next_widget_position().x).max(12.));
                     let many = s.photos.len() > 1;

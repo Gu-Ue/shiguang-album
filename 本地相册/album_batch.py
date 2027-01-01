@@ -38,7 +38,13 @@ def trash_entries(root):
         for meta in root.glob('*/记录.json'):
             try:
                 info, _, stamp = trash_item(root, meta.parent.name)
-                rows.append(dict(info, trashVersion=stamp))
+                try:
+                    deleted = datetime.strptime(info['deletedAt'], '%Y-%m-%d %H:%M:%S').timestamp()
+                    # Match both age checks used by the scheduled sweep.
+                    expires = max(deleted, meta.stat().st_mtime) + tr.KEEP
+                except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                    expires = None
+                rows.append(dict(info, trashVersion=stamp, expiresAt=expires))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 # A missing or invalid original must never become restorable.
                 continue
@@ -85,6 +91,66 @@ def _markers(root, rid):
             raise ValueError('指纹异常')
         result[path] = path.read_bytes()
     return result
+
+
+def purge(root, body):
+    """Permanently remove only the confirmed, versioned recycle entries."""
+    ids = keys(body)
+    if body.get('confirm') != 'purge-selected':
+        raise ValueError('请先确认永久删除')
+    expected = require_versions(body, ids)
+    if root.resolve() != root or not tr.ordinary(root, True):
+        raise Conflict(ids, ids)
+    with tr.exclusive(root):
+        plan, marked = [], []
+        with ExitStack() as stack:
+            for rid in ids:
+                try:
+                    info, stamp, actual = trash_item(root, rid)
+                    folder = root / rid
+                    meta = folder / '记录.json'
+                    if (actual != expected[rid] or info.get('multiRoot') is not True or
+                            set(folder.iterdir()) != {meta, folder / '原文件'} or
+                            Path(info['path']).name != info['name'] or meta.stat().st_size > 65536):
+                        raise ValueError()
+                    pin = stack.enter_context(Pin(folder/'原文件', info['id'], stamp))
+                    record = Pin(meta, rid, version(rid, meta.lstat()))
+                    plan.append((rid, pin, record, _markers(root, rid)))
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError) as exc:
+                    raise Conflict([rid], ids) from exc
+            # Fingerprint generation reads the record before it is pinned.
+            try:
+                for rid, pin, record, marks in plan:
+                    if not marks:
+                        tr.record_digest(root, rid, pin.digest())
+                    stack.enter_context(record)
+                    with record.reader() as stream:
+                        text = stream.read().decode('utf8').replace(chr(13)+chr(10), chr(10))
+                    if token('restore', rid, text, pin.expected) != expected[rid]:
+                        raise ValueError()
+            except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                raise Conflict([rid], ids) from exc
+            try:
+                for rid, pin, record, _ in plan:
+                    for handle in (pin, record):
+                        handle.pending_delete(True)
+                        marked.append((rid, handle))
+            except (OSError, ValueError, RuntimeError) as exc:
+                failed = set()
+                for key, handle in reversed(marked):
+                    try:
+                        handle.pending_delete(False)
+                    except (OSError, ValueError, RuntimeError):
+                        failed.add(key)
+                if failed:
+                    raise Conflict(sorted(failed), ids, reason='撤销删除标记失败，请核对实际回收站状态') from exc
+                raise Conflict([rid], ids, reason='无法删除，已撤销本批操作') from exc
+        for rid in ids:
+            try:
+                (root/rid).rmdir()
+            except OSError:
+                pass  # Never remove unexpected files added to the directory.
+    return ids
 
 
 def _restore_bytes(path, data):
@@ -234,11 +300,14 @@ def run(app, op, body, *, on_finish=None):
                 raise Conflict(ids, ids)
             stack.enter_context(tr.exclusive(app.TRASH))
         plan, targets, bad = [], {}, set()
+        duplicate_names = set()
         for key in ids:
             try:
                 entry = Entry(app, op, key, expected[key], album)
                 if entry.dest in targets:
                     bad.update([key, targets[entry.dest]])
+                    if op == "move":
+                        duplicate_names.add(entry.dest.name)
                 targets[entry.dest] = key
                 plan.append(entry)
             except (ValueError, OSError, KeyError, TypeError, RuntimeError, AttributeError):
@@ -250,6 +319,11 @@ def run(app, op, body, *, on_finish=None):
             except (ValueError, OSError, RuntimeError):
                 bad.add(entry.key)
         if bad:
+            if duplicate_names:
+                examples = "、".join(sorted(duplicate_names)[:3])
+                more = f"等 {len(duplicate_names)} 个文件名" if len(duplicate_names) > 3 else ""
+                reason = f"所选文件中有重名（{examples}{more}），本批未移动。请先改名或分开移动"
+                raise Conflict(sorted(bad), ids, reason=reason)
             raise Conflict(sorted(bad), ids)
         try:
             for entry in plan:

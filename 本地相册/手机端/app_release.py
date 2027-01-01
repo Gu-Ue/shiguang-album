@@ -136,7 +136,32 @@ def _load(folder, cert, content):
 
 
 def offer(state, info):
-    state.update_offer = (time.monotonic() + 1800, info['sha256'], info['version'], os.urandom(12).hex())
+    with _lock:
+        state.update_offer = (time.monotonic() + 1800, info['sha256'], info['version'], os.urandom(12).hex())
+        state.update_status = '等待手机下载'
+
+
+def cancel_offer(state):
+    with _lock:
+        if not pending(state):
+            return
+        state.update_offer = None
+        state.update_status = '已撤回更新提醒'
+
+
+def display(state):
+    with _lock:
+        invite = pending(state)
+        message = getattr(state, 'update_status', '')
+        if invite:
+            return invite[2] + ' ' + message, True
+        return (message if not getattr(state, 'update_offer', None) else ''), False
+
+
+def _progress(state, invite, message):
+    with _lock:
+        if invite and invite == pending(state):
+            state.update_status = message
 
 
 def pending(state):
@@ -160,7 +185,16 @@ def serve(handler, folder, cert):
             info, data = load(folder, cert, True)
             if path != '/app-update/' + info['sha256']:
                 return handler.reply(status=409)
-            return handler.reply(data, 'application/vnd.android.package-archive')
+            current = invite if invite and invite[1] == info['sha256'] else None
+            _progress(state, current, '正在发送')
+            try:
+                result = handler.reply(data, 'application/vnd.android.package-archive')
+            except OSError:
+                _progress(state, current, '传输中断，请重试')
+                raise
+            _progress(state, current, '电脑已发出，请在手机核对')
+            return result
         return handler.reply(status=404)
     except ValueError:
+        _progress(state, invite, '请重新生成安装包')
         return handler.reply(status=503)

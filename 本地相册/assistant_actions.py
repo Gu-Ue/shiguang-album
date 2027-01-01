@@ -240,6 +240,7 @@ def videos(server):
     app = server.app
     with app.LOCK:
         ids = server.chat["ids"]
+        excluded = set(server.chat["omitted"]) | set(server.chat["filters"].get("excluded", []))
         if ids is None:
             ids = app.INDEX
         docs = set(app.document_ids())
@@ -250,7 +251,7 @@ def videos(server):
             and app.INDEX[k].get("video")
             and core.permitted(dict(app.INDEX[k], video=False), docs)
             and core.shareable(app.INDEX[k])
-            and k not in server.chat["omitted"]
+            and k not in excluded
         }
 
 
@@ -260,6 +261,14 @@ def pixels(x):
 
 def supported(x):
     return Path(x["name"]).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and 0 < pixels(x) <= 16036032
+
+
+# A filename may include a time suffix, a long numeric ID, or two
+# conflicting dates. Only one unambiguous calendar date is actionable.
+_FILE_DAY = re.compile(
+    r"(?<!\d)((?:19|20)\d{2})[-_]?(\d{2})[-_]?(\d{2})"
+    r"(?:(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?:\d{3})?)?(?!\d)"
+)
 
 
 def stamp(day):
@@ -534,6 +543,8 @@ def invoke(server, name, a, items, rows):
     if name in ("play_video", "seek_video"):
         movies = videos(server)
         clips = [r for r in chat["rows"] if r["id"] in movies and movies[r["id"]]["version"] == r["version"]]
+        if len(clips) != len(chat["rows"]):
+            raise ValueError("视频候选已变化，请重新查找")
         clip = clips[a.get("number", 1) - 1]
         return view(id=clip["id"], seconds=a.get("seconds", 0))
     if name == "find_duplicates" or name == "duplicate_storage":
@@ -559,12 +570,29 @@ def invoke(server, name, a, items, rows):
                 if 0 < pixels(r) <= a.get("max_pixels", 1500000)
                 or stats.get(k, {}).get("sharp", 100000) < a.get("sharp_below", 45)
             )
-        ordered = sorted(pool, key=lambda k: insights.quality(k, pool, stats, stars), reverse=True)
+        def pick_rank(k):
+            # A tiny, downsampled copy often has more Laplacian contrast.
+            # Weight only below the 640x640 feature resolution. Keep the
+            # original grouping order and favorite priority untouched.
+            t = stats.get(k)
+            if not t:
+                return (k in stars, 0, 0, 0, pool[k]["size"])
+            area = t.get("area", 0)
+            weight = area if 0 < area < 409600 else 409600
+            return (k in stars, t.get("sharp", 0) * weight, t.get("exif", 0), area, pool[k]["size"])
+
+        if not pool:
+            if name == "select_best_shot":
+                return select([])
+            raise ValueError("当前没有可选照片")
         if name == "propose_album_cover":
-            chosen = one() if a.get("number") else ordered[0]
+            chosen = one() if a.get("number") else max(pool, key=pick_rank)
             result = {} if keys else select([chosen])
             server.focus = chosen
             return dict(result, 建议封面=keys.index(chosen) + 1 if keys else 1, 状态="已推荐，未修改相册")
+        if limit == 1:
+            return select([max(pool, key=pick_rank)])
+        ordered = sorted(pool, key=pick_rank, reverse=True)
         groups = {k: i for i, g in enumerate(insights.clusters(pool, stats, stars)) for k in g["ids"]}
         selected = []
         seen = set()
@@ -572,9 +600,9 @@ def invoke(server, name, a, items, rows):
         for k in ordered:
             row = pool[k]
             group = groups.get(k, k)
-            t = datetime.fromisoformat(row["date"])
             if group in seen:
                 continue
+            t = datetime.fromisoformat(row["date"])
             if row.get("dateSource") == "拍摄时间" and any(
                 abs((t - prev).total_seconds()) <= 5 for prev in recent.get(row["album"], [])
             ):
@@ -623,14 +651,17 @@ def invoke(server, name, a, items, rows):
         else:
             mismatch = {}
             for k, r in pool.items():
-                match = re.search(r"((?:19|20)\d{2})[-_]?(\d{2})[-_]?(\d{2})", r["name"])
-                if match:
-                    try:
-                        d = stamp("-".join(match.groups())).isoformat()
-                    except ValueError:
-                        continue
-                    if r["date"][:10] != d:
-                        mismatch[k] = d
+                days = _FILE_DAY.findall(r["name"])
+                if len(days) != 1:
+                    continue
+                d = "-".join(days[0])
+                if r["date"][:10] == d:
+                    continue
+                try:
+                    date.fromisoformat(d)
+                except ValueError:
+                    continue
+                mismatch[k] = d
             if not mismatch:
                 return select([])
             day = next(iter(mismatch.values()))
@@ -909,20 +940,61 @@ def describe(chat, name, result):
     return "，".join(f"{k} {text(v)}" for k, v in result.items() if v is not None and k != "running")[:1300]
 
 
+_SHORTCUTS = {
+    "往年今日": "find_memories",
+    "最近活动": "search_events",
+    "找视频": "search_video",
+    "检查画质": "assess_quality",
+    "查找重复": "find_duplicates",
+    "优选照片": "select_best_shot",
+    "并排对比": "compare_photos",
+    "推荐封面": "propose_album_cover",
+    "检查日期": "propose_date_fix",
+    "找低清照片": "find_low_quality",
+    "增强建议": "recommend_enhancement",
+    "预览增强": "preview_enhancement",
+    "对比增强": "compare_enhancement",
+    "增强进度": "enhancement_status",
+    "播放幻灯片": "start_slideshow",
+    "手机连接状态": "device_status",
+    "上次备份": "backup_status",
+    "待备份数量": "pending_backup",
+    "图库占用": "album_storage",
+    "重复占用": "duplicate_storage",
+    "检查原图": "check_media",
+    "最近操作": "recent_actions",
+}
+
+
+def display_intent(text):
+    """Share the exact display grammar between standalone and compound requests."""
+    m = re.fullmatch(
+        r"(?:并|再|然后)?(?:请)?(?:切换(?:为|到)?|用|改成)?\s*"
+        r"(规则网格|瀑布流|大小拼贴|等高变宽|按文件名|从新到旧|从旧到新)(?:排序)?",
+        text,
+    )
+    if not m:
+        return None
+    if m[1] in ("从新到旧", "从旧到新", "按文件名"):
+        return "set_sort", dict(order=m[1])
+    return "change_layout", dict(layout=m[1])
+
+
 def local_intent(text):
     """Conservative offline shortcuts. Richer requests use the configured model."""
     t = text.strip("。？！!？ ")
-    m = re.search(r"第\s*(\d+)\s*张", t)
-    n = int(m[1]) if m else 1
+    shortcut = _SHORTCUTS.get(t)
+    if shortcut:
+        return shortcut, {}
     if t in ("人物列表","列出人物","有哪些人物","查看人物"):
         return "list_people", {}
-    m = re.fullmatch(r"复核人物\s*(.+)", t)
+    m = t.startswith("复核人物") and re.fullmatch(r"复核人物\s*(.+)", t)
     if m:
         return "review_person", dict(person=m[1])
-    m = re.fullmatch(r"合影\s+(\S+)\s+(\S+)", t)
+    m = t.startswith("合影") and re.fullmatch(r"合影\s+(\S+)\s+(\S+)", t)
     if m:
         return "people_together", dict(first=m[1], second=m[2])
-    m = re.fullmatch(r"(移出人物|补入人物|改归人物)\s+(\S+)\s+(?:(\S+)\s+)?第?([\d、,，]+)张?", t)
+    m = t.startswith(("移出人物","补入人物","改归人物")) and re.fullmatch(r"(移出人物|补入人物|改归人物)\s+(\S+)\s+(?:(\S+)\s+)?第?([\d、,，]+)张?", t)
     if m:
         if m[1]=="改归人物" and m[3]:
             return "propose_person_move", dict(source=m[2],target=m[3],numbers=m[4])
@@ -931,12 +1003,6 @@ def local_intent(text):
         if not m[3] and m[1]=="补入人物":
             return "propose_person_add", dict(target=m[2],numbers=m[4])
         raise ValueError("请指定人物和候选编号")
-    for layout in ("瀑布流", "规则网格", "大小拼贴", "等高变宽"):
-        if layout in t:
-            return "change_layout", dict(layout=layout)
-    for order in ("从新到旧", "从旧到新", "按文件名"):
-        if order in t:
-            return "set_sort", dict(order=order)
     for prefix, key, field in [
         ("人物 ", "search_people", "query"),
         ("地点 ", "search_location", "query"),
@@ -953,13 +1019,24 @@ def local_intent(text):
         return "propose_smart_album", dict(title=title, query=q)
     if re.fullmatch(r"时间 \d{4}-\d\d-\d\d \d{4}-\d\d-\d\d", t):
         return "search_timeline", dict(start=t.split()[1], end=t.split()[2])
-    if t.startswith("导出"):
-        return "propose_export", dict(mode="原图" if "原图" in t else "去定位")
+    # Only treat a full layout/sort command as an action, never its mention.
+    if display := display_intent(t):
+        return display
+    if re.search("不要|别|不想|禁止|无需|不用|请勿|取消|能否|可以吗|不需要|不许|不必", t):
+        return None
     if "批量增强" in t:
         limit = re.search(r"(\d+)\s*张", t)
         return "propose_batch_enhancement", dict(
             strength="B" if "B" in t.upper() else "C", limit=int(limit[1]) if limit else 3
         )
+    if t.startswith("导出"):
+        return "propose_export", dict(mode="原图" if "原图" in t else "去定位")
+    n = 1
+    if "第" in t:
+        m = re.search(r"第\s*(\d+|[一二三四五六七八九十])\s*张", t)
+        if not m:
+            return None
+        n = int(m[1]) if m[1].isdecimal() else "零一二三四五六七八九十".index(m[1])
     if t.startswith("播放视频"):
         return "play_video", dict(number=n)
     m = re.search(r"跳到\s*(\d+)\s*秒", t)
@@ -970,30 +1047,4 @@ def local_intent(text):
         return "zoom_photo", dict(number=n, percent=int(match[1]) if match else (200 if "放大" in t else 75))
     if t.startswith("旋转"):
         return "rotate_view", dict(number=n)
-    for hint, key in [
-        ("往年今日", "find_memories"),
-        ("最近活动", "search_events"),
-        ("找视频", "search_video"),
-        ("检查画质", "assess_quality"),
-        ("查找重复", "find_duplicates"),
-        ("优选照片", "select_best_shot"),
-        ("并排对比", "compare_photos"),
-        ("推荐封面", "propose_album_cover"),
-        ("检查日期", "propose_date_fix"),
-        ("找低清照片", "find_low_quality"),
-        ("增强建议", "recommend_enhancement"),
-        ("预览增强", "preview_enhancement"),
-        ("对比增强", "compare_enhancement"),
-        ("增强进度", "enhancement_status"),
-        ("播放幻灯片", "start_slideshow"),
-        ("手机连接状态", "device_status"),
-        ("上次备份", "backup_status"),
-        ("待备份数量", "pending_backup"),
-        ("图库占用", "album_storage"),
-        ("重复占用", "duplicate_storage"),
-        ("检查原图", "check_media"),
-        ("最近操作", "recent_actions"),
-    ]:
-        if t == hint:
-            return key, {}
     return None

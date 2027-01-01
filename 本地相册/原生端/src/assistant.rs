@@ -183,6 +183,7 @@ impl Form {
 }
 
 struct Job {
+    review_album: bool,
     result: mpsc::Receiver<Result<Value, String>>,
     action: String,
     text: String,
@@ -197,6 +198,8 @@ pub(super) struct Desk {
     batch_image: Option<TextureHandle>,
     batch_label: String,
     quick: bool,
+    category: usize,
+    command_query: String,
     chat_tab: bool,
     folded: bool,
     focus_input: bool,
@@ -209,7 +212,13 @@ pub(super) struct Desk {
     remember_tools:bool,
     tool_choice:Option<(Id,bool)>,
     pictures: Vec<String>,
+    paste_focus: Option<Id>,
+    clips: Vec<(String,TextureHandle)>,
     previews: Vec<TextureHandle>,
+    sent_images: std::collections::HashMap<u64,(TextureHandle,String)>,
+    prior_pictures: Vec<String>,
+    in_flight: Vec<String>,
+    enlarged: Option<(usize,usize)>,
     remember_photos: bool,
     photo_choice: Option<Id>,
     // Set only for a user-submitted chat with explicit attachments, consumed at review.
@@ -276,16 +285,32 @@ impl Desk {
         self.note.clear();
     }
     fn start_edit(&mut self, index:usize, text:String) {
-        if self.editing.is_none() { self.prior_draft=std::mem::take(&mut self.draft); }
+        if self.editing.is_none() {
+            self.prior_draft=std::mem::take(&mut self.draft);
+            self.prior_pictures=std::mem::take(&mut self.pictures);
+        }
         self.editing=Some(index);
         self.draft=text;
         self.pictures.clear();
+        let chat=&self.state["chat"];
+        let turn=&chat["turns"][index];
+        for (i,k) in arr(&turn["pictureOrder"]).iter().take(3).enumerate(){
+            if let Some((tex,raw))=turn["picturePreviews"][i].as_u64().and_then(|key|self.sent_images.get(&key)){
+                let key=format!("clip:{raw}");
+                if !self.clips.iter().any(|(id,_)|id==&key){self.clips.push((key.clone(),tex.clone()));}
+                self.pictures.push(key);
+            }else if !st(k).is_empty()&&arr(&chat["rows"]).iter().any(|r|r["id"]==*k)&&!arr(&chat["omitted"]).contains(k){
+                self.pictures.push(st(k));
+            }
+        }
+        if self.pictures.len()<n(&turn["images"]){self.note="部分旧图已不可用，请核对附件后再发送".into();}
         self.focus_input=true;
         self.saving=None;
     }
     fn cancel_edit(&mut self) {
         self.editing=None;
         self.draft=std::mem::take(&mut self.prior_draft);
+        self.pictures=std::mem::take(&mut self.prior_pictures);
         self.saving=Some(Instant::now());
         self.focus_input=true;
     }
@@ -299,16 +324,22 @@ impl Desk {
     }
     fn recover_question(&mut self) {
         if let Some(old)=self.outgoing.take() {
-            if self.draft.is_empty() { self.draft=old; }
-            else { self.editing=None; self.prior_draft.clear(); }
+            if self.draft.is_empty() {
+                self.draft=old;
+                if self.pictures.is_empty(){self.pictures=std::mem::take(&mut self.in_flight);}
+            } else { self.editing=None; self.prior_draft.clear(); self.prior_pictures.clear(); }
             self.saving=Some(Instant::now());
         }
+        self.in_flight.clear();
     }
     fn send(&mut self, c: &Context, token: &str, mut body: Value) {
         if self.pending.is_some() {
             return;
         }
         let action = st(&body["action"]);
+        // Only adoption requests a review. Ordinary checkbox changes stay in chat.
+        let review_album = action == "omit" && body.as_object_mut()
+            .and_then(|m| m.remove("reviewAlbum")) == Some(Value::Bool(true));
         if matches!(action.as_str(),"new"|"resume"|"select"|"save"|"disable"|"remove"|"import_proposal"){self.tool_choice=None;self.photo_choice=None;}
         if action=="check_models"{self.checking=st(&body["id"]);}
         if matches!(action.as_str(),"save"|"remove"|"disable"){self.checks.remove(&st(&body["id"]));}
@@ -321,13 +352,13 @@ impl Desk {
         }
         self.direct = action=="chat" && !flag(&body["offline"]) && arr(&body["pictures"]).is_empty()
             && self.state["chat"]["budget"].is_null() && self.active().is_some_and(|m|m["id"]==self.state["chat"]["provider"]);
-        self.photo_request=if action=="chat" && !flag(&body["offline"])
-            && !self.pictures.is_empty() && body["pictures"]==json!(self.pictures) {
-            self.photo_scope().map(|scope|(scope,self.pictures.len()))
-        } else {None};
+        self.photo_request = self.submitted_photos(&body);
         self.streaming = action == "approve" && flag(&self.state["review"]["stream"]);
         if self.streaming || self.direct {
-            if self.streaming {self.pictures.clear();self.previews.clear();}
+            if self.streaming {
+                self.in_flight=std::mem::take(&mut self.pictures);
+                self.previews.clear();
+            }
             self.scene = Scene::Chat;
             self.chat_tab = true;
             self.follow = true;
@@ -365,6 +396,7 @@ impl Desk {
             ctx.request_repaint();
         });
         self.pending = Some(Job {
+            review_album,
             result,
             action,
             text,
@@ -406,6 +438,14 @@ impl Desk {
         if a["id"]!=chat["provider"]||a["url"]!=r["url"]||a["model"]!=r["model"]{return None}
         Some(Id::new((st(&chat["sid"]),st(&a["id"]),st(&a["url"]),st(&a["model"]))))
     }
+    fn submitted_photos(&self, body: &Value) -> Option<(Id, usize)> {
+        if body["action"] != "chat" || flag(&body["offline"]) || !(1..=3).contains(&self.pictures.len())
+            || body["pictures"] != json!(self.pictures)
+            || self.pictures.iter().any(|id| id.starts_with("clip:") && !self.clips.iter().any(|(key,_)| key == id)) {
+            return None;
+        }
+        Some((self.photo_scope()?, self.pictures.len()))
+    }
     fn photo_scope(&self)->Option<Id>{
         let chat=&self.state["chat"];
         let sid=chat["sid"].as_str().filter(|s|!s.is_empty())?;
@@ -419,9 +459,10 @@ impl Desk {
         let r=&self.state["review"];
         let a=self.active()?;
         let pics=r["pictures"].as_array()?;
+        let only_local_lookup = r["imageSearchOnly"] == true && r["toolCount"] == 1 && pics.len() == 1;
         if r["chat"]!=true || r["stream"]!=true || r["hasResults"]!=false
             || r["probe"]!=false || r["local"]!=false || flag(&r["test"]) || flag(&r["localOnly"])
-            || r["toolCount"]!=0 || r["url"]!=a["url"] || r["model"]!=a["model"]
+            || (r["toolCount"]!=0 && !only_local_lookup) || r["url"]!=a["url"] || r["model"]!=a["model"]
             || st(&r["ticket"]).is_empty() || !(1..=3).contains(&pics.len()) || r["count"]!=pics.len()
             || pics.iter().any(|v|!v.as_str().is_some_and(|p|!p.is_empty()&&p.len()<=6_000_000&&p.len()%2==0&&p.bytes().all(|x|x.is_ascii_hexdigit()))){
             return None;
@@ -595,9 +636,12 @@ impl Desk {
                 ) {
                     self.chat_tab = false;
                 }
-                if action == "confirm_plan" {
+                if matches!(action,"chat"|"approve") && value["chat"]["turns"].as_array().and_then(|t|t.last()).is_some_and(|t|n(&t["images"])>0)
+                    || action == "confirm_plan" {
                     self.chat_tab = true;
                 }
+                self.in_flight.clear();
+                self.cache_sent(ctx,&mut value);
                 let sid_changed = value["chat"]["sid"] != self.state["chat"]["sid"];
                 if sid_changed || matches!(action, "chat" | "approve" | "keep_results") && !value["review"].is_object() && (value["chat"]["rows"]!=self.state["chat"]["rows"] || value["chat"]["plan"]!=self.state["chat"]["plan"]) {
                     self.folded=false;
@@ -627,6 +671,7 @@ impl Desk {
                 if sid_changed {
                     self.editing=None;
                     self.prior_draft.clear();
+                    self.prior_pictures.clear();
                     self.outgoing=None;
                 } else if action=="cancel_review" {
                     self.recover_question();
@@ -634,7 +679,9 @@ impl Desk {
                     let was_generating=self.outgoing.take().is_some();
                     if self.editing.take().is_some() && (self.draft.is_empty() || !was_generating && self.draft==job.text) {
                         self.draft=std::mem::take(&mut self.prior_draft);
+                        self.pictures=std::mem::take(&mut self.prior_pictures);
                     }
+                    self.prior_pictures.clear();
                     self.prior_draft.clear();
                     self.saving=(self.draft!=st(&value["chat"]["draft"])).then(Instant::now);
                 }
@@ -695,6 +742,8 @@ impl Desk {
                     _ if value["review"].is_object() => Scene::Review,
                     "grant" | "revoke" | "save" | "remove" | "disable" => Scene::Connections,
                     "prepare" => Scene::Review,
+                    "omit" if job.review_album && !sid_changed && arr(&value["chat"]["rows"]).iter()
+                        .any(|r| !arr(&value["chat"]["omitted"]).contains(&r["id"])) => Scene::Confirm,
                     "approve" if value["note"].is_string() => Scene::Connections,
                     _ => Scene::Chat,
                 });
@@ -779,7 +828,7 @@ impl Desk {
     fn settings(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
         let mut cmd = None;
         let editing=self.scene==Scene::Edit;
-        if u.add(Button::new(RichText::new(if editing{"‹ 返回模型连接"}else{"‹ 返回对话"}).size(14.).color(muted(u))).frame(false)).clicked() {
+        if crate::ui::back_button(u,if editing{"返回模型连接"}else{"返回对话"}).clicked() {
             self.switch(if editing{Scene::Connections}else{Scene::Chat});
             return None;
         }
@@ -792,7 +841,7 @@ impl Desk {
                     u.horizontal_wrapped(|u|{
                         u.label(RichText::new("模型连接").font(crate::ui::heading(24.)));
                         u.with_layout(Layout::right_to_left(Align::Center),|u|{
-                            if u.add_sized([110.,36.],primary(u,"＋ 新增连接",false)).clicked(){self.switch(Scene::Edit);}
+                            if crate::ui::header_action(u,"新增连接","新增连接",true).clicked(){self.switch(Scene::Edit);}
                             if let Some((base,model))=option_env!("ALBUM_PRESET_URL").zip(option_env!("ALBUM_PRESET_MODEL")){
                                 if u.add(Button::new("个人预设").frame(false)).on_hover_text(model).clicked(){
                                     self.switch(Scene::Edit);
@@ -950,7 +999,7 @@ impl Desk {
                 if u.button("仅在本机查看").clicked(){cmd=Some(json!({"action":"keep_results","ticket":r["ticket"]}));}
             }
             if photos{
-                small_note(u,if local{"在本机分析小图。"}else{"只发送选中的小图，不发送原图。图中可能包含人脸或文字。"});
+                small_note(u,if local{"在本机分析小图。"}else{"仅发送本次附图的小图。粘贴的图片会在本机对话中保留预览。"});
             }else if !flag(&r["chat"]){
                 small_note(u,&format!("仅发送 {} 项的文字信息，不含照片。",n(&r["count"])));
             }
@@ -1044,10 +1093,9 @@ impl Desk {
         let mut cmd = None;
         let model = self.model_label(data);
         u.horizontal_centered(|u| {
-            u.spacing_mut().item_spacing.x = 5.;
             let generating=self.streaming||self.direct;
             if home||self.scene!=Scene::Chat||busy && !generating||u.available_width()<=340. {
-                u.label(RichText::new("时光助手").font(crate::ui::heading(18.)));
+                u.label(RichText::new("AI 助手").font(crate::ui::heading(23.)));
             }
             if busy && !generating {
                 u.spinner();
@@ -1060,15 +1108,17 @@ impl Desk {
                 }
             } else if !home && self.scene==Scene::Chat && u.available_width() > 340. {
                 let available = (u.available_width() - 146.).clamp(105., 202.);
-                if u.add_sized(
-                    [available, 32.],
-                    Label::new(RichText::new(format!("{model}  ﹀")).font(crate::ui::heading(16.)))
-                        .truncate()
-                        .sense(Sense::click()),
-                )
-                .on_hover_text("连接设置")
-                .clicked() && !busy
-                {
+                let font=crate::ui::heading(16.);
+                let width=u.painter().layout_no_wrap(model.clone(),font.clone(),u.visuals().text_color()).size().x;
+                let (r,b)=u.allocate_exact_size(vec2((width+25.).min(available),32.),Sense::click());
+                let ink=if b.hovered(){accent(u)}else{u.visuals().text_color()};
+                let mut job=egui::text::LayoutJob::simple_singleline(model.clone(),font,ink);
+                job.wrap.max_width=r.width()-23.;job.wrap.max_rows=1;job.wrap.break_anywhere=true;
+                let g=u.painter().layout_job(job);
+                u.painter().galley(r.left_center()-vec2(0.,g.size().y/2.),g,ink);
+                crate::icons::draw(u.painter(),r.right_center()-vec2(10.,0.),16.,ink,"向下");
+                b.widget_info(||WidgetInfo::labeled(WidgetType::Button,!busy,format!("{model} 连接设置")));
+                if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("连接设置").clicked() && !busy {
                     self.switch(Scene::Connections);
                 }
             }
@@ -1078,16 +1128,11 @@ impl Desk {
                         let count=arr(&data["chat"]["rows"]).len();
                         if u.button(format!("展开候选（{count}）")).clicked(){self.folded=false;self.chat_tab=false;}
                     }
-                    for (key, title) in [
-                        ("settings", "连接设置"),
-                        ("new", "新对话"),
-                    ] {
-                        if icon_button(u, key, title, 36.).clicked() {
-                            match key {
-                                "settings" => self.switch(Scene::Connections),
-                                _ => cmd = Some(json!({"action":"new"})),
-                            }
-                        }
+                    if crate::ui::header_action(u,"新对话","新对话",true).clicked(){
+                        cmd=Some(json!({"action":"new"}));
+                    }
+                    if crate::ui::header_tool(u,"相册管理","连接设置").clicked(){
+                        self.switch(Scene::Connections);
                     }
                 });
             });
@@ -1095,13 +1140,104 @@ impl Desk {
         cmd
     }
 
-    fn composer(&mut self, u: &mut Ui, data: &Value, home: bool) -> Option<Value> {
+    pub(super) fn paste_picture(&mut self,ctx:&Context)->bool{
+        if self.pending.is_some() || self.streaming || self.direct || !self.paste_focus.is_some_and(|id|ctx.memory(|m|m.has_focus(id))) {return false;}
+        let Ok(mut clipboard)=arboard::Clipboard::new() else{return false};
+        let Ok(img)=clipboard.get_image() else{return false};
+        drop(clipboard);
+        self.attach(ctx,clip_jpeg(img))
+    }
+    fn attach(&mut self,ctx:&Context,key:Option<String>)->bool{
+        if self.pictures.len()>=3 {self.note="最多添加 3 张图片".into();return true;}
+        let Some(key)=key else{self.note="图片过大或格式不支持".into();return true};
+        if self.pictures.contains(&key){self.note="已添加这张图片".into();return true;}
+        if let Some(tex)=decode_preview(ctx,&key[5..]){
+            self.clips.push((key.clone(),tex));
+            self.pictures.push(key);
+            self.focus_input=true;
+            self.note.clear();
+            self.chat_tab=true;
+        }
+        true
+    }
+    fn attachment_height(&self, width: f32) -> f32 {
+        if self.pictures.is_empty() { return 0.; }
+        let side = ((width - 64.) / 3.).clamp(30., 56.);
+        side + 12.
+    }
+
+    fn attachment_row(&mut self, u: &mut Ui, images: &mut Images, r: Rect, height: f32) {
+        let side = height - 12.;
+        let p = u.painter().clone();
+        let mut remove = None;
+        for (i, id) in self.pictures.iter().take(3).enumerate() {
+            let start = r.min + vec2(17. + i as f32 * (side + 12.), 15.);
+            let tile = Rect::from_min_size(start, Vec2::splat(side));
+            let t = motion::appear(u.ctx(), u.id().with(("attachment", i)), 0.16);
+            let tile = tile.shrink(2. * (1. - t));
+            let clip = self.clips.iter().find(|(key, _)| key == id);
+            if let Some((_, tex)) = clip {
+                let size = tex.size_vec2();
+                let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(size.min_elem()) / size);
+                p.add(epaint::RectShape::filled(tile, 12, Color32::WHITE).with_texture(tex.id(), uv));
+            } else {
+                thumb(u, images, id, tile, None);
+            }
+            p.rect_stroke(tile, 12, outline(u, surface(u), false), StrokeKind::Inside);
+            let at = tile.right_top() + vec2(-4., 4.);
+            let close = Rect::from_center_size(at, Vec2::splat(22.));
+            let res = u.interact(close, u.id().with(("remove photo", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, u.is_enabled(), format!("移除第 {} 张图片", i+1)));
+            let hot = res.hovered() || res.has_focus();
+            let fill = if hot { accent(u) } else { u.visuals().text_color() };
+            p.circle_filled(at, 10., surface(u));
+            p.circle_filled(at, 8.5, fill);
+            for dy in [-2.9, 2.9] {
+                let v = vec2(2.9, dy);
+                p.line_segment([at-v, at+v], Stroke::new(1.45_f32, u.visuals().panel_fill));
+            }
+            if res.on_hover_text("移除图片").clicked() { remove = Some(i); }
+            if clip.is_some() {
+                u.interact(tile.shrink2(vec2(0., 15.)), u.id().with(("pasted image", i)), Sense::hover())
+                    .on_hover_text("仅本轮使用，本机对话保留小图");
+            }
+        }
+        if let Some(i) = remove {
+            self.pictures.remove(i);
+            self.note.clear();
+            self.focus_input = true;
+        }
+    }
+
+    // Measure wrapped lines (including a trailing newline) with the same font
+    // and usable width as TextEdit. Beyond five lines the editor scrolls.
+    fn draft_growth(&self,u:&Ui,width:f32,home:bool,space:f32)->f32 {
+        if self.draft.is_empty() || space<=0. {return 0.;}
+        let font=FontId::proportional(if home {17.} else {16.});
+        let row=u.fonts(|f| f.row_height(&font));
+        let layout=u.painter().layout(self.draft.clone(),font,Color32::WHITE,(width-54.).max(40.));
+        (layout.size().y-row).ceil().clamp(0.,(row*4.).ceil().min(space))
+    }
+    fn composer(&mut self, u: &mut Ui, images: &mut Images, data: &Value, home: bool) -> Option<Value> {
         let mut cmd = None;
         let label = st(&data["chat"]["label"]);
         let model = self.model_label(data);
         let hint = muted(u);
         let r = u.max_rect();
-        let compact = r.height() < 90.;
+        let attachments = self.attachment_height(r.width());
+        let prompt = if home && (label.starts_with("已选照片") || label.starts_with("当前相册")) {
+            format!("{}，想怎么选？", label.replace(" · ", " "))
+        } else if home {
+            "描述照片，或问我一个问题".to_owned()
+        } else {
+            "继续调整，或输入新要求".to_owned()
+        };
+        // Keep transient notices clear of the input, including its attachment strip.
+        if !home {
+            crate::ui::reserve_notice_space(u.ctx(), r.top());
+        }
+        let compact = r.height() - attachments < 90.;
         let narrow = r.width() < 510.;
         let radius = if home { 25 } else { 19 };
         let edge = outline(u, surface(u), true).color;
@@ -1117,8 +1253,11 @@ impl Desk {
             .as_shape(r, CornerRadius::same(radius)),
         );
         p.rect_filled(r, radius, surface(u));
+        if attachments > 0. {
+            self.attachment_row(u, images, r, attachments);
+        }
         let input = Rect::from_min_max(
-            r.min + vec2(18., if compact { 12. } else { 17. }),
+            r.min + vec2(18., attachments + if compact { 12. } else { 17. }),
             r.right_bottom() - vec2(18., if compact { 43. } else { 51. }),
         );
         let mut text = region(u, "input", input);
@@ -1131,7 +1270,7 @@ impl Desk {
                 self.composing = matches!(ime, egui::ImeEvent::Preedit(ref t) if !t.is_empty());
             }
         }
-        let edit = ScrollArea::vertical().id_salt("draft-scroll").max_height(input.height())
+        let edit = ScrollArea::vertical().id_salt("draft-scroll").animated(false).min_scrolled_height(1.).max_height(input.height())
             .auto_shrink([false, false]).show(&mut text, |u| {
                 u.add(TextEdit::multiline(&mut self.draft)
                     .id_salt("assistant-message")
@@ -1141,12 +1280,9 @@ impl Desk {
                     .font(FontId::proportional(if home { 17. } else { 16. }))
                     .frame(false).char_limit(1000)
                     .desired_width(u.available_width())
-                    .hint_text(RichText::new(if home {
-                        "描述照片，或问我一个问题"
-                    } else {
-                        "继续调整，或输入新要求"
-                    }).color(hint)))
+                    .hint_text(RichText::new(prompt).color(hint)))
             }).inner;
+        self.paste_focus=(u.is_enabled() && edit.has_focus()).then_some(edit.id);
         if self.focus_input && u.is_enabled() {
             edit.request_focus();
             self.focus_input = false;
@@ -1177,6 +1313,10 @@ impl Desk {
             } else if u.add_enabled_ui(!generating, |u| icon_button(u, "plus", &if label.is_empty(){"全部指令".to_owned()}else{format!("全部指令\n检索范围　{}",label.replace(" · ","　"))}, 32.)).inner.clicked() {
                 self.quick = !self.quick;
                 self.chat_tab = self.quick;
+            }
+            if !generating && self.pending.is_none() && u.available_width()>180.
+                && icon_button(u,"image","添加图片，也可按 Ctrl+V 粘贴",32.).clicked() {
+                if let Some(path)=pick_reference(){self.attach(u.ctx(),load_reference(&path));}
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 let (circle, send) = u.allocate_exact_size(
@@ -1236,6 +1376,12 @@ impl Desk {
                     u.label(RichText::new(if narrow {"重发"} else {"重发将替换此处及后续回复"}).size(12.).color(hint));
                     return;
                 }
+                if self.pictures.len()==1 {
+                    if u.button("以图搜图").on_hover_text("用这张图在当前范围内找相似照片，仅在本机比对").clicked(){
+                        cmd=Some(json!({"action":"chat","text":"以图搜图","pictures":self.pictures}));
+                    }
+                    return;
+                }
                 if u.add_enabled(
                     ready && self.pictures.is_empty(),
                     Button::new(RichText::new("本机选片").size(14.).color(hint)).frame(false),
@@ -1250,13 +1396,16 @@ impl Desk {
         cmd
     }
 
-    fn welcome(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
+    fn welcome(&mut self, u: &mut Ui, images: &mut Images, data: &Value) -> Option<Value> {
         let area = u.max_rect();
         let small = area.height() < 360. || area.width() < 540.;
         let width = (area.width() - 20.).clamp(280., 678.);
-        let height = if small { 86. } else { 96. };
+        let attachments = self.attachment_height(width);
+        let free=(area.height()-attachments-if small {218.}else{264.}).max(0.);
+        let extra=self.draft_growth(u,width,true,free);
+        let height = attachments + if small { 86. } else { 96. } + extra;
         let x = area.center().x;
-        let y = area.top() + ((area.height() - if small { 218. } else { 264. }) * 0.43).max(0.);
+        let y = area.top() + (free-extra)*0.43;
         let ink = u.visuals().text_color();
         let hint = muted(u);
         u.painter().text(
@@ -1270,14 +1419,14 @@ impl Desk {
             pos2(x - width / 2., y + if small { 54. } else { 76. }),
             vec2(width, height),
         );
-        let cmd = self.composer(&mut region(u, "compose", field), data, true);
+        let cmd = self.composer(&mut region(u, "compose", field), images, data, true);
         let gap = if small { 7. } else { 14. };
         let cw = ((width - 2. * gap) / 3.).min(146.);
         let top = field.bottom() + if small { 13. } else { 21. };
         for (i, (icon, label, sample)) in [
             ("search", "找照片", "找去年海边的日落，最多 12 张"),
             ("star", "挑选佳作", "优选照片"),
-            ("book", "整理成册", "把这次旅行的照片整理成一本相册"),
+            ("book", "整理成册", "挑选最多 12 张照片，整理成一本相册"),
         ]
         .into_iter()
         .enumerate()
@@ -1370,7 +1519,73 @@ impl Desk {
         cmd
     }
 
-    fn thread(&mut self, u: &mut Ui, data: &Value) -> Option<Value> {
+    // Store only small texture keys in the per-frame state. Drop previews when
+    // switching conversations or truncating the conversation during an edit.
+    fn cache_sent(&mut self,c:&Context,value:&mut Value) {
+        self.enlarged=None;
+        let mut old=std::mem::take(&mut self.sent_images);
+        if let Some(turns)=value["chat"]["turns"].as_array_mut(){
+            for turn in turns {
+                if let Some(pics)=turn.get_mut("picturePreviews").and_then(Value::as_array_mut){
+                    for pic in pics.iter_mut().take(3){
+                        let raw=pic.take();
+                        let Some(hex)=raw.as_str().filter(|s|!s.is_empty()&&s.len()<=600_000) else{continue};
+                        let key=Id::new(hex).value();
+                        if !self.sent_images.contains_key(&key){
+                            let Some(entry)=old.remove(&key).or_else(||decode_preview(c,hex).map(|t|(t,hex.to_owned()))) else{continue};
+                            self.sent_images.insert(key,entry);
+                        }
+                        if self.sent_images[&key].1==hex{
+                            *pic=json!(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn message_image(&self,images:&mut Images,turn:&Value,i:usize)->Option<(TextureId,Vec2)>{
+        let library=if flag(&turn["pending"]){
+            let key=self.in_flight.get(i)?;
+            if key.starts_with("clip:"){
+                let (_,tex)=self.clips.iter().find(|(id,_)|id==key)?;
+                return Some((tex.id(),tex.size_vec2()));
+            }
+            key.as_str()
+        }else{
+            let id=turn["pictureOrder"][i].as_str().unwrap_or("");
+            if id.is_empty(){
+                let (tex,_)=self.sent_images.get(&turn["picturePreviews"][i].as_u64()?)?;
+                return Some((tex.id(),tex.size_vec2()));
+            }
+            id
+        };
+        if images.masked(library){return None;}
+        images.image(images.resource("/thumb/",library))
+    }
+    fn message_pictures(&mut self,u:&mut Ui,images:&mut Images,turn:&Value,index:usize){
+        let count=if flag(&turn["pending"]){self.in_flight.len()}else{
+            arr(&turn["pictureOrder"]).len().max(turn["images"].as_u64().unwrap_or(0) as usize)
+        }.min(3);
+        if count==0{return;}
+        let width=((u.available_width()-18.)/count as f32).clamp(36.,if count==1 {210.} else {135.});
+        u.with_layout(Layout::right_to_left(Align::TOP),|u|{
+            u.spacing_mut().item_spacing.x=7.;
+            for i in (0..count).rev(){
+                if let Some((id,size))=self.message_image(images,turn,i){
+                    // Keep very small attachments visible and clickable in chat history.
+                    let scale = (width / size.x).min(160. / size.y);
+                    let fit = size * scale.min((64. / size.max_elem()).max(1.));
+                    let response=u.add(egui::Image::new((id,fit)).corner_radius(14).sense(Sense::click()))
+                        .on_hover_cursor(CursorIcon::ZoomIn);
+                    if response.clicked(){self.enlarged=Some((index,i));}
+                }else{
+                    let label=if st(&turn["pictureOrder"][i]).is_empty(){"未保留预览"}else{"图片不可用"};
+                    u.add_sized(vec2(width.min(100.),54.),Label::new(RichText::new(label).size(13.).color(muted(u))).truncate());
+                }
+            }
+        });
+    }
+    fn thread(&mut self, u: &mut Ui, data: &Value, images:&mut Images) -> Option<Value> {
         let chat = &data["chat"];
         let omitted = arr(&chat["omitted"]);
         let saved = !st(&chat["saved"]).is_empty();
@@ -1385,13 +1600,12 @@ impl Desk {
                 if self.quick {
                     let t=motion::appear(u.ctx(),Id::new("attachment tools"),0.19);
                     u.multiply_opacity(0.6+0.4*t);
-                    if u.button("‹ 返回对话").clicked() {
-                        self.quick = false;
-                    }
-                    u.add_space(10.);
-                    u.heading("本机指令");
-                    u.weak("点选示例即可修改。点「本机选片」可直接执行，不会发送给模型。");
-                    for (label, examples) in [
+                    u.horizontal(|u|{
+                        if crate::ui::back_button(u,"返回对话").clicked(){self.quick=false;}
+                        u.label(RichText::new("本机指令").font(crate::ui::heading(21.)));
+                        if u.available_width()>130.{u.with_layout(Layout::right_to_left(Align::Center),|u|{u.weak("仅在电脑上运行");});}
+                    });
+                    let groups=[
                         (
                             "探索",
                             vec![
@@ -1457,25 +1671,63 @@ impl Desk {
                                 "导出去定位",
                             ],
                         ),
-                    ] {
-                        u.add_space(9.);
-                        u.strong(label);
-                        u.horizontal_wrapped(|u| {
-                            for text in examples {
-                                if u.button(text).clicked() {
-                                    self.draft = text.into();
-                                    self.quick = false;
-                                    self.focus_input = true;
-                                    self.saving = Some(Instant::now());
-                                }
-                            }
-                        });
-                    }
-
+                    ];
+                    u.add_space(14.);
+                    let gap=if rect.width()<470.{9.}else{18.};
+                    let side=(rect.width()*0.26).clamp(92.,156.);
+                    let height=(rect.bottom()-u.cursor().top()-3.).max(176.);
+                    let area=Rect::from_min_size(u.cursor().min,vec2(u.available_width(),height));
+                    u.allocate_rect(area,Sense::hover());
+                    let rail=Rect::from_min_size(area.min,vec2(side,height));
+                    u.painter().rect_filled(rail,17,layer(u,Layer::Panel));
+                    let mut left=region(u,"command categories",rail.shrink(7.));
+                    ScrollArea::vertical().id_salt("command rail").show(&mut left,|u|{
+                        u.spacing_mut().item_spacing.y=5.;
+                        for (i,(label,_)) in groups.iter().enumerate(){
+                            let (r,b)=u.allocate_exact_size(vec2(u.available_width(),40.),Sense::click());
+                            let b=b.on_hover_cursor(CursorIcon::PointingHand);
+                            if b.clicked(){self.category=i;self.command_query.clear();}
+                            let on=self.category==i;
+                            if on||b.hovered(){u.painter().rect_filled(r,12,layer(u,if on{Layer::Message}else{Layer::Panel}));}
+                            let ink=if on{accent(u)}else{u.visuals().text_color()};
+                            let glyphs=["搜索","我的相册","AI 助手","人脸","人物","相册管理"];
+                if side>=120.{crate::icons::draw(u.painter(),r.left_center()+vec2(19.,0.),18.,ink,glyphs[i]);}
+                u.painter().text(r.left_center()+vec2(if side>=120.{37.}else{6.},0.),Align2::LEFT_CENTER,*label,FontId::proportional(15.),ink);
+                        }
+                    });
+                    let mut right=region(u,"command body",Rect::from_min_max(area.min+vec2(side+gap,0.),area.max));
+                    let u=&mut right;
+                    let (r,_)=u.allocate_exact_size(vec2(u.available_width(),40.),Sense::hover());
+                    u.painter().rect_filled(r,14,layer(u,Layer::Panel));
+                    glyph(u.painter(),r.left_center()+vec2(19.,0.),"search",muted(u),17.);
+                    u.put(Rect::from_min_max(r.min+vec2(35.,7.),r.max-vec2(12.,7.)),TextEdit::singleline(&mut self.command_query).hint_text("搜索这组指令").frame(false));
+                    let query=self.command_query.trim().to_lowercase();
+                    u.add_space(5.);
+                    ScrollArea::vertical().id_salt(("command list",self.category,query.is_empty())).max_height((height-56.).max(90.)).show(u,|u|{
+                        let mut found=false;
+                        for &sample in &groups[self.category].1 {
+                            if !sample.to_lowercase().contains(&query){continue;}
+                            found=true;
+                            let (name,args)=sample.split_once(' ').unwrap_or((sample,""));
+                            let width=u.available_width();
+                            let (r,b)=u.allocate_exact_size(vec2(width,if width<255. && !args.is_empty(){58.}else{42.}),Sense::click());
+                            let b=b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(sample);
+                            if b.hovered(){u.painter().rect_filled(r,11,layer(u,Layer::Message));}
+                            let text=u.painter().with_clip_rect(r.shrink2(vec2(5.,2.)).intersect(u.clip_rect()));
+                            let start=r.left_center()+vec2(10.,0.);
+                            text.text(start-vec2(0.,if r.height()>50.{12.}else{0.}),Align2::LEFT_CENTER,name,FontId::proportional(15.),u.visuals().text_color());
+                            if r.height()>50.{text.text(start+vec2(0.,12.),Align2::LEFT_CENTER,args,FontId::proportional(12.),muted(u));}
+                            else{text.text(r.right_center()-vec2(34.,0.),Align2::RIGHT_CENTER,args,FontId::proportional(13.),muted(u));}
+                            glyph(&text,r.right_center()-vec2(15.,0.),"right",muted(u),14.);
+                            if b.clicked(){self.draft=sample.into();self.quick=false;self.focus_input=true;self.saving=Some(Instant::now());}
+                        }
+                        if !found {u.weak("没有匹配的指令");}
+                    });
                     return;
                 }
                 for (turn_index, turn) in arr(&chat["turns"]).iter().enumerate() {
                     u.add_space(if turn_index == 0 {12.} else {26.});
+                    self.message_pictures(u,images,turn,turn_index);
                     u.with_layout(Layout::right_to_left(Align::TOP), |u| {
                         Frame::new()
                             .inner_margin(Margin::symmetric(16, 11))
@@ -1531,7 +1783,7 @@ impl Desk {
                     let tools = arr(&turn["tools"]);
                     if !tools.is_empty() {
                         egui::CollapsingHeader::new(RichText::new(format!("已调用 {} 个相册工具",tools.len())).color(muted(u)).size(14.))
-                            .id_salt(("tools", turn_index)).default_open(turn_index+1==arr(&chat["turns"]).len()).show(u, |u| {
+                            .id_salt(("tools", turn_index)).default_open(false).show(u, |u| {
                                 let t=motion::appear(u.ctx(),u.id().with("tool steps"),0.22);
                                 u.multiply_opacity(0.45+t*0.55);
                                 for tool in tools {
@@ -1549,7 +1801,8 @@ impl Desk {
                             markdown::copy(u,"复制回复",&st(&turn["reply"]));
                             if !st(&turn["usage"]).is_empty() {
                                 u.add_space(7.);
-                                u.label(RichText::new(st(&turn["usage"])).size(12.).color(muted(u)));
+                                let usage=st(&turn["usage"]);
+                                u.label(RichText::new(usage.split(" · ").next().unwrap_or("")).size(12.).color(muted(u))).on_hover_text(usage);
                             }
                         });
                     }
@@ -1575,7 +1828,7 @@ impl Desk {
                                 ids.push(id.clone());
                             }
                         }
-                        cmd = Some(json!({"action":"omit","ids":ids,"title":proposal["title"]}));
+                        cmd = Some(json!({"action":"omit","ids":ids,"title":proposal["title"],"reviewAlbum":true}));
                     }
                 }
                 if self.batch.is_object() {
@@ -2208,8 +2461,18 @@ impl Desk {
         let settings=matches!(self.scene,Scene::Connections|Scene::Edit);
         let confirm=self.scene==Scene::Confirm;
         let popup=confirm||was_review;
+        // Give the IME, a menu or confirmation dialog first refusal on Esc.
+        if self.editing.is_some() && self.scene == Scene::Chat && !busy && !self.composing
+            && !u.memory(|m| m.any_popup_open())
+            && u.input_mut(|i| !i.events.iter().any(|e| matches!(e, Event::Ime(_)))
+                && i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.cancel_edit();
+        }
         let results = !settings
             && (!arr(&chat["rows"]).is_empty() || chat["proposal"] == "plan");
+        self.paste_focus=None;
+        self.clips.retain(|(id,_)|self.pictures.contains(id)||self.in_flight.contains(id)||self.prior_pictures.contains(id));
         let home =
             !results && !self.quick && arr(&chat["turns"]).is_empty();
         let mut open = None;
@@ -2280,33 +2543,29 @@ impl Desk {
                 body.disable();
             }
             if home {
-                if let Some(v) = self.welcome(&mut body, &data) {
+                if let Some(v) = self.welcome(&mut body, images, &data) {
                     cmd = Some(v);
                 }
             } else {
                 let saved = !st(&chat["saved"]).is_empty();
-                let tiny = left.height() < 345.;
-                let compose_height = if saved {
+                let height = if saved {
                     0.
-                } else if tiny {
-                    82.
                 } else {
-                    let lines = self.draft.lines().count().max(self.draft.chars().count() / 32 + 1);
-                    96. + (lines.saturating_sub(1).min(4) as f32 * 20.).min((left.height()-370.).max(0.))
+                    // Leave space for the transcript, the candidates tab and the two 7px gaps.
+                    let tabs = if results && !wide { 37. } else { 0. };
+                    let attachments = self.attachment_height(left.width());
+                    let available = left.height() - tabs - attachments - 14.;
+                    let field = if available < 220. {
+                        82.
+                    } else {
+                        96. + self.draft_growth(&body, left.width(), false, available - 96. - 124.)
+                    };
+                    field + attachments
                 };
-                let mut compose = Rect::from_min_size(
-                    pos2(left.left(), left.bottom() - compose_height - 7.),
-                    vec2(left.width(), compose_height),
+                let compose = Rect::from_min_size(
+                    pos2(left.left(), left.bottom() - height - 7.),
+                    vec2(left.width(), height),
                 );
-                if !saved&&!tiny&&!self.pictures.is_empty()&&(wide||self.chat_tab){
-                    let t=motion::appear(u.ctx(),Id::new("composer attachments"),0.19);
-                    let y=compose.top()-29.+(1.-t)*10.;
-                    for (i,id) in self.pictures.iter().take(3).enumerate(){
-                        let tile=Rect::from_center_size(pos2(compose.left()+25.+i as f32*52.,y),Vec2::splat(46.));
-                        thumb(&body,images,id,tile,None);
-                    }
-                    compose.min.y-=56.;
-                }
                 if results && !wide {
                     let tabs = Rect::from_min_size(left.min, vec2(left.width(), 34.));
                     let mut tabs = region(&mut body, "tabs", tabs);
@@ -2318,7 +2577,7 @@ impl Desk {
                         }
                         if u.add(crate::ui::toggle_button(
                             u,
-                            format!("候选 · {}", arr(&chat["rows"]).len()),
+                            format!("候选  {}", arr(&chat["rows"]).len()),
                             !self.chat_tab,
                         ))
                         .clicked()
@@ -2335,7 +2594,7 @@ impl Desk {
                 );
                 if wide || !results || self.chat_tab {
                     let mut pane = region(&mut body, "dialogue", content);
-                    if let Some(v) = self.thread(&mut pane, &data) {
+                    if let Some(v) = self.thread(&mut pane, &data, images) {
                         cmd = Some(v);
                     }
                 }
@@ -2356,9 +2615,8 @@ impl Desk {
                     });
                 }
                 if !saved {
-                    compose.min.y=compose.max.y-compose_height;
                     let mut field = region(&mut body, "compose", compose);
-                    if let Some(v) = self.composer(&mut field, &data, false) {
+                    if let Some(v) = self.composer(&mut field, images, &data, false) {
                         cmd = Some(v);
                     }
                 }
@@ -2402,6 +2660,16 @@ impl Desk {
                     });
                 });
             if !busy && cmd.is_none() && open.is_none() && modal.should_close(){self.switch(Scene::Chat);}
+        }
+        if let Some((index,i))=self.enlarged {
+            if let Some((id,size))=self.message_image(images,&chat["turns"][index],i){
+                let available=(u.ctx().screen_rect().size()-Vec2::splat(90.)).max(Vec2::splat(32.));
+                let fit=size*(available/size).min_elem().min(2.);
+                let zoom=egui::Modal::new(Id::new("chat photo")).show(u.ctx(),|ui|
+                    ui.add(egui::Image::new((id,fit)).corner_radius(12).sense(Sense::click()))
+                      .on_hover_cursor(CursorIcon::ZoomOut).clicked());
+                if zoom.inner||zoom.should_close(){self.enlarged=None;}
+            }else{self.enlarged=None;}
         }
         if was_review && self.scene != Scene::Review && cmd.is_none() {
             cmd = Some(json!({"action":"cancel_review"}));
@@ -2661,7 +2929,72 @@ fn surface(u: &Ui) -> Color32 {
     layer(u, Layer::Input)
 }
 
-fn decode_preview(c: &Context, s: &str) -> Option<TextureHandle> {
+// egui-winit emits Paste only for text. Observe the local window message without
+// swallowing it, and read bitmap data only while the editable composer owns focus.
+static PASTE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub(super) fn observe_paste(msg:*const std::ffi::c_void)->bool {
+    use windows_sys::Win32::UI::{WindowsAndMessaging::{MSG,WM_KEYDOWN},Input::KeyboardAndMouse::{GetKeyState,VK_CONTROL,VK_MENU}};
+    let m=unsafe{&*msg.cast::<MSG>()};
+    if m.message==WM_KEYDOWN && m.wParam==0x56 && m.lParam&(1<<30)==0
+        && unsafe{GetKeyState(VK_CONTROL as i32)<0 && GetKeyState(VK_MENU as i32)>=0}{
+        PASTE.store(true,std::sync::atomic::Ordering::Relaxed);
+    }
+    false
+}
+pub(super) fn take_paste()->bool{PASTE.swap(false,std::sync::atomic::Ordering::Relaxed)}
+pub(super) fn pick_reference()->Option<std::path::PathBuf>{
+    use windows_sys::Win32::UI::{Controls::Dialogs::*,Input::KeyboardAndMouse::GetActiveWindow};
+    use std::os::windows::ffi::OsStringExt;
+    let mut name=[0u16;32768];
+    let filter:Vec<_>="图片文件\0*.jpg;*.jpeg;*.png;*.webp;*.bmp\0\0".encode_utf16().collect();
+    let mut dialog:OPENFILENAMEW=unsafe{std::mem::zeroed()};
+    dialog.lStructSize=std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dialog.hwndOwner=unsafe{GetActiveWindow()};
+    dialog.lpstrFilter=filter.as_ptr();
+    dialog.lpstrFile=name.as_mut_ptr();
+    dialog.nMaxFile=name.len() as u32;
+    dialog.Flags=OFN_NOCHANGEDIR|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_EXPLORER|OFN_DONTADDTORECENT;
+    if unsafe{GetOpenFileNameW(&mut dialog)}==0{return None;}
+    Some(std::ffi::OsString::from_wide(&name[..name.iter().position(|&v|v==0)?]).into())
+}
+pub(super) fn load_reference(path:&std::path::Path)->Option<String>{
+    use image::ImageDecoder;
+    if path.metadata().ok()?.len()>64*1024*1024{return None;}
+    let mut decoder=image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w,h)=decoder.dimensions();
+    if w.checked_mul(h)?>50_000_000{return None;}
+    let orientation=decoder.orientation().ok()?;
+    let mut img=image::DynamicImage::from_decoder(decoder).ok()?.thumbnail(384,384);
+    img.apply_orientation(orientation);
+    clip_jpeg(arboard::ImageData{width:img.width() as usize,height:img.height() as usize,bytes:img.into_rgba8().into_raw().into()})
+}
+pub(super) fn clipboard_reference()->Option<String>{
+    clip_jpeg(arboard::Clipboard::new().ok()?.get_image().ok()?)
+}
+fn clip_jpeg(img:arboard::ImageData<'_>)->Option<String>{
+    use std::fmt::Write;
+    if img.width.checked_mul(img.height)?>50_000_000 || img.width==0 || img.height==0{return None;}
+    let mut rgba=image::RgbaImage::from_raw(img.width as u32,img.height as u32,img.bytes.into_owned())?;
+    for p in rgba.pixels_mut(){
+        let a=p[3] as u32;
+        for v in &mut p.0[..3]{*v=((*v as u32*a+255*(255-a)+127)/255) as u8;}
+        p[3]=255;
+    }
+    let mut im=image::DynamicImage::ImageRgba8(rgba);
+    if im.width().max(im.height())>384 {im=im.thumbnail(384,384);}
+    let mut bytes=Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes,88).encode_image(&im.into_rgb8()).ok()?;
+    let mut value=String::from("clip:");
+    for byte in bytes{write!(value,"{byte:02x}").ok()?;}
+    Some(value)
+}
+#[test]
+fn clipboard_small_copy_has_bounded_dimensions(){
+    let s=clip_jpeg(arboard::ImageData{width:1200,height:600,bytes:vec![255;1200*600*4].into()}).unwrap();
+    let ctx=Context::default();
+    assert_eq!(decode_preview(&ctx,s.strip_prefix("clip:").unwrap()).unwrap().size(),[384,192]);
+}
+pub(super) fn decode_preview(c: &Context, s: &str) -> Option<TextureHandle> {
     if s.len() > 6_000_000 || !s.is_ascii() {
         return None;
     }
@@ -2705,148 +3038,21 @@ fn icon_button(u: &mut Ui, key: &str, label: &str, size: f32) -> Response {
     let (r, res) = u.allocate_exact_size(Vec2::splat(size), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, u.is_enabled(), label));
     if res.hovered() || res.has_focus() {
-        u.painter()
-            .rect_filled(r, 10, u.visuals().widgets.hovered.weak_bg_fill);
+        u.painter().rect_filled(r, 10, u.visuals().widgets.hovered.weak_bg_fill);
     }
     glyph(u.painter(), r.center(), key, u.visuals().text_color(), 21.);
     res.on_hover_text(label)
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 fn glyph(p: &Painter, pt: Pos2, name: &str, color: Color32, size: f32) {
-    let sc = size / 24.;
-    let a = |x: f32, y: f32| pt + vec2((x - 12.) * sc, (y - 12.) * sc);
-    let pen = Stroke::new(1.8_f32 * sc, color);
-    let ln = |v: &[(f32, f32)]| {
-        p.add(Shape::line(v.iter().map(|&(x, y)| a(x, y)).collect(), pen));
+    let icon=match name{
+        "copy"=>"复制", "pencil"|"new"=>"新对话", "search"=>"搜索",
+        "time"=>"精选回忆", "settings"=>"相册管理", "up"=>"上箭头", "right"=>"右箭头",
+        "down"=>"向下", "plus"=>"新增连接", "stack"=>"重复与连拍", "image"=>"全部照片",
+        "book"=>"我的相册", "star"=>"AI 助手", "check"=>"完成", "lock"=>"疑似证件",
+        "grid"=>"页面显示", _=>return,
     };
-    let ring = |x, y, r: f32| {
-        p.circle_stroke(a(x, y), r * sc, pen);
-    };
-    let bx = |x, y, w, h, r: f32| {
-        p.rect_stroke(
-            Rect::from_min_size(a(x, y), vec2(w, h) * sc),
-            r * sc,
-            pen,
-            StrokeKind::Middle,
-        );
-    };
-    let dot = |x, y, r: f32| {
-        p.circle_filled(a(x, y), r * sc, color);
-    };
-    match name {
-        "copy" => {
-            bx(8., 8., 13., 13., 2.8);
-            ln(&[(5.,16.), (4.,16.), (3.,15.), (3.,5.), (3.5,3.7), (5.,3.), (15.,3.), (16.,4.), (16.,5.)]);
-        }
-        "pencil" => {
-            ln(&[(3.,21.), (4.3,15.8), (16.6,3.5), (18.,3.), (19.4,3.5), (20.5,4.6),
-                  (21.,6.), (20.5,7.4), (8.2,19.7), (3.,21.)]);
-            ln(&[(14.7,5.4), (18.6,9.3)]);
-        }
-        "search" => {
-            ring(10.3, 10.3, 7.);
-            ln(&[(15.3, 15.3), (21., 21.)]);
-        }
-        "new" => {
-            ln(&[
-                (17., 3.),
-                (21., 7.),
-                (11., 17.),
-                (6., 18.),
-                (7., 13.),
-                (17., 3.),
-            ]);
-            ln(&[
-                (11., 4.),
-                (5., 4.),
-                (3., 6.),
-                (3., 19.),
-                (5., 21.),
-                (18., 21.),
-                (20., 19.),
-                (20., 13.),
-            ]);
-        }
-        "time" => {
-            ring(12., 12., 9.);
-            ln(&[(12., 6.5), (12., 12.), (16., 14.5)]);
-        }
-        "settings" => {
-            ln(&[(2., 7.), (6., 7.)]);
-            ring(9., 7., 2.8);
-            ln(&[(12., 7.), (22., 7.)]);
-            ln(&[(2., 17.), (12., 17.)]);
-            ring(15., 17., 2.8);
-            ln(&[(18., 17.), (22., 17.)]);
-        }
-        "up" => {
-            ln(&[(12., 21.), (12., 3.)]);
-            ln(&[(4., 11.), (12., 3.), (20., 11.)]);
-        }
-        "right" => {
-            ln(&[(3., 12.), (21., 12.)]);
-            ln(&[(13., 4.), (21., 12.), (13., 20.)]);
-        }
-        "down" => ln(&[(6., 9.), (12., 15.), (18., 9.)]),
-        "plus" => {
-            ln(&[(12., 3.), (12., 21.)]);
-            ln(&[(3., 12.), (21., 12.)]);
-        }
-        "stack" => {
-            bx(6., 3., 15., 15., 3.);
-            ln(&[(2., 7.), (2., 18.), (5., 21.), (17., 21.)]);
-            ln(&[(6., 15.), (11., 10.), (14., 13.), (16., 11.), (21., 16.)]);
-            dot(16., 7., 1.5);
-        }
-        "image" => {
-            bx(2., 3., 20., 18., 4.);
-            ln(&[(2., 17.), (9., 10.), (16., 17.)]);
-            ln(&[(14., 15.), (17., 12.), (22., 17.)]);
-            dot(16., 8., 1.8);
-        }
-        "book" => {
-            bx(4., 2., 16., 20., 3.);
-            ln(&[(8., 3.), (8., 21.)]);
-            ln(&[(11., 8.), (17., 8.)]);
-        }
-        "star" => {
-            ln(&[
-                (10., 3.),
-                (12.3, 9.7),
-                (19., 12.),
-                (12.3, 14.3),
-                (10., 21.),
-                (7.7, 14.3),
-                (1., 12.),
-                (7.7, 9.7),
-                (10., 3.),
-            ]);
-            ln(&[(19., 1.), (19., 8.)]);
-            ln(&[(15.5, 4.5), (22.5, 4.5)]);
-        }
-        "check" => ln(&[(4., 12.), (10., 18.), (21., 5.)]),
-        "lock" => {
-            bx(5., 10., 14., 11., 2.);
-            ln(&[
-                (8., 10.),
-                (8., 6.),
-                (9., 4.),
-                (12., 3.),
-                (15., 4.),
-                (16., 6.),
-                (16., 10.),
-            ]);
-            dot(12., 15., 1.3);
-        }
-        "grid" => {
-            for x in [3., 14.] {
-                for y in [3., 14.] {
-                    bx(x, y, 7., 7., 1.5);
-                }
-            }
-        }
-        _ => {}
-    }
+    crate::icons::draw(p,pt,size,color,icon);
 }
 impl App {
     fn apply_tools(&mut self) {
@@ -2867,7 +3073,7 @@ impl App {
                 "navigate" => {
                     let page = st(&op["page"]);
                     if self.page_visible(&page) {
-                        if let Some((m, _, _)) = NAV.iter().find(|(_, name, _)| *name == page) {
+                        if let Some((m, _)) = NAV.iter().find(|(_, name)| *name == page) {
                             self.go(*m);
                             all = true;
                         }
@@ -3027,6 +3233,39 @@ mod tests {
     }
 
     #[test]
+    fn attachments_remove_only_from_close_button_and_preserve_draft() {
+        let ctx = Context::default();
+        let mut images = Images::new(ctx.clone());
+        let tex = ctx.load_texture("clipboard", ColorImage::new([10, 5], Color32::RED), Default::default());
+        let mut d = Desk { draft: "draft".into(), ..Default::default() };
+        for size in [vec2(308., 166.), vec2(680., 180.)] {
+            d.pictures = vec!["clip:a".into(), "clip:b".into(), "clip:c".into()];
+            d.clips = d.pictures.iter().map(|k|(k.clone(), tex.clone())).collect();
+            let mut frame = |events: Vec<Event>| {
+                let _ = ctx.run(RawInput {
+                    events, screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)), ..Default::default()
+                }, |c| {
+                    CentralPanel::default().show(c, |u| {
+                        assert!(d.composer(u, &mut images, &json!({}), false).is_none());
+                    });
+                });
+                d.pictures.clone()
+            };
+            frame(vec![]);
+            for (pt, count) in [(pos2(51., 47.),3), (pos2(145., 27.),2)] {
+                for pressed in [true,false] {
+                    let pics = frame(vec![Event::PointerMoved(pt),Event::PointerButton{
+                        pos:pt,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE
+                    }]);
+                    if !pressed {assert_eq!(pics.len(),count);}
+                }
+            }
+            assert_eq!(d.pictures,vec!["clip:a","clip:c"]);
+            assert_eq!(d.draft,"draft");
+        }
+    }
+
+    #[test]
     fn narrow_chat_keeps_composer_and_confirmation_accessible() {
         for (w, h) in [(900., 600.), (1280., 800.)] {
             for scale in [1., 1.25] {
@@ -3064,7 +3303,7 @@ mod tests {
                     draw(&mut desk, vec![]);
                     let out = draw(&mut desk, vec![]);
                     for word in [
-                        "时光助手",
+                        "AI 助手",
                         "找照片",
                         "整理成册",
                         "挑选佳作",
@@ -3101,7 +3340,7 @@ mod tests {
                         }
                         draw(&mut desk,vec![]);
                     } else {
-                        pos(&out, "候选 · 12", rect);
+                        pos(&out, "候选  12", rect);
                     }
                     let p = pos(&draw(&mut desk,vec![]), "核对成册", rect);
                     draw(&mut desk, vec![Event::PointerMoved(p)]);
@@ -3146,6 +3385,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             tx.send(Ok(json!({"chat":{"sid":sid,"draft":"继续找","omitted":["b"],"rows":[{"id":"a"},{"id":"b"}]}}))).unwrap();
             d.pending = Some(Job {
+                review_album: false,
                 action: action.into(),
                 text: d.draft.clone(),
                 result: rx,
@@ -3163,6 +3403,22 @@ mod tests {
     }
 
     #[test]
+    fn adopted_picks_open_review_only_with_same_chat_and_live_picks() {
+        let ctx = Context::default();
+        for (review_album, sid, omitted, expect) in [
+            (true, "a", json!([]), true), (false, "a", json!([]), false),
+            (true, "b", json!([]), false), (true, "a", json!(["1"]), false),
+        ] {
+            let mut d = Desk { state: json!({"chat":{"sid":"a"}}), ..Default::default() };
+            let (tx, result) = mpsc::channel();
+            tx.send(Ok(json!({"chat":{"sid":sid,"rows":[{"id":"1"}],"omitted":omitted}}))).unwrap();
+            d.pending = Some(Job {review_album, action: "omit".into(), text: String::new(), result, stopped: false});
+            assert!(d.poll(&ctx));
+            assert_eq!(d.scene == Scene::Confirm, expect);
+        }
+    }
+
+    #[test]
     fn copy_action_keeps_markdown_and_pencil_starts_edit() {
         let ctx = Context::default();
         let mut fonts = FontDefinitions::default();
@@ -3174,7 +3430,7 @@ mod tests {
         let run=|events:Vec<Event>, d:&mut Desk|{
             ctx.run(RawInput{events,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(480.,440.))),..Default::default()}, |c|{
                 CentralPanel::default().show(c,|u|{
-                    d.thread(u,&data);
+                    d.thread(u,&data,&mut Images::new(c.clone()));
                 });
             })
         };
@@ -3225,13 +3481,13 @@ mod tests {
         d.streaming=true;d.focus_input=true;
         for events in [vec![],vec![Event::Text("next".into())],vec![Event::Key{key:Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE}]] {
             let _=ctx.run(RawInput{events,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(480.,132.))),..Default::default()},|ctx|{
-                CentralPanel::default().show(ctx,|u|assert!(d.composer(u,&json!({"chat":{"label":"all"}}),false).is_none()));
+                CentralPanel::default().show(ctx,|u|assert!(d.composer(u,&mut Images::new(ctx.clone()),&json!({"chat":{"label":"all"}}),false).is_none()));
             });
         }
         assert_eq!(d.draft,"next");
         let(tx,rx)=mpsc::channel();
         tx.send(Ok(json!({"chat":{"sid":"s","draft":"","turns":[{"text":"edited","reply":"new"}]}}))).unwrap();
-        d.pending=Some(Job{action:"approve".into(),text:"next".into(),result:rx,stopped:false});
+        d.pending=Some(Job{review_album:false,action:"approve".into(),text:"next".into(),result:rx,stopped:false});
         assert!(d.poll(&ctx));assert_eq!(d.draft,"next");
         assert!(d.outgoing.is_none() && d.editing.is_none() && d.saving.is_some());
     }
@@ -3271,6 +3527,24 @@ mod tests {
     }
 
     #[test]
+    fn drafts_measure_wrapping_trailing_newlines_and_height_limit(){
+        let ctx=Context::default();
+        let _=ctx.run(RawInput::default(),|ctx|{CentralPanel::default().show(ctx,|u|{
+            let mut d=Desk::default();
+            for home in [true,false] {
+                d.draft="A".into();
+                assert!(d.draft_growth(u,400.,home,100.)<=1.);
+                d.draft.push('\n');
+                let two=d.draft_growth(u,400.,home,100.);
+                assert!(two>10.);
+                d.draft.push_str("B\nC");
+                assert!(d.draft_growth(u,400.,home,100.)>two);
+                d.draft="long draft ".repeat(30);
+                assert_eq!(d.draft_growth(u,280.,home,35.),35.);
+            }
+        });});
+    }
+    #[test]
     fn multiline_composer_distinguishes_send_newline_and_ime() {
         let ctx = Context::default();
         let mut desk = Desk { focus_input: true, draft: "draft".into(), ..Default::default() };
@@ -3285,7 +3559,7 @@ mod tests {
             }
             let _=ctx.run(RawInput{events,modifiers:key.unwrap_or_default(),
                 screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(500.,140.))),..Default::default()},|ctx|{
-                CentralPanel::default().show(ctx,|u|{result=desk.composer(u,&data,false);});
+                CentralPanel::default().show(ctx,|u|{result=desk.composer(u,&mut Images::new(ctx.clone()),&data,false);});
             });
             (result,desk.draft.clone())
         };
@@ -3363,6 +3637,90 @@ mod tests {
         });
         d.photo_request=Some((d.photo_scope().unwrap(),1));
         d
+    }
+    #[test]
+    fn photo_confirmation_click_then_next_clip_skips_only_the_prompt(){
+        let ctx=Context::default();
+        let mut fonts=FontDefinitions::default();
+        fonts.families.insert(FontFamily::Name("heading".into()),fonts.families[&FontFamily::Proportional].clone());
+        ctx.set_fonts(fonts);
+        let mut d=pending_photos();
+        let clip=clip_jpeg(arboard::ImageData{width:42,height:24,bytes:vec![140;42*24*4].into()}).unwrap();
+        d.state["review"]["pictures"]=json!([&clip[5..]]);
+        let area=Rect::from_min_size(Pos2::ZERO,vec2(570.,740.));
+        let mut cmd=None;
+        let mut draw=|events:Vec<Event>,d:&mut Desk|ctx.run(RawInput{events,screen_rect:Some(area),..Default::default()},|c|{
+            CentralPanel::default().show(c,|u|{cmd=d.review_prompt(u,&d.state.clone());});
+        });
+        let _=draw(vec![],&mut d);
+        for label in ["本次对话不再提醒","确认发送"]{
+            let p=pos(&draw(vec![],&mut d),label,area);
+            for pressed in [true,false]{
+                let _=draw(vec![Event::PointerMoved(p),Event::PointerButton{pos:p,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE}],&mut d);
+            }
+        }
+        assert_eq!(cmd.unwrap()["imageConsent"],true);
+        assert!(d.photo_choice.is_some());
+        let mut response=d.state.clone();
+        response["review"]["ticket"]=json!("next");
+        d.switch(Scene::Chat);
+        d.pictures=vec![clip.clone()];
+        d.clips=vec![(clip.clone(),decode_preview(&ctx,&clip[5..]).unwrap())];
+        d.photo_request=d.submitted_photos(&json!({"action":"chat","pictures":[clip]}));
+        let (tx,rx)=mpsc::channel();tx.send(Ok(response)).unwrap();
+        d.pending=Some(Job{review_album:false,action:"chat".into(),text:"".into(),result:rx,stopped:false});
+        assert!(d.poll(&ctx));
+        assert_eq!(d.photo_auto_approval().unwrap()["ticket"],"next");
+        assert!(d.photo_auto_approval().is_none());
+    }
+    #[test]
+    fn image_history_roundtrip_edit_cancel_and_clear(){
+        let ctx=Context::default();
+        let mut d=Desk::default();
+        let clip=clip_jpeg(arboard::ImageData{width:48,height:36,bytes:vec![255;48*36*4].into()}).unwrap();
+        let mut data=json!({"chat":{"turns":[{"pictureOrder":[""],"picturePreviews":[&clip[5..]],"images":1},{"pictureOrder":[""],"images":1}]}});
+        d.cache_sent(&ctx,&mut data);
+        d.state=data;
+        let mut images=Images::new(ctx.clone());
+        assert!(d.message_image(&mut images,&d.state["chat"]["turns"][0],0).is_some());
+        assert!(d.message_image(&mut images,&d.state["chat"]["turns"][1],0).is_none());
+        d.pictures=vec!["draft".into()];
+        d.start_edit(0,"q".into());assert_eq!(d.pictures,vec![clip]);
+        d.cancel_edit();assert_eq!(d.pictures,vec!["draft"]);
+        d.cache_sent(&ctx,&mut json!({"chat":{"turns":[]}}));assert!(d.sent_images.is_empty());
+    }
+    #[test]
+    fn clipboard_consent_uses_the_same_scoped_repeat_path() {
+        let ctx=Context::default();
+        let mut d=pending_photos();
+        d.photo_choice=d.photo_scope();
+        for key in ["clip:aa","clip:aa","clip:bb"] {
+            d.pictures=vec![key.into()];
+            let body=json!({"action":"chat","pictures":d.pictures});
+            d.clips.clear();
+            assert_eq!(d.submitted_photos(&body),None);
+            d.clips.push((key.into(),ctx.load_texture("sample",ColorImage::new([2,2],Color32::RED),Default::default())));
+            assert!(d.submitted_photos(&json!({"action":"chat","pictures":["other"]})).is_none());
+            d.photo_request=d.submitted_photos(&body);
+            assert_eq!(d.photo_auto_approval().unwrap()["imageConsent"],true);
+            assert!(d.photo_auto_approval().is_none());
+        }
+    }
+    #[test]
+    fn image_search_declaration_is_not_a_tool_result() {
+        let mut d=pending_photos();
+        let review=&mut d.state["review"];
+        review["toolCount"]=json!(1);
+        assert!(d.photo_review().is_none());
+        d.state["review"]["imageSearchOnly"]=json!(true);
+        assert!(d.photo_review().is_some());
+        for (key, value) in [("hasResults",json!(true)),("toolCount",json!(2)),
+            ("count",json!(2)),("localOnly",json!(true)),("probe",json!(true))] {
+            let old=d.state["review"][key].take();
+            d.state["review"][key]=value;
+            assert!(d.photo_review().is_none(),"{key}");
+            d.state["review"][key]=old;
+        }
     }
     #[test]
     fn only_explicit_photos_can_skip_a_repeat_prompt() {

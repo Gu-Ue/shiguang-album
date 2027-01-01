@@ -1,5 +1,6 @@
 """Incremental, append-only backup of originals to the enrolled removable disk."""
 from pathlib import Path
+from contextlib import contextmanager, suppress
 import os,ctypes,hashlib,time,json,uuid,shutil,datetime,msvcrt,stat
 BASE=Path(__file__).resolve().parent
 ROOT=BASE.parent
@@ -12,22 +13,49 @@ def volume(drive):
     return bool(ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(str(drive),name,128)) and name.value.lower()==VOLUME.lower()
 
 def device(dest):
-    if not volume(dest.anchor) or dest.resolve()!=dest or (dest/'备份编号.txt').read_text().strip()!=(STATE/'快照编号').read_text().strip():
+    if not volume(dest.anchor) or dest.resolve()!=dest:
+        raise RuntimeError('指定 U 盘或备份编号不匹配')
+    try:
+        expected=(STATE/'快照编号').read_text().strip()
+        actual=(dest/'备份编号.txt').read_text().strip()
+    except (OSError,UnicodeError) as exc:
+        raise RuntimeError('无法读取备份编号，请检查已登记的 U 盘') from exc
+    if not expected or actual!=expected:
         raise RuntimeError('指定 U 盘或备份编号不匹配')
 
 def locate():
-    for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
+    drives=ctypes.windll.kernel32.GetLogicalDrives()
+    for i,letter in enumerate('ABCDEFGHIJKLMNOPQRSTUVWXYZ'):
+        if not drives & (1<<i):continue
         drive=letter+':\\'
-        if volume(drive):
+        if ctypes.windll.kernel32.GetDriveTypeW(drive) in (2,3) and volume(drive):
             dest=Path(drive)/'时光相册备份'
             device(dest)
             return dest
 
+@contextmanager
+def staged_file(target, *, binary=False):
+    """Publish a completed write. Only a backup report may replace an old file."""
+    tmp=target.with_name('.'+uuid.uuid4().hex+('.partial' if binary else '.tmp'))
+    owned=None
+    try:
+        with tmp.open('xb' if binary else 'x',encoding=None if binary else 'utf8') as f:
+            owned=os.fstat(f.fileno())
+            yield f
+        if binary:
+            tmp.rename(target)
+        else:
+            tmp.replace(target)
+    except BaseException:
+        # Never remove a pre-existing file, or a replacement after a disconnect.
+        with suppress(OSError,RuntimeError):
+            if owned and owned.st_ino and tmp.resolve()==tmp and os.path.samestat(owned,tmp.lstat()):
+                tmp.unlink()
+        raise
+
 def atomic(path,data):
-    tmp=path.with_name('.'+uuid.uuid4().hex+'.tmp')
-    with tmp.open('x',encoding='utf8') as f:
+    with staged_file(path) as f:
         f.write(data);f.flush();os.fsync(f.fileno())
-    tmp.replace(path)
 
 def save(path,data):
     atomic(path,json.dumps(data,ensure_ascii=False))
@@ -44,8 +72,35 @@ def stamp(p):
     s=p.stat()
     return [s.st_size,s.st_mtime_ns]
 
+def registered():
+    return all((STATE/name).is_file() for name in ('快照编号','传输记录.jsonl','原件清单.json'))
+
+
+def drive_state():
+    # No writes or registration when the management panel polls for status.
+    if not registered():
+        return 'unregistered'
+    try:
+        return 'ready' if locate() is not None else 'absent'
+    except (RuntimeError,OSError,ValueError):
+        return 'mismatch'
+
+
+def backup_after_sync():
+    # Phone sync can be used without enrolling a disk. An incomplete or
+    # unreadable registration must still go through the normal failure path.
+    try:
+        enrolled = next(STATE.iterdir(), None) is not None
+    except FileNotFoundError:
+        enrolled = False
+    if not enrolled:
+        return 'U 盘备份未设置，本次仅同步手机和电脑'
+    return backup()
+
+
 def backup():
-    if not VOLUME or not (STATE/"快照编号").is_file():return "未配置指定备份盘"
+    if not registered():
+        raise ValueError('此图库尚未登记备份 U 盘')
     with (STATE/'运行锁').open('ab') as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         return run()
@@ -98,13 +153,12 @@ def run():
             h=done[p] if previous.get(p)==items[p] and p in done else digest(src)
         else:
             target.parent.mkdir(parents=True,exist_ok=True)
-            tmp=target.with_name('.'+uuid.uuid4().hex+'.partial')
-            with tmp.open('xb') as out:
+            with staged_file(target,binary=True) as out:
                 h=digest(src,out);out.flush();os.fsync(out.fileno())
-            if stamp(src)!=items[p]:raise IOError('复制时原件已变化')
-            os.utime(tmp,ns=(items[p][1],items[p][1]))
-            device(dest)
-            tmp.rename(target)
+                out.close()  # Windows requires a closed handle before setting times.
+                if stamp(src)!=items[p]:raise IOError('复制时原件已变化')
+                os.utime(out.name,ns=(items[p][1],items[p][1]))
+                device(dest)
             added+=1
         if digest(target)!=h or stamp(src)!=items[p]:raise IOError('U 盘回读校验失败或同名内容冲突，未覆盖原件')
         done[p]=h;verified[p]=stamp(target);n+=items[p][0]

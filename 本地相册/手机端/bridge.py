@@ -139,6 +139,12 @@ def phone_clip(p):
         if not app.movie_length(out):raise ValueError('无法读取视频时长')
         return out.read_bytes()
 
+def valid_sync_receipt(result,total):
+    # Each catalog entry can contribute at most one new offline preview.
+    match=re.fullmatch(r'done/'+str(total)+r'/(0|[1-9][0-9]*)',result)
+    return bool(match and len(match[1])<=len(str(total)) and int(match[1])<=total)
+
+
 class Handler(BaseHTTPRequestHandler):
     def upgrade(self):
         return self.reply(dict(ok=False,error='请升级手机端到 1.9.4 或更高版本后重新核对'),status=426)
@@ -279,7 +285,8 @@ class Handler(BaseHTTPRequestHandler):
                     import books
                     return self.reply(dict(books=books.snapshot(app),writable=True))
                 if result=='start':st.started=True
-                elif result=='failed' or re.fullmatch(r'done/'+str(len(rows))+r'/[0-9]+',result):st.receipt=result
+                elif result=='failed':st.receipt=result
+                elif st.started and valid_sync_receipt(result,len(rows)):st.receipt=result
                 else:return self.reply(status=400)
                 return self.reply({'ok':True})
             if self.path not in ('/catalog','/people','/places','/documents','/ping') and not self.path.startswith('/batch/'):
@@ -418,39 +425,63 @@ def addresses():
     return sorted(result,key=lambda s:(overlay_ip(s.split()[0]),'本地连接' in s or 'ZeroTier' in s,'以太网' not in s)) + ['127.0.0.1    USB 调试连接']
 def reverse_run(server,ip,stop):
     while not stop.is_set():
+        sock=socket.socket()
         try:
-            sock=socket.socket()
+            with server.guard:
+                if stop.is_set():return
+                server.sockets.add(sock)
             sock.settimeout(4)
             sock.bind((server.local_ip,0))
             sock.connect((ip,PORT))
             # Wait for the phone's TLS ClientHello without expiring idle sockets in its queue.
             import select
-            try:sock.ioctl(socket.SIO_KEEPALIVE_VALS,(1,10000,2000))
+            try:
+                sock.ioctl(socket.SIO_KEEPALIVE_VALS,(1,10000,2000))
+                # Both reverse lanes can remain occupied after Wi-Fi reconnects
+                # with the same IP. Bound dead-peer detection, not upload duration.
+                sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_KEEPCNT,3)
             except (AttributeError,OSError):pass
             while not stop.is_set() and not select.select([sock],[],[],1)[0]:pass
             if stop.is_set():return
             if not sock.recv(1,socket.MSG_PEEK):continue
             sock.settimeout(15)
-            with server.ctx.wrap_socket(sock,server_side=True) as secure:
-                secure.settimeout(90)
-                Handler(secure,(ip,PORT),server)
+            with server.guard:
+                if stop.is_set():return
+                secure=server.ctx.wrap_socket(sock,server_side=True,do_handshake_on_connect=False)
+                server.sockets.remove(sock)
+                sock=secure
+                server.sockets.add(sock)
+            sock.do_handshake()
+            sock.settimeout(90)
+            Handler(sock,(ip,PORT),server)
         except (OSError,ValueError):
             if stop.wait(1):break
         finally:
-            try:sock.close()
-            except Exception:pass
+            with server.guard:server.sockets.discard(sock)
+            sock.close()
 
 def outbound(state,local,ip):
-    import ipaddress,types
+    import ipaddress
     peer=ipaddress.IPv4Address(ip)
     if not peer.is_private or peer.is_loopback or peer.is_unspecified:raise ValueError('请填写手机内网 IPv4 地址')
+    return _reverse_channels(state,local,ip)
+
+def _reverse_channels(state,local,ip):
+    import types
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(CERT,KEY)
-    server=types.SimpleNamespace(state=state,ctx=ctx,local_ip=local)
+    server=types.SimpleNamespace(state=state,ctx=ctx,local_ip=local,guard=threading.Lock(),sockets=set())
     stop=threading.Event()
     for _ in range(2):threading.Thread(target=reverse_run,args=(server,ip,stop),daemon=True).start()
-    server.shutdown=stop.set
+    def shutdown():
+        # 手机会缓存反向连接。立即让旧连接读到 EOF，避免重启后的首个请求走旧通道。
+        with server.guard:
+            stop.set()
+            for sock in server.sockets:
+                try:sock.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
+    server.shutdown=shutdown
     server.server_close=lambda:None
     return server
 
@@ -549,9 +580,10 @@ def main():
             local=picker.get().split()[0]
             peer=mobile.get().strip()
             if local=='127.0.0.1':
-                adb=Path(os.environ.get('ALBUM_ADB','adb.exe'))
-                if not adb.exists():adb=HERE/'tools'/'platform-tools'/'adb.exe'
-                subprocess.run([str(adb),'-s',os.environ.get('ALBUM_DEVICE',''),'reverse','tcp:18765','tcp:18765'],creationflags=0x08000000,check=True,timeout=10)
+                from import_checks import adb_program, require_device
+                serial,_=require_device()
+                adb=adb_program()
+                subprocess.run([str(adb),'-s',serial,'reverse','tcp:18765','tcp:18765'],creationflags=0x08000000,check=True,timeout=10)
                 peer=''
             if picker.get() not in addresses():return messagebox.showinfo('连接','网络地址已变，请重新打开连接窗口')
             if not overlay_ip(local) and (peer or ('--discover' in sys.argv and local!='127.0.0.1')):

@@ -80,7 +80,7 @@ fn comparison_row(u:&mut Ui,left:&str,from:&str,right:&str,to:&str){
         p.galley(pos2(r.center().x,r.top()+10.),titles[i].clone(),quiet);
         p.galley(pos2(r.center().x,r.top()+17.+h),values[i].clone(),ink);
     }
-    p.text(area.center(),Align2::CENTER_CENTER,"→",FontId::proportional(18.),quiet);
+    crate::icons::draw(&p,area.center(),19.,quiet,"右箭头");
 }
 
 impl App {
@@ -122,6 +122,7 @@ impl App {
             || self.tour != 0
             || !self.dialog.kind.is_empty()
             || !self.busy.is_empty()
+            || c.memory(|m| m.is_popup_open(crate::ui::selection_menu_id()))
             || self.until > now
         {
             card.tick(now, true);
@@ -140,7 +141,7 @@ impl App {
         let appear=motion::appear(c,Id::new(("undo card",&card.text)),0.21);
         let r = Area::new("history-notice".into())
             .order(Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(inset, -26.+(1.-appear)*18.))
+            .anchor(Align2::CENTER_BOTTOM, vec2(inset, crate::ui::notice_offset(c,26.,appear)))
             .movable(false)
             .show(c, |u| {
                 Frame::popup(u.style())
@@ -148,7 +149,7 @@ impl App {
                     .corner_radius(16.)
                     .show(u, |u| {
                         u.horizontal(|u| {
-                            u.label(RichText::new("✓").color(accent(u)).strong());
+                            crate::icons::inline(u,"完成",17.,accent(u));
                             let brief: String = card.text.chars().take(25).collect();
                             let brief = if brief != card.text {
                                 brief + "…"
@@ -158,7 +159,7 @@ impl App {
                             u.label(brief);
                             let show =
                                 u.button(RichText::new("查看并撤销").color(accent(u)).strong());
-                            let close = u.button("×").on_hover_text("关闭提示");
+                            let close = crate::icons::close(u,"关闭提示",27.);
                             open = show.clicked();
                             dismiss = close.clicked();
                             focus = show.has_focus() || close.has_focus();
@@ -239,7 +240,7 @@ impl App {
         let tint=accent(u);
         let quiet=crate::ui::muted(u);
         let back=u.horizontal_wrapped(|u|{
-            let back=u.add(Button::new("←  全部记录").frame(false)).clicked();
+            let back=crate::ui::back_button(u,"返回全部记录").clicked();
             u.with_layout(Layout::right_to_left(Align::Center),|u|{
                 u.label(RichText::new(format!("{} · {}",st(&meta["time"]),st(&meta["source"]))).size(12.).color(quiet));
             });

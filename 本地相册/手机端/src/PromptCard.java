@@ -10,6 +10,8 @@ import android.widget.*;
 final class PromptCard extends FrameLayout {
  final Main m;
  final LinearLayout card;
+ private final View heading;
+ private final LinearLayout content;
  final ScrollView scroll;
  final Button positive,negative,neutral;
  private int accessibility,focusMode;
@@ -25,7 +27,7 @@ final class PromptCard extends FrameLayout {
  PromptCard(Main m,String title,View header,LinearLayout body,String other,Runnable extra,
             String close,String submit,Runnable action){
   super(m);
-  this.m=m;
+  this.m=m;heading=header;content=body;
   scrim=new View(m);
   scrim.setBackgroundColor(m.night?0x85000000:0x57000000);
   addView(scrim,-1,-1);
@@ -71,6 +73,16 @@ final class PromptCard extends FrameLayout {
  @Override protected void onMeasure(int w,int h){
   LayoutParams p=(LayoutParams)card.getLayoutParams();
   p.width=Math.min(m.dp(480),Math.max(0,MeasureSpec.getSize(w)-p.leftMargin-p.rightMargin));
+  // Keep actions reachable even with the keyboard open. A tall layout picker
+  // scrolls its options and header together on short screens.
+  boolean tight=MeasureSpec.getSize(h)<m.dp(460);
+  boolean inside=heading.getParent()==content;
+  if(tight&&!inside){
+   card.removeView(heading);content.addView(heading,0,new LinearLayout.LayoutParams(-1,-2));
+  }else if(!tight&&inside){
+   content.removeView(heading);card.addView(heading,0,new LinearLayout.LayoutParams(-1,-2));
+  }
+  p.topMargin=p.bottomMargin=m.dp(tight?6:16);
   super.onMeasure(w,h);
  }
  void show(){
@@ -89,7 +101,7 @@ final class PromptCard extends FrameLayout {
   requestFocus();
   scroll.scrollTo(0,0);
   if(reveal!=null)post(()->{
-   if(showing)reveal.requestRectangleOnScreen(new android.graphics.Rect(0,0,reveal.getWidth(),reveal.getHeight()),true);
+   if(showing&&heading.getParent()==card)reveal.requestRectangleOnScreen(new android.graphics.Rect(0,0,reveal.getWidth(),reveal.getHeight()),true);
   });
   if(Motion.enabled()){
    scrim.setAlpha(0);

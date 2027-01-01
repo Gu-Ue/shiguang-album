@@ -38,7 +38,12 @@ fn video_bounds(area: Rect, pixels: f32) -> [i32; 4] {
 }
 
 impl App {
+    pub(super) fn say_playback(&mut self, text: impl Into<String>) {
+        self.say_for(NoticeScope::Playback,text);
+    }
     pub fn stop_player(&mut self) {
+        // A retry or navigation ends this attempt, but unrelated notifications survive.
+        self.clear_notice(NoticeScope::Playback);
         self.movie = None;
     }
     // Only a real exit should reposition the underlying grid. open() also
@@ -88,7 +93,7 @@ impl App {
         self.stop_player();
         let item=&self.photos[self.filtered[self.view.unwrap()]];
         self.movie=native_video::Session::start(self.hwnd,self.root.clone(),item,self.movie_volume,compatible);
-        if self.movie.is_none(){self.say("无法创建原生播放窗口");}
+        if self.movie.is_none(){self.say_playback("无法创建原生播放窗口");}
     }
     pub fn viewer(&mut self, c: &Context) {
         let j = self.view.unwrap();
@@ -122,6 +127,7 @@ impl App {
         let source=p.source.clone();
         let seconds=p.secs;
         let photo_id=p.id.clone();
+        let correction=document_action(self.docs.contains(&id),&p.notes);
         let rating=if n(&p.notes["rating"])>0{format!("{} 星",n(&p.notes["rating"]))}else{String::new()};
         let album_names=arr(&p.notes["albums"]).iter().map(st).collect::<Vec<_>>().join("\n");
         let tags=arr(&p.notes["tags"]).iter().map(st).collect::<Vec<_>>().join("、");
@@ -135,18 +141,19 @@ impl App {
         if let Some(session) = self.movie.as_mut() {
             if let Err(error) = session.update() {
                 self.stop_player();
-                self.say(error.message());
+                self.say_playback(error.message());
                 c.request_repaint();
             }
         }
         let mut next = None;
         let mut quit = false;
+        let mut present = false;
         let mut scale = 1.;
         let mut shown_zoom=self.zoom;
         if !managing && self.tour == 0
             && self.dialog.kind.is_empty()
             && !c.memory(|m| m.any_popup_open())
-            && !c.wants_keyboard_input()
+            && !crate::ui::keyboard_owned(c)
         {
             if c.input(|i| i.key_pressed(Key::Escape)) {
                 if self.movie_full {
@@ -163,6 +170,9 @@ impl App {
                 }
             }
             if !self.sample {
+                if !video && crate::ui::shortcut(c, Key::F5, Modifiers::NONE) {
+                    present = true;
+                }
                 if !video && c.input(|i| i.key_pressed(Key::F) && i.modifiers.is_none()) {
                     self.toggle_favorites(vec![id.clone()],false);
                 }
@@ -189,7 +199,9 @@ impl App {
 
         let visuals = &c.style().visuals;
         let quiet=self.clean_view && !video && !self.sample && self.tour==0 && !managing;
-        let details=self.details && !quiet;
+        let detail_goal=self.details && !quiet && !self.movie_full;
+        let detail_t=motion::value(c,Id::new("viewer inspector slide"),detail_goal as u8 as f32,0.40);
+        let details=detail_t>0. && !self.movie_full;
         let canvas=if quiet || self.movie_full {Color32::BLACK}else{Color32::TRANSPARENT};
         let ink=visuals.text_color();
         let mut menu_rect=None;
@@ -229,28 +241,25 @@ impl App {
                     u.multiply_opacity(alpha);
                     cinema_style(u);
                     style(u);
-                    let reserve=if self.sample {132.}else{280.};
+                    let picking=self.selecting && !self.sample && self.tour==0;
+                    let reserve=if self.sample {132.}else if picking{324.}else{280.};
                     let tools=Rect::from_min_size(pos2(head.right()-reserve,head.top()),vec2(reserve,42.));
                     let maxim=c.input(|i|i.viewport().maximized.unwrap_or(false));
-                    let available=tools.left()-head.left();
-                    let back_name=if available<155.{"返回"}else if !self.album.is_empty(){"返回相册"}
+                    let back_name=if !self.album.is_empty(){"返回相册"}
                         else if self.mode==People{"返回人物"}else if !self.folder.is_empty(){"返回文件夹"}else{"返回图库"};
-                    let bw=if available<155.{76.}else{127.};
-                    let left=Rect::from_min_size(head.min,vec2(bw,40.));
-                    let back=u.put(left,Button::new(RichText::new(format!("\u{e72b}  {back_name}")).size(15.))
-                        .fill(ink.gamma_multiply(0.12)).corner_radius(13)).on_hover_text("返回上一页");
+                    let left=Rect::from_min_size(head.min,vec2(40.,40.));
+                    let mut nav=u.new_child(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(Align::Center)));
+                    let back=crate::ui::back_button(&mut nav,&format!("{back_name}  Esc"));
                     if back.clicked(){quit=true;}
                     let text=Rect::from_min_max(left.right_top()+vec2(10.,0.),tools.left_bottom()-vec2(8.,0.));
                     if text.width()>0.{
                         let hit=u.interact(text,Id::new("viewer drag"),Sense::click_and_drag());
                         if hit.double_clicked(){c.send_viewport_cmd(ViewportCommand::Maximized(!maxim));}
                         else if hit.drag_started(){c.send_viewport_cmd(ViewportCommand::StartDrag);}
-                        let count=format!("{} / {}",j+1,self.filtered.len());
-                        let hint=if !details && !self.sample && text.width()>160.{"Esc"}else{""};
+                        let count=if picking{format!("已选 {} 项    {} / {}",self.selection.len(),j+1,self.filtered.len())}else{format!("{} / {}",j+1,self.filtered.len())};
                         let p=u.painter_at(text);
-                        p.text(text.left_center(),Align2::LEFT_CENTER,hint,FontId::proportional(13.),muted(u));
                         p.text(text.right_center(),Align2::RIGHT_CENTER,&count,FontId::proportional(13.),muted(u));
-                        let w=text.width()-146.;
+                        let w=text.width()-if picking{310.}else{146.};
                         if w>55.{
                             let mut job=egui::text::LayoutJob::simple_singleline(name.clone(),FontId::proportional(14.),ink);
                             job.wrap.max_width=w;job.wrap.max_rows=1;job.wrap.break_anywhere=true;
@@ -263,51 +272,84 @@ impl App {
                     let u=&mut right;
                     u.spacing_mut().item_spacing.x=6.;
                     if !self.sample {
+                            if picking {
+                                let chosen=self.selection.contains(&id);
+                                let tip=if chosen{"取消选中这张"}else{"选中这张"};
+                                let (r,hit)=u.allocate_exact_size(Vec2::splat(38.),Sense::click());
+                                let ink=if chosen{accent(u)}else{u.visuals().text_color()};
+                                u.painter().circle(r.center(),11.,if chosen{ink}else{Color32::from_black_alpha(if hit.hovered(){94}else{36})},Stroke::new(1.6_f32,ink));
+                                if chosen{crate::icons::draw(u.painter(),r.center(),16.,u.visuals().window_fill,"完成");}
+                                hit.widget_info(||WidgetInfo::selected(WidgetType::Checkbox,true,chosen,tip));
+                                if hit.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked(){
+                                    if !self.selection.remove(&id){self.selection.insert(id.clone());}
+                                    self.anchor_pick=Some(id.clone());
+                                }
+                            }
                             let saved=self.favorites.contains(&id);
                             let flare=motion::value(c,Id::new(("heart",&id)),saved as u8 as f32,0.17);
-                            let heart=if saved {RichText::new("\u{eb52}").color(Color32::from_rgb(252,107,125))}else{RichText::new("\u{eb51}")};
-                            if u.add_sized([38.,38.],Button::new(heart.size(19.-2.*(std::f32::consts::TAU*flare).sin())).frame(false))
-                                .on_hover_text(if saved{"取消收藏"}else{"加入收藏"}).clicked(){self.toggle_favorites(vec![id.clone()],false);}
-                            let info=u.add_sized([38.,36.],tool(u,"\u{e946}",18.,self.details)).on_hover_text("详情  Ctrl + I");
+                            let (icon,tip,tint)=if saved{("已收藏","取消收藏",Color32::from_rgb(252,107,125))}
+                                else{("个人收藏","加入收藏",u.visuals().text_color())};
+                            let favorite=crate::icons::button(u,icon,tip,Vec2::splat(38.),21.-2.*(std::f32::consts::TAU*flare).sin(),tint);
+                            self.mark("个人收藏",favorite.rect);
+                            if favorite.clicked(){self.toggle_favorites(vec![id.clone()],false);}
+                            let info=crate::ui::header_action(u,"文件详情","详情  Ctrl + I",self.details);
                             if info.clicked(){self.details=!self.details;}
                             let popup=Id::new("cinema choices");
-                            let open=c.memory(|m|m.is_popup_open(popup));
-                            let menu=u.add_sized([38.,36.],tool(u,"\u{e712}",19.,open));
+                            let teaching=matches!(self.tour,27..=29) && !self.guide_menu;
+                            let open=teaching || c.memory(|m|m.is_popup_open(popup));
+                            let menu=crate::ui::header_action(u,"更多","更多操作",open);
                             self.mark("框选人脸",menu.rect);
+                            self.mark("打开并选中文件",menu.rect);
+                            self.mark("添加到人物",menu.rect);
                             if menu.clicked(){c.memory_mut(|m|m.toggle_popup(popup));}
                             let mut action=None;
-                            if c.memory(|m|m.is_popup_open(popup)) {
-                                let mut entries=vec![("\u{e8da}","打开并选中文件")];
-                                if video { entries.extend([("\u{e8a7}","独立播放"),("\u{e768}","兼容播放")]); }
+                            let expanded=c.memory(|m|m.is_popup_open(popup));
+                            let progress=if teaching {1.}else{motion::value(c,popup.with("open"),expanded as u8 as f32,0.32)};
+                            if progress>0. || expanded {
+                                let mut entries=vec![("文件夹","打开并选中文件")];
+                                if video { entries.extend([("独立播放","独立播放"),("幻灯片","兼容播放")]); }
                                 else {
-                                    entries.push(("\u{e91b}","框选人脸"));
-                                    if self.person.is_empty(){entries.push(("\u{e8fa}","添加到人物"));}
+                                    entries.push(("幻灯片","播放幻灯片"));
+                                    entries.push(("人脸","框选人脸"));
+                                    if self.person.is_empty(){entries.push(("添加人物","添加到人物"));}
                                 }
-                                if !self.person.is_empty(){ entries.extend([("\u{e716}","归到其他人物"),("\u{e738}","移出此人物")]); }
-                                let at=menu.rect.right_bottom()+vec2(4.,12.);
-                                let drop=Area::new(popup).movable(false).order(Order::Foreground).pivot(Align2::RIGHT_TOP)
+                                if !self.person.is_empty(){ entries.extend([("人物","归到其他人物"),("移出人物","移出此人物")]); }
+                                let at=menu.rect.right_bottom()+vec2(4.+(1.-progress)*16.,12.-(1.-progress)*20.);
+                                let drop=Area::new(popup).fade_in(!teaching).movable(false).order(if teaching{Order::Middle}else{Order::Foreground}).pivot(Align2::RIGHT_TOP)
                                     .fixed_pos(at).default_size(vec2(216.,16.+entries.len() as f32*43.)).show(c,|u|{
                                     cinema_style(u);
+                                    if teaching && u.is_sizing_pass(){c.request_discard("measure viewer menu");}
+                                    if !expanded || teaching {u.disable();}
+                                    u.multiply_opacity(progress);
                                     Frame::new().fill(u.visuals().window_fill).corner_radius(17).inner_margin(9)
                                         .stroke(rim(u)).show(u,|u|frost::lined(u,9.,16,|u|{
                                         u.set_width(200.);u.spacing_mut().item_spacing.y=3.;
-                                        for (icon,label) in entries{
-                                            if row_action(u,icon,label,200.,false).clicked(){action=Some(label);}
+                                        for (i,(icon,label)) in entries.into_iter().enumerate(){
+                                            u.scope(|u|{
+                                                u.multiply_opacity(((progress-i as f32*0.09)/0.64).clamp(0.,1.));
+                                                let row=row_action(u,icon,label,200.,false);
+                                                if teaching {self.mark(label,row.rect);}
+                                                else if row.clicked(){action=Some(label);}
+                                            });
                                         }
                                     }));
                                 });
                                 menu_rect=Some(drop.response.rect);
-                                if action.is_some() || !menu.clicked() && drop.response.clicked_elsewhere() || c.input(|i|i.key_pressed(Key::Escape)){
+                                if expanded && (action.is_some() || !menu.clicked() && drop.response.clicked_elsewhere() || c.input(|i|i.key_pressed(Key::Escape))){
                                     c.memory_mut(|m|m.close_popup());
                                 }
                             }
                             if let Some(action)=action{
                                 self.details=false;
                                 match action{
+                                    "播放幻灯片"=>present=true,
                                     "打开并选中文件"=>self.post("reveal",json!({"id":id})),
                                     "独立播放"=>{
-                                        self.stop_player();
-                                        if crate::player_window::open(&self.root,&self.photos[idx],self.movie_volume,(self.aurora,self.frost,self.theme)).is_err(){self.say("独立播放器启动失败");}
+                                        // Hand off only after the new process has accepted the request.
+                                        match crate::player_window::open(&self.root,&self.photos[idx],self.movie_volume,(self.aurora,self.frost,self.theme)) {
+                                            Ok(())=>quit=true,
+                                            Err(_)=>self.say("独立播放器启动失败"),
+                                        }
                                     }
                                     "兼容播放"=>self.play(true),
                                     "框选人脸"=>{self.orientation=Default::default();self.sample=true;self.face=None;self.zoom=1.;self.pan=Vec2::ZERO;}
@@ -325,23 +367,33 @@ impl App {
             }
         }
         if quit {
+            if let Some((key,r))=self.flights.last.take().filter(|(key,_)|key==&self.photos[idx].id && !video){
+                self.flights.still=Some((key,r,Instant::now()));
+            }
             self.leave_viewer();
+            c.request_repaint();
+            return;
+        }
+        if present && !managing {
+            self.start_slides_at(Some(idx));
             c.request_repaint();
             return;
         }
         if details {
             // Reserve the inspector outside the video child window.
             let mut action=None;
+            let full=(c.screen_rect().width()*0.285).clamp(316.,370.);
             SidePanel::right("viewer_details")
                 .show_separator_line(false).resizable(false)
-                .exact_width((c.screen_rect().width()*0.285).clamp(316.,370.))
-                .frame(Frame::new().inner_margin(Margin{left:4,right:14,top:6,bottom:14}))
+                .exact_width((full*detail_t).max(1.))
+                .frame(Frame::new())
                 .show(c,|u|{
                     cinema_style(u);
                     let tab=Id::new("viewer info tab");
-                    let mut page=c.data(|d|d.get_temp::<usize>(tab).unwrap_or(0));
-                    let available=u.max_rect();
-                    let size_y=if page==2 {445.}else if page==1 {418.}else{
+                    let mut page=if self.tour==4 {2} else {c.data(|d|d.get_temp::<usize>(tab).unwrap_or(0))};
+                    let available=Rect::from_min_size(u.max_rect().min+vec2(4.,6.),vec2(full-18.,u.max_rect().height()-20.));
+                    if !detail_goal{u.disable();}
+                    let size_y=if page==2 {if correction.is_some(){492.}else{445.}}else if page==1 {418.}else{
                         let notes=[&album_names,&tags,&rating,&note].into_iter().filter(|t|!t.is_empty()).count();
                         340.+if video {34.}else{0.}+notes as f32*34.
                     };
@@ -352,7 +404,7 @@ impl App {
                     u.horizontal(|u|{
                         u.label(RichText::new("文件详情").font(crate::ui::heading(19.)));
                         u.with_layout(Layout::right_to_left(Align::Center),|u|{
-                            if u.add_sized([33.,33.],tool(u,"\u{e8bb}",14.,false)).on_hover_text("收起详情").clicked(){self.details=false;}
+                            if crate::icons::button(u,"关闭","收起详情",Vec2::splat(33.),18.,u.visuals().text_color()).clicked(){self.details=false;}
                         });
                     });
                     let (tabs,_)=u.allocate_exact_size(vec2(u.available_width(),41.),Sense::hover());
@@ -416,17 +468,21 @@ impl App {
                             }
                             return;
                         }
+                        if let Some(label)=correction {
+                            let width=u.available_width();
+                            if row_action(u,"疑似证件",label,width,false).clicked(){action=Some(label);}
+                        }
                         let direct=self.movie.as_ref().is_some_and(|m|!m.compatible());
                         let special=if video {if direct{"兼容播放"}else{"原始播放"}}else{"查找相似照片"};
                         for (title,rows) in [
                             ("整理",[
-                                ("\u{e8b7}","加入相册"),("\u{e8ec}","标签与备注"),
-                                ("\u{e787}","改日期"),(if video{"\u{e768}"}else{"\u{e721}"},special)
+                                ("新建相册","加入相册"),("标签","标签与备注"),
+                                ("日期修复","改日期"),(if video{"幻灯片"}else{"搜索"},special)
                             ].as_slice()),
                             ("文件",[
-                                ("\u{e8c8}","复制路径"),("\u{e898}","导出"),
-                                ("\u{e8ac}","重命名"),("\u{e8de}","移动"),
-                                ("\u{e946}","校验信息"),("\u{e74d}","删除")
+                                ("复制","复制路径"),("整本导出","导出"),
+                                ("新对话","重命名"),("移动","移动"),
+                                ("文件详情","校验信息"),("回收站","删除")
                             ].as_slice())
                         ]{
                             u.add_space(12.);
@@ -499,17 +555,28 @@ impl App {
                 let total = self.filtered.len();
                 let strip=film_available(total,r.size(),can_enhance) && c.data(|d|d.get_temp::<bool>(Id::new("viewer filmstrip")).unwrap_or(false));
                 let stage=photo_stage(r,strip,has_saved,quiet || self.sample);
+                if let Some((origin,_,start))=self.flights.still.as_ref().filter(|(key,..)|key==&id && !video && !quiet) {
+                    let t=flights::step(c,*start,0.42);
+                    if t<1. {
+                        let mut gallery=u.new_child(UiBuilder::new().max_rect(r));
+                        gallery.set_clip_rect(r.intersect(self.flights.bounds.unwrap_or(r)));
+                        gallery.set_opacity((1.-t)*0.88);
+                        for (key,rect) in &self.flights.tiles{
+                            if key!=origin {crate::ui::thumb(&gallery,&mut self.images,key,*rect,None);}
+                        }
+                    }
+                }
                 let controls = |u: &mut Ui, next: &mut Option<usize>| {
                     if alpha<=0. {return;}
                     let edge = if r.width() < 710. { 24. } else { 34. };
-                    for (x, label, target) in [
-                        (r.left() + edge, "‹", j.checked_sub(1)),
-                        (r.right() - edge, "›", Some(j + 1).filter(|i| *i < total)),
+                    for (x, forward, target) in [
+                        (r.left() + edge, false, j.checked_sub(1)),
+                        (r.right() - edge, true, Some(j + 1).filter(|i| *i < total)),
                     ] {
                         let rect =
                             Rect::from_center_size(pos2(x, if video{r.center().y}else{stage.center().y}), vec2(40., 40.));
                         if target.is_none(){continue;}
-                            if u.put(rect, tool(u,label,24.,false).corner_radius(20))
+                            if crate::icons::page_button(u,rect,forward)
                             .clicked()
                         {
                             *next = target;
@@ -521,9 +588,7 @@ impl App {
                     if let Some(movie) = self.movie.as_mut() {
                         let ready = movie.state.length > 0.;
                         let pixels=c.pixels_per_point();
-                        let bounds = if self.movie_full {video_bounds(r,pixels)}else{
-                            movie.state.fit(video_bounds(r, pixels))
-                        };
+                        let bounds=movie.state.fit(video_bounds(r,pixels));
                         let menu=menu_rect.map(|rect|{
                             let px=rect*pixels;
                             [px.left().floor() as i32,px.top().floor() as i32,px.right().ceil() as i32,
@@ -534,7 +599,7 @@ impl App {
                         movie.layout((ready && self.dialog.kind.is_empty()).then_some(surface));
                         if !ready {
                             if movie.compatible(){
-                                if cancel_button(u,r){self.stop_player(); self.say("已取消兼容播放");}
+                                if cancel_button(u,r){self.stop_player(); self.say_playback("已取消兼容播放");}
                                 controls(u,&mut next);
                                 c.request_repaint_after(Duration::from_millis(120));
                                 return;
@@ -554,14 +619,11 @@ impl App {
                         controls(u, &mut next);
                         return;
                     }
-                    {
-                        u.painter().text(
-                            r.center(),
-                            Align2::CENTER_CENTER,
-                            "选择上方播放方式",
-                            FontId::proportional(18.),
-                            accent(u),
-                        );
+                    for (x,label,compat) in [(-60.,"原始播放",false),(60.,"兼容播放",true)] {
+                        let at=Rect::from_center_size(r.center()+vec2(x,0.),vec2(108.,40.));
+                        if u.put(at,tool(u,label,15.,false)).clicked() {
+                            self.play(compat);
+                        }
                     }
                     controls(u, &mut next);
                     return;
@@ -642,10 +704,17 @@ impl App {
                     let drawn=wh*(pose.0/self.zoom);
                     let bounds=((drawn-stage.size())*0.5).max(Vec2::ZERO);
                     let photo=Rect::from_center_size(stage.center()+pose.1.clamp(-bounds,bounds),drawn);
-                    let painter = u.painter_at(stage);
+                    let from=self.flights.still.as_ref().filter(|(key,_,_)|key==&photo_id);
+                    let t=from.map_or(1.,|(_,_,at)|flights::step(c,*at,0.42));
+                    let photo=if let Some((_,r,_))=from {flights::blend(*r,photo,t)}else{photo};
+                    if t>=1.{self.flights.still=None;}
+                    self.flights.last=Some((photo_id.clone(),photo));
+                    let painter = if t<1.{u.painter().clone()}else{u.painter_at(stage)};
                     if !quiet && !self.sample && self.orientation.turns==0 && !self.orientation.mirrored {
+                        let uv=photo.size()*(size/photo.size()).min_elem()/size;
+                        let crop=Rect::from_center_size(pos2(0.5,0.5),uv);
                         painter.add(egui::epaint::RectShape::filled(photo,14,Color32::WHITE)
-                            .with_texture(texture,Rect::from_min_max(Pos2::ZERO,pos2(1.,1.))));
+                            .with_texture(texture,crop));
                     }else{self.orientation.draw(&painter,texture,photo);}
                     if self.sample && ready.is_some() && self.dialog.kind.is_empty() {
                         if res.drag_started() {
@@ -687,14 +756,26 @@ impl App {
                         self.say("增强版暂时无法读取，已切回原图");
                         c.request_repaint();
                     } else if self.images.failed(&path) {
-                        if u.put(
-                            Rect::from_center_size(r.center(), vec2(220., 40.)),
-                            Button::new("加载失败，点击重试"),
-                        )
-                        .clicked()
-                        {
-                            self.images.retry()
-                        }
+                        // A replaced original cannot be fetched with its old version token.
+                        // Refresh only by explicit request and never discard a selection.
+                        let can_refresh = !self.selecting && !self.sample && self.tour == 0
+                            && self.mode != Assistant && self.busy.is_empty();
+                        let card = Rect::from_center_size(r.center(), vec2(268., 96.));
+                        let mut panel = u.new_child(UiBuilder::new().max_rect(card)
+                            .layout(Layout::top_down(Align::Center)));
+                        Frame::popup(panel.style()).corner_radius(14).inner_margin(12).show(&mut panel, |u| {
+                            u.set_width(244.);
+                            u.label("无法读取原图，请检查文件是否已更改或损坏");
+                            u.add_space(5.);
+                            u.horizontal(|u| {
+                                if u.button("重试").clicked() { self.images.retry(); }
+                                if can_refresh && u.button("返回并刷新图库").clicked() {
+                                    self.leave_viewer();
+                                    self.post("rescan", json!({}));
+                                    c.request_repaint();
+                                }
+                            });
+                        });
                     } else {
                         // Avoid flashing a message over the preview on every quick page turn.
                         let wait = Duration::from_millis(180)
@@ -789,10 +870,21 @@ impl App {
                     }
                 }
                     u.spacing_mut().button_padding = vec2(5., 4.);
-                    let zoom=shown_zoom.log2();
                     let gauge=Rect::from_center_size(z.center()+vec2(0.,21.),vec2(73.,3.));
+                    let track=u.interact(gauge.expand2(vec2(5.,5.)),Id::new("photo zoom track"),Sense::click_and_drag())
+                        .on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    if track.is_pointer_button_down_on() || track.clicked() || track.dragged() || track.drag_stopped() {
+                        if let Some(pos)=track.interact_pointer_pos() {
+                            let (z,pan)=self.zoom_motion.take().map_or((self.zoom,self.pan),|m|m.visible);
+                            self.zoom=track_zoom(gauge,pos.x);
+                            self.pan=pan*(self.zoom/z);
+                            shown_zoom=self.zoom;
+                            c.request_repaint();
+                        }
+                    }
+                    let zoom=shown_zoom.log2();
                     u.painter().rect_filled(gauge,1,u.visuals().text_color().gamma_multiply(0.23));
-                    u.painter().circle_filled(gauge.left_center()+vec2((zoom+2.)*14.6,0.),3.5,accent(u));
+                    u.painter().circle_filled(gauge.left_center()+vec2((zoom+2.)*gauge.width()/5.,0.),3.5,accent(u));
                     let zoom_active=(zoom-self.zoom.log2()).abs()>0.005;
                     let fade=motion::linger(c,Id::new(("zoom readout",&photo_id)),zoom_active,0.64);
                     if fade>0. && !strip {
@@ -950,9 +1042,30 @@ pub(super) fn set_movie_fullscreen(c:&Context, enter:bool) {
     }
 }
 
-fn clock(t: f64) -> String {
+pub(super) fn clock(t: f64) -> String {
     let seconds = t.max(0.) as u64;
-    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    if seconds>=3600 {
+        format!("{}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60)
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+// Match app.py movie_length (round to even, minimum one second). Show elapsed
+// whole seconds while playing, and the same stamp as the duration at EOF.
+fn playback_seconds(position:f64,length:f64)->(f64,f64) {
+    if length<=0. {return (0.,0.);}
+    let total=length.round_ties_even().max(1.);
+    (if position>=length {total} else {position.floor().clamp(0.,total)},total)
+}
+#[test]
+fn playback_clock_matches_index_and_reaches_the_endpoint() {
+    for (length,label) in [(0.,"00:00"),(0.28,"00:01"),(5.5,"00:06"),(5.99,"00:06"),(6.5,"00:06"),(3599.95,"1:00:00")]{
+        let (end,total)=playback_seconds(length,length);
+        assert_eq!(clock(end),label);
+        assert_eq!(clock(total),label);
+    }
+    assert_eq!(playback_seconds(2.8,5.97),(2.,6.));
 }
 
 impl App {
@@ -1064,21 +1177,22 @@ pub(super) fn controls(
             if st.length==0.{u.disable();}
             let mut t=st.position;
             if motion::play_icon(u,st.playing,(t/st.length.max(0.001)) as f32){session.send(Toggle);}
-            if wide {u.label(clock(t));}
+            let (elapsed,total)=playback_seconds(t,st.length);
+            if wide {u.label(clock(elapsed));}
             u.spacing_mut().slider_width=(width-if large{412.}else if wide{302.}else{205.}).max(40.);
             let seek=u.add(Slider::new(&mut t,0.0..=st.length.max(0.001)).show_value(false).trailing_fill(true)).on_hover_text("调整播放进度");
             if seek.changed(){session.send(Seek(t));}
-            u.label(clock(st.length));
+            u.label(clock(total));
             u.with_layout(Layout::right_to_left(Align::Center),|u|{
-                expand=u.button(RichText::new(if full{"\u{e73f}"}else{"\u{e740}"}).size(18.))
-                    .on_hover_text(if full{"退出全屏"}else{"全屏"}).clicked();
+                let expand_label=if full{"退出全屏"}else{"全屏"};
+                expand=crate::icons::button(u,expand_label,expand_label,vec2(36.,34.),20.,u.visuals().text_color()).clicked();
                 if large{
                     u.spacing_mut().slider_width=80.;
                     let resp=u.add(Slider::new(volume,0.0..=1.0).show_value(false).trailing_fill(true)).on_hover_text("音量");
                     save=resp.drag_stopped() || resp.changed()&&!resp.dragged();
                     if resp.changed(){session.send(Volume(*volume));}
                 }
-                if u.button(RichText::new(if st.muted{"\u{e74f}"}else{"\u{e767}"}).size(18.)).on_hover_text(if st.muted{"开启声音"}else{"静音"}).clicked(){session.send(Mute(!st.muted));}
+                if crate::icons::button(u,if st.muted{"静音"}else{"音量"},if st.muted{"开启声音"}else{"静音"},vec2(36.,34.),20.,u.visuals().text_color()).clicked(){session.send(Mute(!st.muted));}
                 if u.button(format!("{}×",if st.length==0.{1.}else{st.rate})).on_hover_text("切换倍速").clicked(){
                     let rates=[1.,1.25,1.5,2.,0.5,0.75];
                     let i=rates.iter().position(|v|(*v-st.rate).abs()<0.01).unwrap_or(0);
@@ -1124,7 +1238,7 @@ fn row_action(u:&mut Ui,icon:&str,label:&str,width:f32,danger:bool)->Response{
     let fg=if danger{ink}else{accent(u)};
     let bg=if resp.is_pointer_button_down_on(){0.17}else if resp.hovered()||resp.has_focus(){0.105}else{0.};
     if bg>0.{u.painter().rect_filled(r,11,fg.gamma_multiply(bg));}
-    u.painter().text(r.left_center()+vec2(17.,0.),Align2::CENTER_CENTER,icon,FontId::proportional(15.),fg);
+    crate::icons::draw(u.painter(),r.left_center()+vec2(17.,0.),18.,fg,icon);
     u.painter().text(r.left_center()+vec2(34.,0.),Align2::LEFT_CENTER,label,FontId::proportional(14.),ink);
     resp.widget_info(||WidgetInfo::labeled(WidgetType::Button,u.is_enabled(),label));
     resp
@@ -1178,6 +1292,10 @@ fn viewer_orientation_preserves_source_corners() {
     for i in 0..4 {assert_eq!(o.uv(i),Orientation::default().uv(i));}
 }
 
+fn track_zoom(gauge:Rect,x:f32)->f32 {
+    let power=emath::remap_clamp(x,gauge.x_range(),-2.0..=3.0);
+    if power.abs()<0.06 {1.} else {power.exp2()}
+}
 type Pose=(f32,Vec2);
 fn zoom_step(goal:Pose,motion:Option<&ZoomMotion>,factor:f32,pivot:Vec2)->Pose {
     let visible=motion.map(|m|m.visible).unwrap_or(goal);

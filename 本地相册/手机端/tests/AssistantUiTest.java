@@ -58,6 +58,10 @@ public class AssistantUiTest {
   Main m=Robolectric.buildActivity(Main.class).create().get();
   AlbumAssistant a=new AlbumAssistant(m,"all",new ArrayList<>());
   assertEquals(2,a.controls.getChildCount());
+  TextView compose=(TextView)a.controls.getChildAt(1);
+  assertEquals("新对话",compose.getTooltipText());assertEquals(0,compose.length());
+  assertEquals(m.green,((Ui.Symbol)compose.getCompoundDrawablesRelative()[0]).p.getColor());
+  assertTrue(compose.isClickable());
   a.input.setText("下一条");a.edit(0,"原问题");a.cancelEdit.performClick();
   assertEquals("下一条",a.input.getText().toString());
   a.edit(0,"原问题");a.outgoing="新问题";a.input.setText("");a.enabled(false);
@@ -102,7 +106,8 @@ public class AssistantUiTest {
   assertTrue(m.grid.getChildAt(0).getHeight()>1);
   assertEquals(2,m.adapter.rows.get(1).end);
   assertTrue(m.adapter.tileBounds(1,0).width()>=2*m.adapter.tileBounds(1,1).width());
-  assertEquals(412,m.adapter.tileBounds(1,1).right);
+  assertEquals(412-2*m.dp(12),m.adapter.tileBounds(1,1).right);
+  assertEquals(m.grid.getWidth(),m.adapter.tileBounds(1,1).right);
   assertEquals(View.VISIBLE,m.coverFilter.getVisibility());assertEquals(View.GONE,m.colButton.getVisibility());
   m.note("正在上传 · 56%  已校验 3 项");measureHome(m,412);
   assertTrue(m.featuredGrid);assertTrue(m.photoHeader);
@@ -168,6 +173,26 @@ public class AssistantUiTest {
    assertEquals(y,m.grid.getChildAt(0).getTop());
   }
   measureHome(m,320);assertFalse(m.featuredGrid);
+ }
+ @Test @Config(qualifiers="w412dp-h820dp-mdpi") public void themeChangesKeepManagementDockStill(){
+  Main m=Robolectric.buildActivity(Main.class).create().get();
+  m.manage();
+  measureHome(m,412);
+  int top=m.filters.getTop(),bottom=m.filters.getBottom();
+  for(String skin:new String[]{"经典","磨砂","极光"}){
+   label(m.deck.pages[4],skin).performClick();
+   for(Appearance mode:new Appearance[]{Appearance.LIGHT,Appearance.DARK,Appearance.SYSTEM}){
+    m.switchSkin(mode);
+    // Check immediately, before advancing the animation clock.
+    measureHome(m,412);
+    Motion.Dock dock=(Motion.Dock)m.filters;
+    assertEquals(top,dock.getTop());assertEquals(bottom,dock.getBottom());
+    assertEquals(0f,dock.getTranslationY(),0f);assertEquals(1f,dock.getAlpha(),0f);
+    assertTrue(m.destination(4).isSelected());
+    assertEquals(HomeSwipe.position(m.homePages,4),dock.position,0f);
+    assertFalse(dock.slide.isStarted());
+   }
+  }
  }
  @Test public void frostRoundTrip(){
   Main m=Robolectric.buildActivity(Main.class).create().get();
@@ -249,7 +274,7 @@ public class AssistantUiTest {
   Main a=privacyBoot();a.docs.put(a.shown.get(12).tag,1);
   Main.MiniTile mini=a.new MiniTile();mini.bind(12);assertTrue(mini.masked);mini.bind(11);assertFalse(mini.masked);
   a.show(12);privacyIdle(80);privacyLayout(a.viewer.getWindow().getDecorView(),412,820);
-  Main.FilmStrip strip=(Main.FilmStrip)a.film;strip.highlight();
+  a.filmButton.performClick();Main.FilmStrip strip=(Main.FilmStrip)a.film;strip.highlight();
   FrameLayout tile=(FrameLayout)strip.getChildAt(12-strip.start);
   assertTrue(tile.getChildAt(0).getForeground() instanceof Main.Shield);
   assertFalse(a.photo.getForeground() instanceof Main.Shield);

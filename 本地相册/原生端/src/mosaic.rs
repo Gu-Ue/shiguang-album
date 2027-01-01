@@ -2,7 +2,7 @@
 //! Only geometry varies with metadata. Band boundaries never depend on image loading.
 use super::*;
 
-const GAP: f32 = 10.;
+pub(super) const GAP: f32 = 3.;
 
 #[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub(super) enum Style {
@@ -214,7 +214,7 @@ fn all_bands_keep_order_and_disjoint_bounds() {
                 let mut l = LayoutData {
                     cols,
                     style,
-                    width: cols as f32 * 152. - 10.,
+                    width: cols as f32 * 152. - GAP,
                     cell: 142.,
                     ..Default::default()
                 };

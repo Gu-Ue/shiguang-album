@@ -1,12 +1,11 @@
 """Persistent media identities. Path, content and the mutation guard have separate roles."""
 import hashlib
+import re
 import json
-import secrets
 import sqlite3
 from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
-import file_versions as fv
 
 DB = '图库.sqlite'
 
@@ -61,6 +60,8 @@ def prior(data):
 
 
 def identify(data,root,files,old):
+    import secrets
+    import file_versions as fv
     # Match existing physical objects before trying to infer cross-volume moves.
     with connect(data) as db:
         existing={k:(p,s,h,json.loads(info)) for k,p,s,h,info in db.execute(
@@ -128,33 +129,55 @@ def publish(data, rows, signatures):
         if not setting(db,'initialized'):put(db,'initialized',True)
 
 
-def effective(data,rows):
+_receipt_word=re.compile(r'(?<![a-z])(?:invoice|receipt)s?(?![a-z])').search
+
+def _receipt(text):
+    return ('发票' in text or '票据' in text or '收据' in text or
+            ('invoice' in text or 'receipt' in text) and _receipt_word(text))
+
+
+def is_document(flags,row,notes):
+    # A correction belongs to a library identity, not its filename or the
+    # scanner cache. The original hints still protect phone cleanup.
+    return notes.get('category')=='证件' or (
+        bool(flags.get(tag(row))) and notes.get('notDocument') is not True)
+
+
+def effective(data,rows,*,owned=False):
+    """Apply annotations to a fresh scan. Set owned only for unpublished,
+    private rows. Default callers keep independent copies of the raw data.
+    """
     with connect(data) as db:
         notes={k:json.loads(v) for k,v in db.execute('SELECT id,body FROM notes')}
         prefs=setting(db,'preferences',{})
     flags=data/'证件保护.json'
     try:docs=json.loads(flags.read_text('utf8'))
     except (ValueError,OSError):docs={}
-    result={}
+    result=rows if owned else {}
+    hidden=prefs.get('hiddenIds',{})
+    ranges=prefs.get('ranges',[])
+    empty={}
     for k,x in rows.items():
-        n=notes.get(k,{})
-        r=dict(x)
+        n=notes.get(k,empty)
+        r=x if owned else dict(x)
         if n.get('date'):
             r.update(originalDate=x['date'],originalSource=x['dateSource'],date=n['date'],dateSource='手动修正')
-        name=x['name'].lower()
-        leaf=x['album'].split('/')[-1].lower()
+        flagged=is_document(docs,x,n)
         kind=''
         if not x['video']:
-            if docs.get(tag(x)):kind='证件'
-            elif leaf in ('screenshots','screen shots','截屏','屏幕截图') or name.startswith(('screenshot','screen shot ','截屏','屏幕截图')):kind='截屏'
+            name=x['name'].lower()
+            leaf=x['album'].replace('\\','/').rsplit('/',1)[-1].lower()
+            if flagged:kind='证件'
+            elif leaf in ('screenshots','screen shots','截屏','屏幕截图','屏幕快照','屏幕截屏',
+                          'phonescreenshots','seveninchscreenshots','teninchscreenshots') or name.startswith(('screenshot','screen shot ','screen_shot_','截屏','屏幕截图','屏幕快照')):kind='截屏'
             elif '表情' in leaf or name.endswith('.gif') or leaf in ('stickers','emoji'):kind='表情'
-            elif any(w in name+leaf for w in ('发票','票据','收据','invoice','receipt')):kind='票据'
+            elif _receipt(name) or _receipt(leaf):kind='票据'
             elif leaf in ('文档','扫描件','扫描全能王','documents','scans','camscanner') or name.startswith(('扫描件','扫描文档','camscanner ')):kind='文档'
         r['category']=n.get('category',kind)
-        r['noMemory']=bool(r['category'] or docs.get(tag(x)) or n.get('hide') or k in prefs.get('hiddenIds',{}) or
-            any(a<=r['date'][:10]<=b for a,b in prefs.get('ranges',[])))
+        r['noMemory']=bool(r['category'] or flagged or n.get('hide') or k in hidden or
+            (ranges and any(a<=r['date'][:10]<=b for a,b in ranges)))
         if n:r['notes']=n
-        result[k]=r
+        if not owned:result[k]=r
     return result
 
 
@@ -162,8 +185,11 @@ def effective(data,rows):
 def pending_count(data,items):
     folder=data/'U盘备份'
     p=folder/'传输记录.jsonl'
-    wait=folder/'待备份.json'
-    if p.is_file() and items:
+    # A previous waiting list does not include photos added since that run.
+    if not p.exists():
+        return len(items)
+    try:
         done=dict(json.loads(l) for l in p.read_text('utf8').splitlines() if l.strip())
         return sum(not x.get('sha256') or done.get(x['path'])!=x['sha256'] for x in items.values())
-    return len(json.loads(wait.read_text('utf8'))) if wait.exists() else None
+    except (OSError,ValueError,TypeError):
+        return None

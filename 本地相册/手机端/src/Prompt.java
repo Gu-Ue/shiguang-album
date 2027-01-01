@@ -168,6 +168,7 @@ final class Prompt extends AlertDialog.Builder {
  }
  @Override public AlertDialog create(){
   AlertDialog d=super.create();
+  d.setCanceledOnTouchOutside(true);
   Window window=d.getWindow();
   GradientDrawable card=Ui.panel(m,24);
   window.setBackgroundDrawable(new InsetDrawable(card,m.dp(10)));

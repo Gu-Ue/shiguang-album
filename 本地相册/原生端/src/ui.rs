@@ -20,7 +20,46 @@ pub(crate) fn menu_body<R>(u:&mut Ui, add:impl FnOnce(&mut Ui)->R)->R {
     u.spacing_mut().button_padding=vec2(12.,8.);
     u.spacing_mut().item_spacing=vec2(8.,7.);
     u.spacing_mut().interact_size.y=35.;
-    frost::lined(u,14.,14,add)
+    let frame=Frame::menu(u.style());
+    let radius=frame.corner_radius.nw.saturating_sub(frame.stroke.width.round() as u8);
+    frost::lined(u,frame.inner_margin.left as f32,radius,add)
+}
+
+pub(super) fn selection_menu_id()->Id {Id::new("photo selection actions")}
+
+// Capture the entire outside gesture on the popup layer. Closing on release alone
+// lets an underlying card handle that same click later in the frame.
+fn block_behind_menu(u:&mut Ui) {
+    u.memory_mut(|m|m.set_modal_layer(u.layer_id()));
+    u.interact(u.ctx().screen_rect(),u.id().with("dismiss"),Sense::click_and_drag());
+}
+
+// One popup per toolbar button. A tour keeps it open under the input-blocking guide.
+fn header_menu(button:&Response,teaching:bool,filter:bool,show:impl FnOnce(&mut Ui))->Option<Rect> {
+    let c=&button.ctx;
+    let id=button.id.with("header-menu");
+    if !teaching {
+        if button.clicked(){c.memory_mut(|m|m.toggle_popup(id));}
+        if !c.memory(|m|m.is_popup_open(id)){return None;}
+    }
+    let at=button.rect;
+    let right=at.center().x>c.screen_rect().center().x;
+    let (pivot,mut corner)=if right {(Align2::RIGHT_TOP,at.right_bottom())}else{(Align2::LEFT_TOP,at.left_bottom())};
+    if teaching && filter && !right {corner.x=corner.x.min((c.screen_rect().right()-822.).max(14.));}
+    let response=Area::new(id).order(if teaching{Order::Middle}else{Order::Foreground}).fade_in(false)
+        .movable(false).pivot(pivot).fixed_pos(corner+vec2(0.,5.))
+        .show(c,|u|{
+            if !teaching {block_behind_menu(u);}
+            if u.is_sizing_pass(){c.request_discard("measure toolbar menu");}
+            Frame::menu(u.style()).show(u,|u|menu_body(u,|u|{
+                if teaching {u.disable();}
+                show(u)
+            }));
+        }).response;
+    if !teaching && (c.input(|i|i.key_pressed(Key::Escape)) || response.clicked_elsewhere() && !button.clicked()){
+        c.memory_mut(|m|m.close_popup());
+    }
+    Some(response.rect)
 }
 
 fn slide_action(u:&mut Ui)->Response {
@@ -90,6 +129,31 @@ pub(crate) fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerRe
         add,
     )
 }
+// Same 24-unit outlines and theme hierarchy as the phone. Only interaction
+// paints a surface; the hit target stays fixed while the icon is at rest.
+fn draw_header_action(u:&Ui,b:&Response,icon:&str,primary:bool) {
+    let center=b.rect.center();
+    let hovered=b.hovered()||b.has_focus();
+    if hovered || b.is_pointer_button_down_on() {
+        let strength=if b.is_pointer_button_down_on(){0.18}else{0.10};
+        u.painter().circle_filled(center,17.,accent(u).gamma_multiply(strength));
+    }
+    let ink=if primary||hovered {accent(u)}else if frost::active(u){muted(u)}else{u.visuals().text_color()};
+    let drawn=crate::icons::draw(u.painter(),center,21.,ink,icon);
+    debug_assert!(drawn,"missing header icon: {icon}");
+}
+pub(crate) fn header_action(u:&mut Ui,icon:&str,tip:&str,primary:bool)->Response {
+    let (_,b)=u.allocate_exact_size(Vec2::splat(38.),Sense::click());
+    draw_header_action(u,&b,icon,primary);
+    b.widget_info(||WidgetInfo::labeled(WidgetType::Button,b.enabled(),tip));
+    b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
+}
+pub(crate) fn header_tool(u:&mut Ui,name:&str,tip:&str)->Response {
+    header_action(u,name,tip,false)
+}
+pub(crate) fn back_button(u:&mut Ui, destination:&str)->Response {
+    header_tool(u,"返回",destination)
+}
 pub(super) fn window_buttons(u:&mut Ui,maximized:bool) {
     u.spacing_mut().item_spacing.x=0.;
     u.spacing_mut().button_padding=vec2(3.,2.);
@@ -107,7 +171,7 @@ pub(super) fn window_buttons(u:&mut Ui,maximized:bool) {
 // Step to the next visible grid density, including at the slider limits.
 fn wheel_size(current:f32,delta:f32,albums:bool,width:f32)->f32 {
     if delta==0. {return current;}
-    let (gap,lo,hi)=if albums{(23.,125.,450.)}else{(10.,115.,320.)};
+    let (gap,lo,hi)=if albums{(23.,125.,450.)}else{(mosaic::GAP,115.,320.)};
     let cols=|v:f32| ((width+gap)/(v+gap)).floor().max(1.);
     let mut v=current;
     loop{
@@ -123,7 +187,7 @@ fn wheel_zooms_even_without_a_layout_and_at_last_column() {
     assert_eq!(wheel_size(315.,1.,false,240.),320.);
     assert_eq!(wheel_size(320.,1.,false,960.),320.);
     for w in [510.,915.,1240.] {
-        let cols=|v:f32| ((w+10.)/(v+10.)).floor();
+        let cols=|v:f32| ((w+mosaic::GAP)/(v+mosaic::GAP)).floor();
         let next=wheel_size(145.,1.,false,w);
         assert_eq!(cols(next),cols(145.)-1.);
         assert_eq!(cols(wheel_size(next,-1.,false,w)),cols(145.));
@@ -176,7 +240,7 @@ pub fn muted(ui: &Ui) -> Color32 {
     }
 }
 pub fn title(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).font(heading(23.)).strong());
+    ui.label(RichText::new(title).font(heading(20.)).strong());
 }
 // One outer contour for the texture, placeholder, privacy mask and pointer states.
 pub(crate) fn thumb_radius(r:Rect,face:bool)->u8 {
@@ -190,16 +254,21 @@ fn tile_thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Va
     if images.masked(key) { document_mask_at(ui,r,thumb_radius(r,face.is_some()));return; }
     let p = ui.painter();
     let round = thumb_radius(r,face.is_some());
-    p.rect_filled(r, round, ui.visuals().faint_bg_color);
+    if fit>0. {p.rect_filled(r, round, ui.visuals().faint_bg_color);}
     let path=images.resource("/thumb/",key);
     let pending=images.previews.active();
     let preview_key=pending.then(||Id::new(&path));
+    let trim=if fit==0. && face.is_none() {
+        images.mist.get(&path).map_or([0;4],|m|m.trim)
+    }else{[0;4]};
     if let Some((id, size)) = images.image(path) {
         let r = if fit>0. {
             Rect::from_center_size(r.center(),r.size()*(1.-fit)+size * (r.size()/size).min_elem()*fit)
         } else { r };
-        let mut crop = r.size() * (size / r.size()).min_elem();
-        let mut center = size * 0.5;
+        let [l,t,right,b]=trim.map(f32::from);
+        let content=size-vec2(l+right,t+b);
+        let mut crop = r.size() * (content / r.size()).min_elem();
+        let mut center = vec2(l,t)+content * 0.5;
         if let Some(b) = face.filter(|b| b[2].as_f64().unwrap_or(0.)>0. && b[3].as_f64().unwrap_or(0.)>0.) {
             let v = |i: usize| b[i].as_f64().unwrap_or(0.) as f32;
             let wh = vec2(v(2), v(3)) * size;
@@ -223,6 +292,7 @@ fn tile_thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Va
             }
         }
     } else if images.failed(&images.resource("/thumb/",key)) {
+        if fit==0. {p.rect_filled(r,round,ui.visuals().faint_bg_color);}
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -231,9 +301,14 @@ fn tile_thumb(ui: &Ui, images: &mut Images, key: &str, r: Rect, face: Option<&Va
             ui.visuals().weak_text_color(),
         );
     } else {
+        if fit==0. {p.rect_filled(r,round,ui.visuals().faint_bg_color);}
         let stamp=preview_key.unwrap_or_else(||Id::new(images.resource("/thumb/",key)));
         images.previews.draw(ui,r,stamp,false);
     }
+}
+fn return_highlight(u:&Ui,r:Rect,corner:u8) {
+    // Trace the exact texture perimeter, including its anti-aliased outer edge.
+    u.painter().rect_stroke(r,corner,Stroke::new(3_f32,accent(u)),StrokeKind::Middle);
 }
 fn count_label(u: &mut Ui, label: String) {
     let text = u.painter().layout_no_wrap(label, FontId::proportional(13.), muted(u));
@@ -243,6 +318,19 @@ fn count_label(u: &mut Ui, label: String) {
 pub(super) fn pick_rect(u:&Ui,id:Id,r:Rect,selected:bool)->Rect {
     let amount=motion::value(u.ctx(),id.with("pick inset"),selected as u8 as f32,0.155);
     r.shrink((r.size().min_elem()*0.046).min(10.)*amount)
+}
+fn preview_target(tile:Rect)->Rect{
+    let side=38_f32.min(tile.width()*0.48).min(tile.height()*0.55);
+    Rect::from_min_size(tile.right_top()-vec2(side,0.),Vec2::splat(side))
+}
+#[test]
+fn preview_target_does_not_steal_selection() {
+    for (w,h) in [(114.,72.),(180.,180.),(80.,105.)] {
+        let tile=Rect::from_min_size(pos2(34.,71.),vec2(w,h));
+        let hit=preview_target(tile);
+        assert!(tile.contains_rect(hit) && hit.contains(tile.right_top()-vec2(16.,-16.)));
+        assert!(!hit.contains(tile.center()) && !hit.contains(tile.min+Vec2::splat(19.)));
+    }
 }
 pub(super) fn pick_mark(u:&Ui,id:Id,r:Rect,corner:u8,selected:bool,picking:bool,frost:bool,aurora:bool){
     if selected {
@@ -346,7 +434,7 @@ fn folded_rail_releases_group_title_space() {
     assert_eq!(explore_height(1.)-NAV_TITLE_HEIGHT/2.,NAV_TITLE_HEIGHT/2.+NAV_GAP);
 }
 fn nav_height(height: f32) -> f32 {
-    // Keep the label at 16 points. Short windows scroll rather than compressing 15 rows.
+    // Short windows scroll instead of compressing the navigation rows.
     ((height - 222.) / 13. - NAV_GAP).clamp(35., 42.)
 }
 fn nav_space(height: f32, available: f32) -> f32 {
@@ -380,8 +468,7 @@ fn nav_divider(ui: &mut Ui, list: egui::scroll_area::ScrollAreaOutput<()>) {
     }
 }
 fn chip(aurora: bool, ui: &mut Ui, s: &str, active: bool) -> Response {
-    let (icon, label) = s.split_once("     ").unwrap_or(("", s));
-    nav_row(aurora, ui, icon, label, active, None)
+    nav_row(aurora, ui, s, active, None)
 }
 // Reference 07: a single moving surface behind the labels. Position is
 // local to the scrolling content. Hit targets never move with the paint.
@@ -440,6 +527,7 @@ impl NavDrag {
         Self{cursor,release:up,suppress_click:p.cancelled||p.dragging}
     }
     fn activate(&self,ui:&Ui,r:&Response)->bool {
+        if rail_visibility(r.rect,ui.clip_rect())==0. {return false;}
         let c=ui.ctx();
         if r.is_pointer_button_down_on() && c.input(|i|i.pointer.primary_pressed()){
             if let Some(origin)=c.input(|i|i.pointer.press_origin()){
@@ -528,7 +616,7 @@ fn sidebar_pointer_scrubs_only_after_press_and_commits_on_release(){
                 gesture.paint(u);
                 ScrollArea::vertical().show(u,|ui|{
                     for (i,label) in ["A","B","C"].iter().enumerate(){
-                        let r=nav_row(false,ui,"",label,false,None);
+                        let r=nav_row(false,ui,label,false,None);
                         rows[i]=r.rect;
                         if gesture.activate(ui,&r){assert!(out.1.is_none());out.1=Some(i);}
                     }
@@ -568,11 +656,65 @@ fn navigation_follows_crossed_rows_and_reverses_without_jump(){
     assert_eq!(back.at(2.),0.);
     assert_eq!(leg.at(2.),360.);
 }
-fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, count: Option<usize>) -> Response {
+// Fade the entire row at the scrolling edge before the outline itself gets cut.
+fn rail_visibility(row:Rect,clip:Rect)->f32 {
+    let room=(row.bottom().min(clip.bottom())-row.top().max(clip.top())).max(0.);
+    ((room-row.height()*0.5-10.)/6.).clamp(0.,1.)
+}
+#[test]
+fn clipped_rail_glyphs_do_not_leave_strokes(){
+    let row=Rect::from_min_size(Pos2::ZERO,vec2(190.,36.));
+    assert_eq!(rail_visibility(row,row),1.);
+    for n in [-1.,1.] {
+        assert_eq!(rail_visibility(row,row.translate(vec2(0.,n*12.))),0.);
+        assert!((0.1..0.9).contains(&rail_visibility(row,row.translate(vec2(0.,n*5.)))));
+    }
+}
+fn folder_rows(
+    ui: &mut Ui, aurora: bool, tree: &FolderTree, parent: &str, selected: &str,
+    depth: usize, picked: &mut Option<String>,
+) {
+    let Some(children) = tree.get(parent) else { return };
+    for (path, count) in children {
+        let key = Id::new(("sidebar folder", path));
+        let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        let branch = tree.contains_key(path);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space((depth.min(4) as f32 * 12.).min((ui.available_width() - 128.).max(0.)));
+            if branch {
+                let arrow = crate::icons::button(
+                    ui, if open { "向下" } else { "向右" },
+                    if open { "收起子目录" } else { "展开子目录" },
+                    vec2(24., nav_height(ui.ctx().screen_rect().height())), 16., muted(ui),
+                );
+                if arrow.clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_temp(key, open));
+                }
+            } else {
+                ui.add_space(24.);
+            }
+            let row = nav_row(aurora, ui, path, selected == path, Some(*count));
+            if row.clicked() { *picked = Some(path.clone()); }
+        });
+        if branch && open {
+            folder_rows(ui, aurora, tree, path, selected, depth + 1, picked);
+        }
+    }
+}
+
+fn nav_row(aurora: bool, ui: &mut Ui, label: &str, active: bool, count: Option<usize>) -> Response {
     let height = nav_height(ui.ctx().screen_rect().height());
     let sense=if count.is_some(){Sense::click()}else{Sense::click_and_drag()};
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
-    let p = ui.painter();
+    let mut painter=ui.painter().clone();
+    if resp.has_focus() && !ui.clip_rect().contains_rect(r) {
+        resp.scroll_to_me(Some(Align::Center));
+    }
+    let visibility=rail_visibility(r,ui.clip_rect());
+    painter.multiply_opacity(visibility);
+    let p=&painter;
     let id=ui.id().with("nav track");
     let top=r.top()-ui.max_rect().top();
     let scrub=ui.ctx().data(|d|d.get_temp::<Pos2>(Id::new("sidebar lens")));
@@ -580,6 +722,7 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
         d.insert_temp(id.with(label),top);
         d.get_temp::<f32>(id.with("current"))
     })}else{None};
+    if visibility==0. {return resp;}
     let k=pos.map_or(if active{1.}else{0.},|y|(1.-(top-y).abs()/(height+NAV_GAP)).max(0.));
     let selected=if aurora && pos.is_none(){
         if ui.visuals().dark_mode {Color32::WHITE} else {Color32::from_rgb(45,40,112)}
@@ -602,7 +745,7 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
         };
         aurora::capsule(p,r,palette);
         p.rect_stroke(r,16,Stroke::new(1_f32,Color32::from_rgb(118,126,208)),StrokeKind::Inside);
-        if r.width()>135. {aurora::spark(p,r.right_center()-vec2(15.,0.),5.,color.gamma_multiply(0.86));}
+        if count.is_none() && r.width()>135. {aurora::spark(p,r.right_center()-vec2(15.,0.),5.,color.gamma_multiply(0.86));}
     }else if active || resp.hovered() {
         p.rect_filled(
             r,
@@ -628,9 +771,9 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
                 FontId::proportional(13.),
                 if active { color } else { muted(ui) },
             );
-            let left = r.left() + 26.;
+            let left = r.left() + 6.;
             let mut job = egui::text::LayoutJob::simple_singleline(
-                label.to_owned(),
+                label.rsplit('/').next().unwrap_or(label).to_owned(),
                 if active { heading(15.) } else { FontId::proportional(15.) },
                 color,
             );
@@ -648,13 +791,8 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
     let shift=if scrub.is_some(){depth*1.38}else if pos.is_some(){k}else{0.};
     let reveal=((r.width()+22.-120.)/32.).clamp(0.,1.);
     let r=r.translate(vec2(6.*shift*reveal,0.));
-    text.text(
-        r.left_center() + vec2(23., 0.),
-        Align2::CENTER_CENTER,
-        icon,
-        FontId::proportional(18.-1.8*depth),
-        color,
-    );
+    let center=pos2(lerp(r.center().x..=r.left()+23.,reveal),r.center().y);
+    crate::icons::draw(&text,center,21.-1.5*depth,color,label);
     if reveal<=0. {
         return resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
     }
@@ -662,7 +800,7 @@ fn nav_row(aurora: bool, ui: &mut Ui, icon: &str, label: &str, active: bool, cou
         r.left_center() + vec2(46., 0.),
         Align2::LEFT_CENTER,
         label,
-        if active { heading(16.-depth) } else { FontId::proportional(16.-depth) },
+        if active { heading(15.-depth) } else { FontId::proportional(15.-depth) },
         color.gamma_multiply(reveal),
     );
     if reveal<1. {resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)}else{resp.on_hover_cursor(CursorIcon::PointingHand)}
@@ -694,12 +832,14 @@ impl App {
 
     pub(super) fn scroll_keys(u: &Ui, enabled: bool) {
         let c = u.ctx();
-        if !enabled || c.wants_keyboard_input()
-            || c.memory(|m| m.any_popup_open()) { return; }
+        if !enabled || keyboard_owned(c) || c.memory(|m| m.any_popup_open()) { return; }
+        let page=(u.clip_rect().height()-49.).max(108.);
         let dy = c.input_mut(|i| {
             if !i.modifiers.is_none() { return 0.; }
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) { -108. }
             else if i.consume_key(Modifiers::NONE, Key::ArrowUp) { 108. }
+            else if i.consume_key(Modifiers::NONE, Key::PageDown) { -page }
+            else if i.consume_key(Modifiers::NONE, Key::PageUp) { page }
             else { 0. }
         });
         if dy != 0. { u.scroll_with_delta(vec2(0., dy)); }
@@ -708,7 +848,7 @@ impl App {
     fn desktop_keys(&mut self,c:&Context) {
         if !self.ready || self.enhance.is_some() || self.tour!=0 || !self.dialog.kind.is_empty() || !self.busy.is_empty()
             || self.movie_full || self.sample || self.slides.is_some() || self.compare.is_some()
-            || self.mode==Assistant || c.wants_keyboard_input() || c.memory(|m|m.any_popup_open()) { return; }
+            || self.mode==Assistant || keyboard_owned(c) || c.memory(|m|m.any_popup_open()) { return; }
         let key=|k| shortcut(c,k,Modifiers::NONE);
         if self.mode==People && self.people_log && self.view.is_none() && key(Key::Escape) {
             c.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape));
@@ -718,13 +858,27 @@ impl App {
         let viewing=self.view.is_some();
         let list=self.photo_list();
         if !viewing {
+            if self.similar_source.is_some() && !self.selecting && !self.searching && key(Key::Escape) {
+                c.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape));
+                self.nav.return_source=true;
+                return;
+            }
             if key(Key::F1) { self.begin_guide(); return; }
             if ctrl(Key::F) && self.mode!=Trash && !self.work.grouped() {
-                motion::key_hint(c,"Ctrl + F");self.searching=true;
-                c.data_mut(|d|d.insert_temp(Id::new("focus search"),true));
+                motion::key_hint(c,"Ctrl + F");self.focus_search(c);
                 return;
             }
             if ctrl(Key::N) && self.page_visible("我的相册") { self.work_open("新建相册"); return; }
+            if self.mode==Trash {
+                if ctrl(Key::A) && !arr(&self.trash).is_empty(){self.trash_select_all();}
+                if key(Key::Escape){self.finish_selection();}
+                return;
+            }
+            if self.mode==Albums && self.selecting && key(Key::Escape) {
+                c.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape));
+                self.finish_selection();
+                return;
+            }
             if !list { self.collection_keys(c);return; }
             if key(Key::F5) { self.start_slides(); return; }
             if ctrl(Key::A) && !self.filtered.is_empty() { motion::key_hint(c,"Ctrl + A");self.select_filtered(); return; }
@@ -832,6 +986,17 @@ impl App {
                 });
             });
         }
+        // An interrupted hold owns this press until release. Otherwise the
+        // same press can immediately lift the tile again or toggle selection.
+        let (pressed,down,released,focused)=c.input(|i|(
+            i.pointer.primary_pressed(),i.pointer.primary_down(),i.pointer.primary_released(),i.focused
+        ));
+        if pressed || !down && !released {self.flights.cancelled_hold=false;}
+        if self.flights.lift.is_some() && (down || released) &&
+            (!focused || c.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape))) {
+            self.flights.lift=None;
+            self.flights.cancelled_hold=true;
+        }
         self.desktop_keys(c);
         if self.slides.is_some() {
             self.slides_view(c)
@@ -892,7 +1057,7 @@ impl App {
                         let settings=u.interact(gear,u.id().with("page visibility"),Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand).on_hover_text("页面显示");
                         if settings.hovered(){u.painter().rect_filled(gear,12,if self.frost {u.visuals().widgets.hovered.weak_bg_fill}else{accent(u).gamma_multiply(0.12)});}
-                        u.painter().text(gear.center(),Align2::CENTER_CENTER,"\u{e71c}",FontId::proportional(16.),muted(u));
+                        crate::icons::draw(u.painter(),gear.center(),18.,muted(u),"筛选");
                         if settings.clicked(){self.dialog("页面显示");}
                         let extra=["连接手机","使用教程"].iter().filter(|label|!self.page_visible(label)).count();
                         let h=nav_space(c.screen_rect().height(),u.available_height())
@@ -912,7 +1077,7 @@ impl App {
                                 let target=if !self.work.scope.is_empty(){Some(self.work.scope.as_str())}
                                 else if !self.album.is_empty(){Some("我的相册")}
                                 else if !self.folder.is_empty(){None}
-                                else{NAV.iter().find(|(m,_,_)|*m==self.mode).map(|(_,s,_)|*s)};
+                                else{NAV.iter().find(|(m,_)|*m==self.mode).map(|(_,s)|*s)};
                                 begin_navigation(ui,target.filter(|name|self.page_visible(name)),gesture);
                                 let mut first_explore=true;
                                 let mut explore_header=|ui:&mut Ui|{
@@ -928,7 +1093,7 @@ impl App {
                                     }
                                     ui.add_space(height);
                                 };
-                                for (m, t, i) in NAV {
+                                for (m, t) in NAV {
                                     if m==Trash{continue;}
                                     if !self.page_visible(t) {
                                         continue;
@@ -937,7 +1102,7 @@ impl App {
                                     let nav = chip(
                                         self.aurora,
                                         ui,
-                                        &format!("{i}     {t}"),
+                                        t,
                                         (self.mode == m
                                             && self.work.scope.is_empty()
                                             && self.folder.is_empty()
@@ -956,14 +1121,14 @@ impl App {
                                 }
                                 if self.page_visible("回收站"){
                                     explore_header(ui);
-                                    let r=nav_row(self.aurora,ui,"\u{e74d}","回收站",self.mode==Trash,None);
+                                    let r=nav_row(self.aurora,ui,"回收站",self.mode==Trash,None);
                                     self.mark("回收站",r.rect);
                                     if gesture.activate(ui,&r){self.go(Trash);}
                                 }
                                 if self.page_visible("重复与连拍"){
                                     explore_header(ui);
                                     let label="重复与连拍";
-                                    let r=nav_row(self.aurora,ui,"\u{e8c8}",label,self.work.scope==label,None);
+                                    let r=nav_row(self.aurora,ui,label,self.work.scope==label,None);
                                     self.mark(label,r.rect);
                                     if gesture.activate(ui,&r){self.work_open(label);}
                                     if self.work.reveal && self.work.scope==label || self.focus_rect==Some(r.rect) {
@@ -972,7 +1137,7 @@ impl App {
                                 }
                                 if self.page_visible("精选回忆"){
                                     explore_header(ui);
-                                    let r=nav_row(self.aurora,ui,"\u{e823}","精选回忆",self.work.scope=="精选回忆",None);
+                                    let r=nav_row(self.aurora,ui,"精选回忆",self.work.scope=="精选回忆",None);
                                     self.mark("精选回忆",r.rect);
                                     if gesture.activate(ui,&r){self.work_open("精选回忆");}
                                     if self.work.reveal && self.work.scope=="精选回忆" || self.focus_rect==Some(r.rect){
@@ -980,10 +1145,10 @@ impl App {
                                     }
                                 }
                                 let mut first_tool=true;
-                                for (label,icon) in [("资料库","\u{e8a5}"),("日期修复","\u{e787}")] {
+                                for label in ["资料库","日期修复"] {
                                     if !self.page_visible(label){continue;}
                                     if first_tool{first_tool=false;ui.add_space(if c.screen_rect().height()<600. {3.} else {10.});}
-                                    let r=nav_row(self.aurora,ui,icon,label,self.work.scope==label,None);
+                                    let r=nav_row(self.aurora,ui,label,self.work.scope==label,None);
                                     self.mark(label,r.rect);
                                     if gesture.activate(ui,&r){self.work_open(label);}
                                     let show=self.work.reveal && self.work.scope==label;
@@ -997,7 +1162,7 @@ impl App {
                                 let mut expanded =
                                     ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
                                 let fbutton =
-                                    chip(self.aurora,ui, "\u{e838}     文件夹", !expanded && !self.folder.is_empty());
+                                    chip(self.aurora,ui, "文件夹", !expanded && !self.folder.is_empty());
                                 let folders_clicked=gesture.activate(ui,&fbutton);
                                 if folders_clicked && width<150. {
                                     self.collapsed=false;
@@ -1011,15 +1176,10 @@ impl App {
                                     }
                                     ui.data_mut(|d| d.insert_temp(key, expanded));
                                 }
-                                if width>=150. {ui.painter().text(
-                                    fbutton.rect.right_center() - vec2(15., 0.),
-                                    Align2::CENTER_CENTER,
-                                    if expanded { "\u{e70e}" } else { "\u{e70d}" },
-                                    FontId::proportional(12.),
-                                    muted(ui),
-                                );
-                                }
-                                self.mark("文件夹", fbutton.rect);
+                                if width>=150. && rail_visibility(fbutton.rect,ui.clip_rect())>0. {
+                            crate::icons::draw(ui.painter(),fbutton.rect.right_center()-vec2(15.,0.),16.,muted(ui),if expanded{"向上"}else{"向下"});
+                        }
+                        self.mark("文件夹", fbutton.rect);
                                 if self.bench.is_some(){
                                     ui.ctx().data_mut(|d|d.insert_temp(Id::new("folder-visible"),ui.clip_rect().contains_rect(fbutton.rect)));
                                 }
@@ -1027,13 +1187,7 @@ impl App {
                                     fbutton.scroll_to_me(Some(Align::Center));
                                 }
                                 if expanded && width>=150. {
-                                    for (f, k) in &self.folders {
-                                        if nav_row(self.aurora,ui, "", f, &self.folder == f, Some(*k))
-                                            .clicked()
-                                        {
-                                            folder = Some(f.clone())
-                                        }
-                                    }
+                                    folder_rows(ui, self.aurora, &self.folders, "", &self.folder, 0, &mut folder);
                                 }
                                 if let Some(f) = folder {
                                     self.go(All);
@@ -1045,13 +1199,9 @@ impl App {
                             u.ctx().data_mut(|d|d.insert_temp(Id::new("side-scroll"), (list.state.offset.y,list.content_size.y-list.inner_rect.height())));
                         }
                         nav_divider(u, list);
-                        for (name, ic) in [
-                            ("连接手机", "\u{e8ea}"),
-                            ("相册管理", "\u{e713}"),
-                            ("使用教程", "\u{e897}"),
-                        ] {
-                            if !self.page_visible(name){continue;}
-                            let btn = chip(self.aurora,u, &format!("{ic}     {name}"), false);
+                        for name in ["连接手机","相册管理","使用教程"] {
+                        if !self.page_visible(name){continue;}
+                            let btn = chip(self.aurora,u, name, false);
                             if name=="使用教程" && self.bench.is_some(){
                                 u.ctx().data_mut(|d|d.insert_temp(Id::new("help-rect"),btn.rect));
                             }
@@ -1062,9 +1212,7 @@ impl App {
                                     c.request_repaint()
                                 } else {
                                     self.dialog(name);
-                                    if name == "连接手机" {
-                                        self.phone_cmd("status")
-                                    }
+
                                 }
                             }
                         }
@@ -1099,9 +1247,9 @@ impl App {
                         }
                     });
             }
-            if self.mode==People && self.tour==0 {
-                self.people_sidebar(c);
-            }
+            // The toolbar toggle is outside the drawer. Apply outside dismissal
+            // after the button handles the same click so it cannot reopen it.
+            let dismiss_log=self.mode==People && self.tour==0 && self.people_sidebar(c);
             let people_shelf=self.mode==People && self.person.is_empty() && self.picking_people;
             if (people_shelf || self.selecting) && self.ready && self.mode!=Assistant && !self.work.grouped() {
                 let view=c.available_rect().shrink2(vec2(22.,24.));
@@ -1109,7 +1257,7 @@ impl App {
                     .pivot(Align2::CENTER_BOTTOM).fixed_pos(view.center_bottom()).constrain_to(view)
                     .default_width(view.width()).show(c,|u|{
             u.set_max_width(view.width());
-            let t=motion::appear(u.ctx(),Id::new("selection rise"),0.18);
+            let t=if self.tour!=0 {1.}else{motion::appear(u.ctx(),Id::new("selection rise"),0.18)};
             let layer=u.layer_id();
             let start=(t<1.).then(||u.ctx().graphics_mut(|g|g.entry(layer).next_idx()));
             let compact=view.width()<865.;
@@ -1120,7 +1268,7 @@ impl App {
                 else if dark {Color32::from_rgba_unmultiplied(24,31,39,164)}
                 else {Color32::from_rgba_unmultiplied(248,252,255,179)};
             let row=Frame::new().fill(if people_shelf && !self.frost {tint.lerp_to_gamma(u.visuals().window_fill.to_opaque(),0.68)}else{tint})
-                .shadow(egui::epaint::Shadow{offset:[0,4],blur:16,spread:1,color:Color32::from_black_alpha(46)})
+                .shadow(egui::epaint::Shadow{offset:[0,0],blur:16,spread:1,color:Color32::from_black_alpha(46)})
                 .stroke(Stroke::new(1_f32,Color32::WHITE.gamma_multiply(0.32)))
                 .corner_radius(23).inner_margin(Margin::symmetric(14,10)).show(u,|u|{
                 u.horizontal_wrapped(|ui| {
@@ -1129,6 +1277,7 @@ impl App {
 
                 ui.spacing_mut().item_spacing.x = if compact { 5. } else { 8. };
                 ui.spacing_mut().button_padding = vec2(if compact { 10. } else { 12. }, 8.);
+                if self.mode==Trash {self.trash_shelf(ui);return;}
                 if people_shelf {
                                 self.people_toolbar(ui);
                                 return;
@@ -1142,14 +1291,21 @@ impl App {
                 let free = !ui.ctx().wants_keyboard_input() && self.dialog.kind.is_empty()
                     && self.tour == 0 && !ui.ctx().memory(|m| m.any_popup_open());
                 let icon=|ui:&mut Ui,glyph:&str,tip:&str|{
-                    let response=ui.add_sized([40.,36.],Button::new(RichText::new(glyph).size(18.)).corner_radius(12));
-                    response.widget_info(||WidgetInfo::labeled(WidgetType::Button,ui.is_enabled(),tip));
-                    response.on_hover_text(tip)
-                };
-                if icon(ui,"\u{eb9f}","加入相册").clicked(){self.work_open("加入相册");}
+                            let ink=if glyph=="已收藏"{Color32::from_rgb(252,107,125)}else{ui.visuals().text_color()};
+                            crate::icons::button(ui,glyph,tip,vec2(40.,36.),20.,ink)
+                        };
+                        let correction=if self.mode==Docs {Some("移出证件")} else if self.selection.iter().all(|id|
+                    self.index.get(id).is_some_and(|&i| document_action(self.docs.contains(id),&self.photos[i].notes)==Some("恢复证件"))
+                ){Some("恢复证件")}else{None};
+                if let Some(label)=correction {
+                    if ui.add_enabled(self.busy.is_empty(),Button::new(label)).clicked(){self.dialog(label);}
+                }
+                let add_book=icon(ui,"新建相册","加入相册");
+                self.mark("加入入口",add_book.rect);
+                if add_book.clicked(){self.work_open("加入相册");}
                 let saved=self.selection.iter().all(|k|self.favorites.contains(k));
                 let heart=ui.add_enabled_ui(self.busy.is_empty(),|u|{
-                    if saved {icon(u,"\u{eb52}","取消收藏  F")}else{icon(u,"\u{eb51}","收藏  F")}
+                    if saved {icon(u,"已收藏","取消收藏  F")}else{icon(u,"个人收藏","收藏  F")}
                 }).inner;
                 if heart.clicked() || (free && ui.input(|i|i.key_pressed(Key::F)&&i.modifiers.is_none())){
                     self.toggle_favorites(self.selection.iter().cloned().collect(),true);
@@ -1158,28 +1314,53 @@ impl App {
                     .filter(|p|!p.video);
                 let has_photo=photos.clone().next().is_some();
                 if photos.filter(|p|!p.version.is_empty()).take(2).count()==2{
-                    let compare=icon(ui,"\u{e8c8}","并排比较照片  C");
+                    let compare=icon(ui,"对比","并排比较照片  C");
                     self.mark("并排比较",compare.rect);
                     if compare.clicked() || (free && ui.input(|i|i.key_pressed(Key::C)&&i.modifiers.is_none())){
                         self.start_compare();
                     }
                 }
-                if icon(ui,"\u{e898}","导出").clicked(){self.work_open("导出");}
-                ui.menu_button(RichText::new("\u{e712}").size(18.),|u|menu_body(u,|u|{
-                    if u.button("全选").clicked(){u.close_menu();self.select_filtered();}
-                    if u.button("清空选择").clicked(){u.close_menu();self.anchor_pick=None;self.selection.clear();}
-                    for label in ["标签与备注","改日期"]{
-                        if u.button(label).clicked(){u.close_menu();self.work_open(label);}
-                    }
-                    if has_photo && self.page_visible("AI 助手") && u.button("用助手挑选照片")
-                        .on_hover_text("仅带入选中的照片，跳过视频").clicked(){
-                        u.close_menu();self.assistant_scope(true);
-                    }
-                    self.tools(u,true);
-                })).response.on_hover_text("更多操作");
+                if icon(ui,"整本导出","导出").clicked(){self.work_open("导出");}
+                let more=ui.add(Button::new("").min_size(vec2(40.,36.)).frame(false));
+                #[cfg(test)]
+                c.data_mut(|d|d.insert_temp(Id::new("test selection anchor"),more.rect));
+                let id=selection_menu_id();
+                // The menu belongs to this selection, never to the next shelf or a tutorial.
+                if self.tour==0 && more.clicked(){c.memory_mut(|m|m.toggle_popup(id));}
+                let opened=self.tour==0 && c.memory(|m|m.is_popup_open(id));
+                draw_header_action(ui,&more,"更多",opened);
+                more.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,"更多操作"));
+                if opened {
+                    // Position above the anchor, including on the first measurement frame.
+                    let mut room=c.screen_rect().shrink(6.);
+                    room.max.y=more.rect.top()-8.;
+                    let menu=Area::new(id).order(Order::Foreground).movable(false)
+                        .pivot(Align2::RIGHT_BOTTOM).fixed_pos(more.rect.right_top()-vec2(0.,8.))
+                        .constrain_to(room).show(c,|u|{
+                            block_behind_menu(u);
+                            if u.is_sizing_pass(){c.request_discard("measure selection actions");}
+                            Frame::menu(u.style()).show(u,|u|menu_body(u,|u|{
+                                let close=||c.memory_mut(|m|m.close_popup());
+                                if u.button("全选").clicked(){close();self.select_filtered();}
+                                if u.button("清空选择").clicked(){close();self.anchor_pick=None;self.selection.clear();}
+                                for label in ["标签与备注","改日期"]{
+                                    if u.button(label).clicked(){close();self.work_open(label);}
+                                }
+                                if self.page_visible("AI 助手") && u.add_enabled(has_photo, Button::new("用助手挑选照片"))
+                                    .on_disabled_hover_text("请至少选一张照片，视频不参与选片")
+                                    .on_hover_text("仅带入选中的照片，跳过视频").clicked(){
+                                    close();self.assistant_scope(true);
+                                }
+                                self.tools(u);
+                            }));
+                        }).response;
+                    if !more.clicked() && menu.clicked_elsewhere(){c.memory_mut(|m|m.close_popup());}
+                }
+                more.on_hover_text("更多操作");
             });
             });
             c.data_mut(|d|d.insert_temp(Id::new("glass shelf"),row.response.rect));
+            reserve_notice_space(c,row.response.rect.top());
             if let Some(first)=start {
                 let raw=1.-(1.-t).sqrt();
                 let shift=emath::TSTransform::from_translation(vec2(0.,(1.-motion::pop(raw))*65.));
@@ -1216,7 +1397,7 @@ impl App {
                         self.picking_people && self.tour==0 && self.busy.is_empty()
                             && self.dialog.kind.is_empty() && !ui.ctx().memory(|m|m.any_popup_open())
                     } else {
-                        (self.mode==Albums || self.photo_list()) && self.can_deselect(ui)
+                        (matches!(self.mode,Albums|Trash) || self.photo_list()) && self.can_deselect(ui)
                     };
                     if self.ready && ready_to_clear && ui.interact(ui.clip_rect(),ui.id().with("pane-blank"),Sense::click()).clicked() {
                         if people_cards {
@@ -1229,11 +1410,18 @@ impl App {
                     self.header(ui);
                     if !self.ready {
                         ui.spinner();
-                        ui.label("正在连接本机图库…");
+                        if self.connecting_since.elapsed() < Duration::from_secs(5) {
+                            ui.label("正在连接本机图库…");
+                        } else if self.connection_failed {
+                            ui.label("暂时无法连接本机图库，正在自动重试");
+                            ui.weak("如果长时间没有恢复，请检查相册后台能否启动。");
+                        } else {
+                            ui.label("正在读取本机图库，请稍候…");
+                        }
                         return;
                     }
                     // Register on the whole pane, outside virtual rows (including the empty tail).
-                    if (self.mode == Albums || self.photo_list()) && self.can_deselect(ui)
+                    if (matches!(self.mode,Albums|Trash) || self.photo_list()) && self.can_deselect(ui)
                         && blank_clicked(ui, ui.available_rect_before_wrap()) {
                         self.finish_selection();
                     }
@@ -1259,6 +1447,7 @@ impl App {
                         }
                     }
                 });
+            if dismiss_log {self.people_log=false;c.request_repaint();}
         }
         self.history_keys(c);
         self.panels(c);
@@ -1377,7 +1566,7 @@ impl App {
                 c.request_repaint_after(if motion::enabled(){Duration::from_millis(100)}else{Duration::from_secs(7)-age});
                 let t=motion::appear(c,Id::new("undo person"),0.21);
                 Area::new(Id::new("undo person card")).order(Order::Foreground).movable(false)
-                 .anchor(Align2::CENTER_BOTTOM,vec2(0.,-30.+(1.-t)*18.)).show(c,|u|{
+                 .anchor(Align2::CENTER_BOTTOM,vec2(0.,notice_offset(c,30.,t))).show(c,|u|{
                     Frame::popup(u.style()).corner_radius(17).inner_margin(11).show(u,|u|{u.horizontal(|u|{
                         let (arc,_)=u.allocate_exact_size(Vec2::splat(28.),Sense::hover());
                         motion::ring(u.painter(),arc.center(),11.,1.-age.as_secs_f32()/7.,accent(u));
@@ -1390,7 +1579,7 @@ impl App {
                             self.undo_person=None;
                             self.post("person-correct",json!({"revision":revision,"undo":true}));
                         }
-                        if u.button("×").clicked(){self.undo_person=None;}
+                        if crate::icons::close(u,"关闭提示",28.).clicked(){self.undo_person=None;}
                     });});
                 });
             }
@@ -1398,7 +1587,7 @@ impl App {
         // The heart reflects the acknowledged state. Do not mount a generic
         // progress popup for a single favourite toggle in the viewer.
         let inline_heart=self.view.is_some() && self.busy=="favorites";
-        if self.tour == 0 && !inline_heart && (self.until > Instant::now() || !self.busy.is_empty()) {
+        if self.tour == 0 && !inline_heart && !c.memory(|m|m.is_popup_open(selection_menu_id())) && (self.until > Instant::now() || !self.busy.is_empty()) {
             let inset=notice_inset(c);
             Area::new("notice".into())
                 .order(Order::Tooltip)
@@ -1415,11 +1604,23 @@ impl App {
                                 u.label("正在处理…");
                             });
                         } else {
-                            notice_body(u,&self.msg,width,limit);
+                            // Keep notices selectable. Dismiss them without clicking the photo underneath.
+                            u.horizontal(|u| {
+                                u.spacing_mut().item_spacing.x=8.;
+                                notice_body(u,&self.msg,width-34.,limit);
+                                if crate::icons::close(u,"关闭提示",26.).clicked() {
+                                    self.until=Instant::now();
+                                }
+                            });
                         }
                     }));
                 });
         }
+    }
+    pub(super) fn focus_search(&mut self,c:&Context){
+        self.searching=true;
+        c.data_mut(|d|d.insert_temp(Id::new("focus search"),true));
+        c.request_repaint();
     }
     fn close_search(&mut self,c:&Context){
         self.searching=false;
@@ -1427,11 +1628,84 @@ impl App {
         if !self.search.is_empty(){self.search.clear();self.rebuild();}
         c.request_repaint();
     }
+    // Keep the title row and the first visible photo stationary while searching.
+    fn search_filters(&mut self,u:&mut Ui) {
+        let active=filter_terms(&self.search);
+        let hint=if active.is_empty(){"筛选".to_owned()}else{format!("筛选（{}）",active.len())};
+        let button=header_action(u,"筛选",&hint,!active.is_empty());
+        let teaching=matches!(self.tour,5|7) && !self.guide_menu;
+        let mut change=None;
+        let popup=header_menu(&button,teaching,true,|u|{
+            u.set_width((u.ctx().screen_rect().width()-56.).clamp(224.,388.));
+            u.spacing_mut().item_spacing=vec2(8.,9.);
+            u.spacing_mut().button_padding=vec2(12.,8.);
+            for (group,words) in [
+                ("类型",&["仅照片","仅视频","仅截屏"][..]),
+                ("日期",&["往年今日","今天","昨天","近7天","近30天"][..]),
+                ("更多",&["已收藏","未收藏","有地点","大文件"][..]),
+            ]{
+                if group=="类型" && self.mode==Videos {continue;}
+                u.label(RichText::new(group).color(muted(u)).size(13.));
+                u.horizontal_wrapped(|u|{
+                    for &word in words{
+                        if self.mode==Favorites && filter_group(word)==2 {continue;}
+                        let selected=active.iter().any(|x|x==word);
+                        let button=filter_chip(u,word,selected);
+                        if teaching && self.tour==5 && word=="往年今日" {
+                            u.painter().rect_stroke(button.rect.expand(2.),12,Stroke::new(1.5_f32,accent(u)),StrokeKind::Outside);
+                        }
+                        if button.on_hover_text(match word{
+                            "大文件"=>"文件大小至少 10 MB",
+                            "仅截屏"=>"按截屏文件名和相册名识别",
+                            "近7天"|"近30天"=>"含今天，也可直接输入 2025-07-01..2025-07-15",
+                            _=>"再次点击可取消",
+                        }).clicked(){change=Some(word.to_string());}
+                    }
+                });
+            }
+
+            u.horizontal_wrapped(|u|{
+                for word in &active{
+                    if filter_chip(u,&format!("{word}   ×"),true).on_hover_text("移除此条件").clicked(){change=Some(word.clone());}
+                }
+
+                let save=u.add(Button::new(crate::icons::caption(u,"保存智能相册",muted(u))).corner_radius(12));
+                    crate::icons::draw(u.painter(),save.rect.left_center()+vec2(20.,0.),16.,muted(u),"保存");
+                    if teaching && self.tour==7 {
+                        u.painter().rect_stroke(save.rect.expand(2.),12,Stroke::new(1.5_f32,accent(u)),StrokeKind::Outside);
+                    }
+                    if save.clicked(){u.ctx().memory_mut(|m|m.close_popup());self.dialog("保存智能相册");}
+                if u.add_enabled(!self.search.is_empty(),Button::new(RichText::new("清除条件").color(muted(u))).corner_radius(12)).clicked(){
+                    self.search.clear();self.rebuild();
+                }
+
+            });
+        });
+        // Keep the whole menu visible, including the conditions above Save.
+        self.mark("往年今日",popup.unwrap_or(button.rect));
+        self.mark("组合筛选",popup.unwrap_or(button.rect));
+        if let Some(word)=change{
+            let before:Vec<_>=self.flow.visible().iter().filter_map(|&(j,r)|Some((*self.filtered.get(j)?,r))).collect();
+            self.search=toggle_filter(&self.search,&word);
+            self.rebuild();
+            if motion::enabled() && !before.is_empty(){
+                let keep:HashSet<_>=self.filtered.iter().copied().collect();
+                let old=before.into_iter().filter(|(i,_)|!keep.contains(i)).map(|(i,r)|(self.photos[i].id.clone(),r)).collect();
+                self.filter_fade=Some((Instant::now(),old));
+            }
+        }
+    }
+
     fn header(&mut self, u: &mut Ui) {
+        let menu_was_open=u.ctx().memory(|m|m.any_popup_open());
         let list = self.photo_list();
+        let yielding=list && self.tour==0 && !self.searching && !self.selecting && self.layout.top>1.
+            && self.layout.pace.compact(u.input(|i|i.time));
+        if yielding {u.ctx().request_repaint_after(self.layout.pace.remaining(u.input(|i|i.time)));}
+        let compact=motion::value(u.ctx(),Id::new("fast grid scroll"),yielding as u8 as f32,0.20);
         let mut inline_search=None;
         let mut search_text=if list && self.searching {search_words(&self.search)}else{self.search.clone()};
-        let reveal=motion::value(u.ctx(),Id::new(("search slide",self.mode as usize)),self.searching as u8 as f32,0.20);
+        let reveal=if self.tour>0 {self.searching as u8 as f32}else{motion::value(u.ctx(),Id::new(("search slide",self.mode as usize)),self.searching as u8 as f32,0.20)};
         let name = if !self.work.scope.is_empty() {
             self.work.scope.clone()
         } else if !self.person.is_empty() {
@@ -1450,16 +1724,25 @@ impl App {
         } else {
             NAV.iter().find(|x| x.0 == self.mode).unwrap().1.to_owned()
         };
-        toolbar(u, |u| {
-            if !self.album.is_empty() && u.button("‹ 返回我的相册").clicked() {
+        let album_kind=self.scope_album();
+        let is_album=album_kind.is_some();
+        u.allocate_ui_with_layout(vec2(u.available_width(),38.),Layout::left_to_right(Align::Center),|u| {
+            if self.similar_source.is_some() && !self.selecting && back_button(u,"返回原图  Esc").clicked() {
+                self.nav.return_source=true;
+            }
+            if is_album && back_button(u,"返回我的相册").clicked() {
+                let back=self.flights.book.as_ref().filter(|(key,..)|*key==self.album).cloned();
                 self.go(Albums);
-                self.layout.jump = None;
+                self.layout.jump=back.as_ref().map(|b|b.2);
+                if let Some((key,r,y,_,_))=back{self.flights.book=Some((key,r,y,Instant::now(),true));}
                 return;
             }
-            if !self.person.is_empty() && u.button("‹").clicked() {
+            if !self.person.is_empty() && back_button(u,"返回人物").clicked() {
                 self.go(People)
             }
-            let count = if self.mode==Trash {Some(format!("{} 项",arr(&self.trash).len()))} else if list {
+            let count = if self.mode==Trash {self.trash.as_array().map(|items|format!("{} 项",items.len()))} else if self.mode==Visual && list {
+                Some(format!("共 {} 项",self.filtered.len()))
+            } else if list {
                 Some(format!("{} 项", self.filtered.len()))
             } else if self.mode == Albums && self.search.is_empty() {
                 Some(format!("{} 个文件夹", self.album_cards.len()))
@@ -1468,57 +1751,40 @@ impl App {
             };
             let gap = u.spacing().item_spacing.x;
             let badge = count.as_ref().map_or(0., |s| {
-                u.painter().layout_no_wrap(s.clone(), FontId::proportional(13.), muted(u)).size().x
+                u.painter().layout_no_wrap(s.clone(), if self.mode==Visual {heading(15.)} else {FontId::proportional(13.)}, muted(u)).size().x
                     + 18. + gap
             });
-            if u.available_width()>636. && (!self.work.scope.is_empty() || self.mode!=All) {
-                crate::panels::badge(u,&name,self.aurora,false);
-            }
-            // Preserve search, view and selection even for long mixed-script album names.
             let people_home=self.mode==People && self.person.is_empty();
-            let actions = if list || self.mode == Albums || people_home { 244. } else { 172. };
-            let font = heading(if u.available_width() > 880. { 28. } else { 23. });
-            let width = u.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE)
-                .size().x.ceil().min((u.available_width() - actions - badge - gap).max(50.));
-            u.add_sized(
-                [width, 38.],
-                Label::new(RichText::new(&name).font(font).strong()).truncate().halign(Align::Min),
-            ).on_hover_text(name);
-            if let Some(s) = count {
-                count_label(u, s);
+            let show_export=is_album && !self.selecting && !self.searching && reveal==0. && u.available_width()>438.;
+            let trash_pick=self.mode==Trash && self.selecting;
+            let name=if trash_pick{format!("已选 {} 项",self.selection.len())}else{name};
+            let slots=if self.mode==Trash{2.}else if people_home||self.mode==Albums||matches!(self.mode,Videos|Docs){3.}
+                else if list{if show_export{5.}else{4.}}else{3.};
+            let editing=self.searching || reveal>0.;
+            let actions=if editing && (list || self.mode==Albums || people_home) {
+                (if list {3.}else{2.})*(38.+gap)+175.
+            }else{slots*(38.+gap)};
+            let count=count.filter(|_|!trash_pick && u.available_width()>actions+badge+145.);
+            let badge=if count.is_some(){badge}else{0.};
+            let font=heading(23.-3.*compact);
+            let width=u.painter().layout_no_wrap(name.clone(),font.clone(),Color32::WHITE)
+                .size().x.ceil().min((u.available_width()-actions-badge-gap).max(50.));
+            u.add_sized([width,38.],Label::new(RichText::new(&name).font(font).strong())
+                .truncate().halign(Align::Min)).on_hover_text(name);
+            if let Some(s)=count {
+                if self.mode==Visual {
+                    u.label(RichText::new(s).font(heading(15.)).color(muted(u)));
+                } else { count_label(u,s); }
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                if list || self.mode == Albums || people_home {
+                if list || matches!(self.mode,Albums|Trash) || people_home {
                     let choosing=if people_home {self.picking_people}else{self.selecting};
-                    let sel = if self.aurora {
-                        let (r,b)=u.allocate_exact_size(vec2(70.,38.),Sense::click());
-                        let colors=if b.is_pointer_button_down_on(){
-                            [Color32::from_rgb(14,83,150),Color32::from_rgb(49,52,170),Color32::from_rgb(117,44,163)]
-                        }else{
-                            [Color32::from_rgb(5,114,184),Color32::from_rgb(70,75,214),Color32::from_rgb(147,55,204)]
-                        };
-                        aurora::capsule(u.painter(),r,colors);
-                        u.painter().rect_stroke(r,19,Stroke::new(1_f32,Color32::from_rgb(171,170,249)),StrokeKind::Inside);
-                        u.painter().text(r.center(),Align2::CENTER_CENTER,if choosing{"完成"}else{"选择"},heading(16.),Color32::WHITE);
-                        b.on_hover_cursor(CursorIcon::PointingHand)
-                    }else{u.add(
-                        Button::new(
-                            RichText::new(if choosing { "完成" } else { "选择" }).color(
-                                if u.visuals().dark_mode {
-                                    if self.frost {Color32::from_rgb(33,32,35)}else{Color32::from_rgb(10, 43, 32)}
-                                } else {
-                                    Color32::WHITE
-                                },
-                            ),
-                        )
-                        .fill(accent(u))
-                        .min_size(vec2(70., 41.)).corner_radius(21),
-                    )};
-                    self.mark("选择", sel.rect);
-                    if sel.hovered() {
-                        glow(u, sel.rect, 1., if self.aurora {19}else{21})
-                    }
-                    if sel.clicked() && people_home {
+                    let create=self.mode==Albums && !choosing;
+                    let (icon,tip)=if choosing{("完成","完成选择")}else if create{("新建相册","新建相册")}
+                        else if people_home{("选择","选择人物")}else{("选择","选择项目")};
+                    let sel=header_action(u,icon,tip,true);
+                    self.mark(if create{"新建相册"}else{"选择"},sel.rect);
+                    if sel.clicked() && create {self.work_open("新建相册");} else if sel.clicked() && people_home {
                         self.picking_people=!self.picking_people;
                         self.picked_people.clear();
                     } else if sel.clicked() {
@@ -1527,17 +1793,42 @@ impl App {
                         self.selection.clear()
                     }
                 }
-                let chip_fill=if self.frost {if u.visuals().dark_mode {Color32::WHITE.gamma_multiply(0.075)}else{Color32::WHITE.gamma_multiply(0.31)}}else{u.visuals().widgets.inactive.weak_bg_fill};
-                if u.available_width()>410. {u.spacing_mut().button_padding=vec2(12.,9.);}
-                let chip_shape=u.painter().add(Shape::Noop);
-                let chip_active=u.painter().add(Shape::Noop);
-                let menu = egui::menu::menu_custom_button(u,Button::new("\u{e9e9}  视图")
-                    .min_size(vec2(74.,38.)).frame(false).corner_radius(19), |ui| menu_body(ui,|ui| {
-                    ui.multiply_opacity(motion::enter(ui.ctx(),Id::new("display motion")));
+                if trash_pick {
+                    let all=!self.selection.is_empty() && self.selection.len()==arr(&self.trash).len();
+                    let action=if all{"取消全选"}else{"全选"};
+                    if header_tool(u,action,action).clicked(){
+                        if all{self.selection.clear();}else{self.trash_select_all();}
+                    }
+                    return;
+                }
+                let step=self.tour;
+                let teaching=matches!(step,19|21)&&!self.guide_menu;
+                let display=|ui:&mut Ui|{
+                    if !teaching {ui.multiply_opacity(motion::enter(ui.ctx(),Id::new("display motion")));}
                     ui.set_width(if list && self.layout_scope().is_some() {368.} else {312.});
                     let height=ui.ctx().screen_rect().height();
                     let mut options=|ui: &mut Ui| {
                         ui.spacing_mut().item_spacing.y = if height<785. { 6. } else { 9. };
+                        if self.mode==Trash {
+                            ui.label("移入时间");
+                            if let Some(i)=segments(ui,&["最近优先","最早优先"],self.trash_oldest as usize){
+                                if (i==1)!=self.trash_oldest {
+                                    self.trash_oldest=i==1;
+                                    if let Some(rows)=self.trash.as_array_mut(){rows.reverse();}
+                                }
+                            }
+                        }
+                        if self.mode==Albums && !self.selecting && ui.button("选择相册").clicked(){
+                            ui.memory_mut(|m|m.close_popup());self.selecting=true;self.selection.clear();
+                        }
+                        if is_album && !self.selecting && !show_export && ui.button("整本导出").clicked(){
+                            ui.memory_mut(|m|m.close_popup()); self.album_export();
+                        }
+                        if album_kind==Some("smart") && ui.button("编辑规则").clicked(){
+                            ui.memory_mut(|m|m.close_popup());self.dialog("保存智能相册");
+                            self.dialog.text=self.work.scope.clone();
+                            self.dialog.extra=st(&self.work.rule["query"]);
+                        }
                         if ui.add(option_switch(&mut self.images.mask_docs,"遮挡疑似证件缩略图",false)).changed(){
                             self.save_settings();ui.ctx().request_repaint();
                         }
@@ -1545,7 +1836,7 @@ impl App {
                         if list {
                             if !matches!(self.mode, Videos | Docs) {
                                 if slide_action(ui).clicked() {
-                                    ui.close_menu();
+                                    ui.memory_mut(|m|m.close_popup());
                                     self.start_slides();
                                 }
                                 ui.add_space(if height<785. {1.} else {4.});
@@ -1620,26 +1911,38 @@ impl App {
                                     }
                                 })
                                 .response;
-                            if ui.rect_contains_pointer(resp.rect) {
+                            if !teaching && ui.rect_contains_pointer(resp.rect) {
                                 self.wheel(ui, false)
                             }
                         }
                     };
                     if height<710. {
                         let room=(height-145.).max(120.);
-                        ScrollArea::vertical().min_scrolled_height(room).max_height(room)
-                            .auto_shrink([false,true]).show(ui, options);
+                        let scroll=ScrollArea::vertical().min_scrolled_height(room).max_height(room);
+                        // Follow the measured bottom. A forced offset past the last row
+                        // can clip every widget before the end-of-pass clamp.
+                        let scroll=if teaching {scroll.id_salt(("guide view",step)).stick_to_bottom(step==21)}else{scroll};
+                        scroll.auto_shrink([false,true]).show(ui,options);
                     } else {
                         options(ui);
                     }
-                }));
-                self.mark("视图", menu.response.rect);
+                };
+                let menu = u.add(Button::new("").min_size(Vec2::splat(38.)).frame(false).fill(Color32::TRANSPARENT).stroke(Stroke::NONE));
+                let popup=header_menu(&menu,teaching,false,display);
+                self.mark("视图",popup.unwrap_or(menu.rect));
+                let tool=if self.mode==Albums{"更多"}else{"视图"};
+                let hint=if self.mode==Albums{"更多与视图"}else{tool};
+                menu.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,hint));
+                menu.clone().on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint);
+                draw_header_action(u,&menu,tool,popup.is_some());
                 if self.mode != Trash {
-                    let wide=u.available_width()>205.;
-                    let search=if (self.searching||reveal>0.) && u.available_width()>=222. {
+                    let search=if editing {
                         let t=reveal;
-                        let max=(u.available_width()-10.).min(367.);
-                        let (box_rect,_)=u.allocate_exact_size(vec2(lerp(83.0..=max,t),38.),Sense::hover());
+                        let reserve=if list {38.+u.spacing().item_spacing.x}else{0.};
+                        let max=(u.available_width()-reserve-4.).clamp(88.,367.);
+                        let (box_rect,_)=u.allocate_exact_size(vec2(lerp(38.0..=max,t),38.),Sense::hover());
+                        let tint=u.visuals().window_fill.to_opaque().lerp_to_gamma(accent(u),0.09).gamma_multiply(t);
+                        u.painter().rect_filled(box_rect.shrink(1.),18,tint);
                         let mut input=u.new_child(UiBuilder::new().max_rect(box_rect).layout(Layout::left_to_right(Align::Center)));
                         input.set_clip_rect(u.clip_rect().intersect(box_rect));
                         if !self.searching {input.disable();}
@@ -1647,183 +1950,113 @@ impl App {
                         input.spacing_mut().item_spacing.x=0.;
                         input.spacing_mut().button_padding=vec2(3.,4.);
                         input.add_space(12.);
-                        input.label(RichText::new("\u{e721}").size(16.).color(accent(u)));
+                        let (lens,_)=input.allocate_exact_size(Vec2::splat(19.),Sense::hover());
+                        crate::icons::draw(input.painter(),lens.center(),19.,accent(u),"搜索");
                         input.add_space(5.);
                         let field=input.add(TextEdit::singleline(&mut search_text)
-                            .id(Id::new("library search field")).frame(false).hint_text(RichText::new(if self.mode==People{"搜索人物名字"}else{"文件名、地点或日期"}).color(muted(u)))
+                            .id(Id::new("library search field")).frame(false).hint_text(RichText::new(if people_home{"搜索人物名字"}else if self.work.scope=="资料库"{"图片文字或文件名"}else if self.mode==Albums && box_rect.width()<300.{"名称、地点或日期"}else if self.mode==Albums{"相册名、文件名、地点或日期"}else{"文件名、地点或日期"}).color(muted(u)))
                             .desired_width((box_rect.width()-76.).max(5.)));
                         let close=u.interact(Rect::from_center_size(box_rect.right_center()-vec2(17.,0.),Vec2::splat(30.)),u.id().with("end search"),Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("关闭搜索");
-                        u.painter().text(close.rect.center(),Align2::CENTER_CENTER,"×",FontId::proportional(20.),muted(u).gamma_multiply(t));
+                        crate::icons::draw(u.painter(),close.rect.center(),16.,muted(u).gamma_multiply(t),"关闭");
                         if t<1. {
-                            u.painter().text(box_rect.center(),Align2::CENTER_CENTER,"\u{e721}  搜索",TextStyle::Button.resolve(u.style()),u.visuals().text_color().gamma_multiply((1.-t).powi(3)));
+                            crate::icons::draw(u.painter(),box_rect.center(),19.,u.visuals().text_color().gamma_multiply((1.-t).powi(3)),"搜索");
                         }
                         inline_search=Some(field);
                         let mut hit=close;hit.rect=box_rect;hit
-                    }else{
-                        u.add_sized([if wide{83.}else{64.},38.],Button::new("\u{e721}  搜索").frame(false).corner_radius(19))
-                    };
+                    }else{header_tool(u,"搜索","搜索  Ctrl+F")};
+                    if list && self.searching {self.search_filters(u);}
                     self.mark("搜索",search.rect);
-                    if let Some(target)=toolbar_active(menu.inner.is_some(),self.searching||reveal>0.,menu.response.rect,search.rect){
-                        let tint=if self.searching||reveal>0. {
-                                u.visuals().window_fill.to_opaque().lerp_to_gamma(accent(u),0.09).gamma_multiply(reveal)
-                            }else{accent(u).gamma_multiply(if u.visuals().dark_mode{0.29}else{0.19})};
-                        u.painter().set(chip_active,Shape::rect_filled(target.shrink(1.),18,tint));
-                    }
-                    let both=menu.response.rect.union(search.rect).expand2(vec2(1.,1.));
-                    u.painter().set(chip_shape,Shape::rect_filled(both,19,chip_fill));
-                    if wide{u.add_space(9.);}
                     if search.clicked() {
                         if self.searching {self.close_search(u.ctx());}
-                        else {self.searching=true;u.ctx().data_mut(|d|d.insert_temp(Id::new("focus search"),true));u.ctx().request_repaint();}
+                        else {self.focus_search(u.ctx());}
                     }
                 }
                 if matches!(self.work.rule["mode"].as_str(),Some("资料库"|"日期修复")) {
                     self.section_help(u);
-                } else if list && !matches!(self.mode, Videos | Docs) && u.available_width() > 106. {
-                    let play = u.add(Button::new("\u{e768}  幻灯片").frame(false)).on_hover_text("播放所选照片或当前结果，跳过视频和疑似证件  ·  F5");
+                } else if list && !matches!(self.mode, Videos | Docs) && !self.searching && reveal==0. && u.available_width()>48. {
+                    let play=header_tool(u,"幻灯片","播放幻灯片  F5");
                     self.mark("幻灯片", play.rect);
                     if play.clicked() { self.start_slides(); }
                 }
+                if show_export && header_tool(u,"整本导出","导出整本相册，不受临时筛选影响").clicked(){self.album_export();}
             });
         });
-        // Interpolate the spacing too, so the last frame cannot push the grid down.
-        let gap=if self.mode==Albums && !self.selecting {18.}else{12.};
-        u.add_space(lerp(gap..=if inline_search.is_some(){3.}else{12.},reveal));
+        u.add_space(if self.mode==Albums && !self.selecting {18.}else{12.-compact*10.});
         self.work_header(u);
-        if self.searching||reveal>0. {
-            let key=Id::new(("filters height",list));
-            let start=u.cursor().top();
-            let height=u.ctx().data(|d|d.get_temp::<f32>(key)).unwrap_or(78.);
-            let mut tray=u.new_child(UiBuilder::new().id_salt("search tray").max_rect(u.available_rect_before_wrap()));
-            tray.set_clip_rect(u.clip_rect().intersect(Rect::from_min_max(pos2(u.clip_rect().left(),start),pos2(u.clip_rect().right(),start+height*reveal))));
-            tray.multiply_opacity(reveal);
-            if !self.searching{tray.disable();}
-            {
-            let u=&mut tray;
-            // A field already in the title bar must not reserve another row.
-            let resp=inline_search.take().unwrap_or_else(||{
-                let hint=if self.mode==People && self.person.is_empty(){"搜索人物名字"}else{"文件名、地点或日期"};
-                u.add(line_field(u,&mut search_text,hint,(62.+306.*reveal).min(u.available_width().max(85.))).id(Id::new("library search field")))
-            });
+        if let Some(resp)=inline_search {
             if u.ctx().data_mut(|d|d.remove_temp::<bool>(Id::new("focus search"))).unwrap_or(false) {
                 resp.request_focus();
             }
-            self.mark("筛选", resp.rect + Margin::from(u.spacing().button_padding));
+            self.mark("筛选",resp.rect);
             if self.searching && resp.changed() {
-                let filters=if list{filter_terms(&self.search)}else{vec![]};
-                self.search=search_text.clone();
-                if !filters.is_empty(){
-                    if !self.search.is_empty(){self.search.push(' ');}
-                    self.search.push_str(&filters.join(" "));
-                }
-                self.rebuild()
+                self.search=if list {merge_search_edit(&self.search,&search_text)}else{search_text};
+                self.rebuild();
             }
-            if self.searching && u.input(|i| i.key_pressed(Key::Escape)) {self.close_search(u.ctx());}
-                if !list && !self.search.is_empty() && u.button("清除").clicked(){self.search.clear();self.rebuild();resp.request_focus();}
-            if list {
-                let active=filter_terms(&self.search);
-                let count=active.len();
-                let mut change=None;
-                let row=u.horizontal_wrapped(|u|{
-                    u.spacing_mut().item_spacing.x=9.;
-                    u.spacing_mut().button_padding=vec2(12.,8.);
-                    let title=if count==0{"\u{e71c}  筛选".to_owned()}else{format!("\u{e71c}  筛选  {count}")};
-                    let menu=u.menu_button(RichText::new(title).color(accent(u)),|u|menu_body(u,|u|{
-                        u.set_width((u.ctx().screen_rect().width()-56.).clamp(224.,388.));
-                        u.spacing_mut().item_spacing=vec2(8.,9.);
-                        for (group,words) in [
-                            ("类型",&["仅照片","仅视频","仅截屏"][..]),
-                            ("日期",&["往年今日","今天","昨天","近7天","近30天"][..]),
-                            ("更多",&["已收藏","未收藏","有地点","大文件"][..]),
-                        ]{
-                            if group=="类型" && self.mode==Videos {continue;}
-                            u.label(RichText::new(group).color(muted(u)).size(13.));
-                            u.horizontal_wrapped(|u|{
-                                for &word in words{
-                                    if self.mode==Favorites && filter_group(word)==2 {continue;}
-                                    let selected=active.iter().any(|x|x==word);
-                                    let button=filter_chip(u,word,selected);
-                                    if button.on_hover_text(match word{
-                                        "大文件"=>"文件大小至少 10 MB",
-                                        "仅截屏"=>"按截屏文件名和相册名识别",
-                                        "近7天"|"近30天"=>"含今天，也可直接输入 2025-07-01..2025-07-15",
-                                        _=>"再次点击可取消",
-                                    }).clicked(){change=Some(word.to_string());}
-                                }
-                            });
-                        }
-                    }));
-                    self.mark("组合筛选",menu.response.rect);
-                    self.mark("往年今日",menu.response.rect);
-                    for word in &active{
-                        if filter_chip(u,&format!("{word}   ×"),true).on_hover_text("移除此条件").clicked(){change=Some(word.clone());}
-                    }
-
-                    if u.add(Button::new(RichText::new("\u{e74e}  保存智能相册").color(muted(u))).corner_radius(12)).clicked(){self.dialog("保存智能相册");}
-                    if u.add_enabled(!self.search.is_empty(),Button::new(RichText::new("清除条件").color(muted(u))).corner_radius(12)).clicked(){
-                        self.search.clear();self.rebuild();
-                    }
-                });
-                if let Some(word)=change{
-                    let before:Vec<_>=self.flow.visible().iter().filter_map(|&(j,r)|Some((*self.filtered.get(j)?,r))).collect();
-                    self.search=toggle_filter(&self.search,&word);
-                    self.rebuild();
-                    if motion::enabled() && !before.is_empty(){
-                        let keep:HashSet<_>=self.filtered.iter().copied().collect();
-                        let old=before.into_iter().filter(|(i,_)|!keep.contains(i)).map(|(i,r)|(self.photos[i].id.clone(),r)).collect();
-                        self.filter_fade=Some((Instant::now(),old));
-                    }
-                }
-                self.mark("筛选",row.response.rect);
+            if self.searching && !menu_was_open && u.input(|i|i.key_pressed(Key::Escape)) {
+                self.close_search(u.ctx());
             }
-            }
-            let actual=tray.min_rect().height()+u.spacing().item_spacing.y;
-            u.ctx().data_mut(|d|d.insert_temp(key,actual));
-            u.add_space(actual*reveal);
         }
         if self.mode == Visual {
             u.horizontal_wrapped(|ui| {
                 if self.page_visible("资料库") && ui.button("图片文字").on_hover_text("识别和搜索截图、票据和文档").clicked(){self.work_open("资料库");}
-                let w=(ui.max_rect().width()-if self.page_visible("资料库"){258.}else{166.}).clamp(200.,426.);
+                ui.menu_button("以图搜图", |ui|{
+                    if ui.button("选择图片…").clicked(){
+                        ui.close_menu();
+                        if let Some(path)=assistant::pick_reference(){
+                            self.reference_search(ui.ctx(),assistant::load_reference(&path));
+                        }
+                    }
+                    if ui.button("粘贴图片    Ctrl+V").clicked(){
+                        ui.close_menu();self.reference_search(ui.ctx(),assistant::clipboard_reference());
+                    }
+                }).response.on_hover_text("用一张参考图在本机找相似照片");
+                let w=(ui.max_rect().width()-if self.page_visible("资料库"){368.}else{276.}).clamp(180.,426.);
                 let r = search_field(ui, &mut self.visual, "输入画面描述，如海边合照", w);
                 self.mark("描述", r.rect + Margin::from(ui.spacing().button_padding));
                 if (ui.button("画面搜索").clicked()
                     || entered(&r))
                     && !self.visual.trim().is_empty()
                 {
-                    self.post("visual", json!({"text":self.visual}))
+                    if self.busy.is_empty(){
+                        self.reference=None;
+                        self.clear_notice(NoticeScope::Visual);
+                        self.post("visual", json!({"text":self.visual}))
+                    }
                 }
                 if ui.button("清除").clicked() {
                     self.go(Visual)
                 }
             });
+            if let Some(id)=&self.similar_source {
+                u.horizontal(|u|{
+                    if let Some(&i)=self.index.get(id) {
+                        let (r,hit)=u.allocate_exact_size(Vec2::splat(40.),Sense::click());
+                        thumb(u,&mut self.images,id,r,None);
+                        let name=if self.images.masked(id){"受保护的照片"}else{&self.photos[i].name};
+                        let label=u.add(Label::new(format!("原图  {name}")).truncate().sense(Sense::click()));
+                        if !self.selecting && (hit.on_hover_text("返回原图").clicked() || label.on_hover_text("返回原图").clicked()) {
+                            self.nav.return_source=true;
+                        }
+                    } else {u.label("原图已不在图库中");}
+                });
+            } else if let Some(tex)=&self.reference {
+                u.horizontal(|u|{
+                    let size=tex.size_vec2();
+                    u.add(egui::Image::new((tex.id(),size*(48./size.x.max(size.y)))).corner_radius(7));
+                    u.label(if self.rank.as_ref().is_some_and(|r|!r.is_empty()){"参考图　按画面相似度排列"}else{"参考图"});
+                });
+            }
             let v = &self.status["visual"];
             let message = st(&v["error"]);
             let progress = format!("已分析 {} / {}", n(&v["done"]), n(&v["total"]));
-            let hint = if message.is_empty() {
+            let hint = if self.missing_component("画面搜索/") {
+                "画面搜索组件缺失，请在相册管理中查看「索引与组件」".to_owned()
+            } else if message.is_empty() {
                 progress
             } else {
                 format!("{progress}  ·  {message}")
             };
             u.add(Label::new(RichText::new(hint).color(muted(u))).wrap());
-        }
-        if self.mode != Visual && !self.album.is_empty() {
-            u.horizontal(|ui| {
-                if ui.button("相册改名").on_hover_text("F2").clicked(){self.rename_scope();}
-                if self.page_visible("画面搜索") && ui.button("在这里搜画面").clicked() {
-                    self.mode = Visual;
-                    self.rebuild()
-                }
-                if self.page_visible("AI 助手") && ui.button("在这里选片").clicked() {
-                    self.assistant_scope(false);
-                    return;
-                }
-                if ui.button("查看全部").clicked() {
-                    self.folder.clear();
-                    self.album.clear();
-                    self.rebuild()
-                }
-            });
         }
         if self.mode==People {
             let narrow=u.available_width()<670.;
@@ -1836,7 +2069,9 @@ impl App {
                 }
                 if self.person.is_empty() {
                     if ui.add(option_switch(&mut self.singles,if tiny{"含单张"}else{"包含单张分组"},true)).changed(){self.picked_people.clear();}
-                    let progress=format!("已分析 {} / {}",n(&self.groups["done"]),n(&self.groups["total"]));
+                    let progress=if self.missing_component("人物/") {
+                        "人物分析组件缺失".to_owned()
+                    }else{format!("已分析 {} / {}",n(&self.groups["done"]),n(&self.groups["total"]))};
                     if !tiny {ui.colored_label(muted(ui),progress);}
                     else {ui.label("ⓘ").on_hover_text(progress);}
                 } else {
@@ -1903,23 +2138,24 @@ impl App {
     pub fn arrange(&mut self, width: f32) {
         let style=self.layout_scope().map(|s| self.layouts[s]).unwrap_or_default();
         let variable=style!=mosaic::Style::Grid;
-        let cols = (((width + 10.) / (self.density + 10.)).floor() as usize).max(1);
+        let cols = (((width + mosaic::GAP) / (self.density + mosaic::GAP)).floor() as usize).max(1);
         if self.layout.cols == cols && self.layout.width == width && self.layout.style==style {
             return;
         }
         let old = self.layout.restore.take().and_then(|(id,y)|
             self.filtered.iter().position(|&i| self.photos[i].id==id).map(|j|(j,y))
         ).or_else(|| self.layout.jump.is_none().then(||self.layout.anchor()).flatten());
-        let pitch = (width + 10.) / cols as f32;
+        let pitch = (width + mosaic::GAP) / cols as f32;
         let mut lay = LayoutData {
             cols,
             width,
-            cell: pitch - 10.,
+            cell: pitch - mosaic::GAP,
             style,
             tiles: Vec::with_capacity(if variable {self.filtered.len()} else {0}),
             jump: self.layout.jump,
             ..Default::default()
         };
+        lay.height=self.album_banner(width);
         let mut i = 0;
         let names = self.order() == 2;
         while i < self.filtered.len() {
@@ -1990,26 +2226,42 @@ impl App {
         self.layout = lay;
     }
     pub(crate) fn empty_state(&mut self, ui: &mut Ui) {
-        let prompt = self.mode == Visual && self.rank.is_none();
+        let prompt = self.mode == Visual && self.rank.is_none() && self.reference.is_none();
         let query = !self.search.trim().is_empty() && !prompt;
-        let (icon, title, hint) = if query {
+        let (title, hint) = if query && self.work.scope=="资料库" {
+            if self.work.ocr_indexed {
+                ("没有匹配的文字或文件", "试试更短的关键词，或检查分类筛选")
+            }else if self.missing_component("文字依赖/") {
+                ("文字识别组件缺失", "请在相册管理中查看「索引与组件」")
+            }else if flag(&self.work.info["job"]["running"]) && self.work.info["job"]["kind"]=="文字识别" {
+                ("正在识别图片文字", "处理完成后会更新搜索结果")
+            }else{
+                ("暂无已识别的图片文字", "点「识别图片文字」处理截屏、票据和文档，受保护的证件会跳过")
+            }
+        } else if query {
             let message = match self.mode {
                 People if self.person.is_empty() => "没有找到匹配的人物",
                 Albums => "没有找到匹配的相册",
                 _ => "没有匹配的照片或视频",
             };
-            ("\u{e721}", message, "试试更短的关键词，或减少筛选条件")
+            (message, "试试更短的关键词，或减少筛选条件")
         } else {
             match self.mode {
-                Visual if prompt => ("\u{e721}", "想找什么画面？", "输入画面里的内容，或试试下面的关键词"),
-                Visual => ("\u{e721}", "没有找到相似画面", "试试其他关键词，或等待画面分析完成"),
-                Favorites => ("\u{eb51}", "还没有收藏", "打开照片，点爱心或按 F 就能收藏"),
-                Videos => ("\u{e714}", "还没有视频", "图库中的视频会在这里显示"),
-                Docs => ("\u{e8d4}", "暂无疑似证件", "识别出的证件照片会在这里显示"),
-                Trash => ("\u{e74d}", "回收站是空的", "移入这里的文件会保留 30 天"),
-                People => ("\u{e716}", "暂无人物照片", "人物分析完成后，照片会按人物分组显示"),
-                Albums => ("\u{e8f1}", "还没有相册", "图库里的照片会按所在目录分组"),
-                _ => ("\u{eb9f}", "这里还没有照片或视频", "可在「相册管理」中扫描新增文件"),
+                Visual if self.reference.is_some() && self.busy=="visual" => ("正在查找相似照片", "仅在本机比对已分析的照片"),
+                Visual if self.reference.is_some() => ("暂无可比对的照片", "请检查画面分析进度或更换参考图"),
+                Visual if prompt && self.missing_component("画面搜索/") => ("暂时无法分析新照片", "仍可在全部照片中搜索文件名、地点和日期"),
+                Visual if prompt => ("想找什么画面？", "输入画面描述，或按 Ctrl+V 粘贴一张参考图"),
+                Visual => ("没有找到相似画面", "试试其他关键词，或等待画面分析完成"),
+                Favorites => ("还没有收藏", "打开照片，点爱心或按 F 就能收藏"),
+                Videos => ("还没有视频", "图库中的视频会在这里显示"),
+                Docs => ("暂无疑似证件", "识别出的证件照片会在这里显示"),
+                Trash => ("回收站是空的", "移入这里的文件会保留 30 天"),
+                People if self.missing_component("人物/") => ("人物分析组件缺失", "请在相册管理中查看「索引与组件」"),
+                People => ("暂无人物照片", "人物分析完成后，照片会按人物分组显示"),
+                Albums => ("还没有相册", "图库里的照片会按所在目录分组"),
+                All if self.scope_album()==Some("smart") => ("暂时没有符合规则的照片或视频", "可在「视图」中编辑规则，或调整照片的标签和评分"),
+                All if self.scope_album()==Some("book") => ("这本相册还是空的", "在「全部照片」中选好照片或视频，再点「加入相册」"),
+                _ => ("这里还没有照片或视频", "可在「相册管理」中扫描新增文件"),
             }
         };
         let space = ui.available_height();
@@ -2023,7 +2275,8 @@ impl App {
                 aurora::spark(u.painter(),r.right_top()+vec2(1.,6.),7.,accent(u));
                 aurora::spark(u.painter(),r.left_bottom()-vec2(0.,9.),4.,accent(u).gamma_multiply(0.6));
                 u.painter().circle_filled(r.center(), 28., accent(u).gamma_multiply(0.1));
-                u.painter().text(r.center(), Align2::CENTER_CENTER, icon, FontId::proportional(26.), accent(u));
+                let page=if query||self.mode==Visual{"搜索"}else{NAV.iter().find(|x|x.0==self.mode).map_or("",|x|x.1)};
+                crate::icons::draw(u.painter(),r.center(),27.,accent(u),page);
                 u.add_space(4.);
             }
             u.label(RichText::new(title).font(heading(20.)).strong());
@@ -2047,6 +2300,11 @@ impl App {
                 });
             }
         });
+    }
+    fn album_banner(&self,width:f32)->f32{
+        if self.scope_album().is_some() && self.mode==All && !self.filtered.is_empty() {
+            (width*0.345).clamp(148.,316.)+20.
+        }else{0.}
     }
     fn grid(&mut self, u: &mut Ui) {
         if self.mode == Visual && self.rank.is_none() || self.filtered.is_empty() {
@@ -2077,10 +2335,19 @@ impl App {
             }
         }
         let mark = self.return_mark.filter(|(_,t)| t.elapsed() < Duration::from_secs(1)).map(|(j,_)| j);
+        let banner=self.album_banner(width);
         let mut open = None;
+        self.flights.grid(u.ctx());
+        let allow=self.dialog.kind.is_empty() && self.tour==0 && !u.ctx().memory(|m|m.any_popup_open());
+        if u.input(|i|i.pointer.any_pressed() || !i.focused || i.key_pressed(Key::Escape)){self.flights.lift=None;}
+        // A long press owns the gesture until release. Do not let ScrollArea
+        // drag the source row or apply kinetic scrolling at the same time.
+        let holding=self.flights.lift.is_some() || self.flights.cancelled_hold;
         u.horizontal_top(|u| {
+            let jumped=self.layout.jump.is_some();
             let mut scroll = ScrollArea::vertical()
                 .id_salt(("grid", self.tour > 0))
+                .enable_scrolling(!holding)
                 .max_width(if names{width+11.}else{width})
                 .auto_shrink([false, false]);
             if !names&&self.layout.marks.len()>1&&h>=90.{
@@ -2092,10 +2359,43 @@ impl App {
             let mut pinned = None;
             let mut change_day = None;
             let out = scroll.show_viewport(u, |u, v| {
-                Self::scroll_keys(u, self.tour == 0 && self.dialog.kind.is_empty());
+                Self::scroll_keys(u, !holding && self.tour == 0 && self.dialog.kind.is_empty());
                 let shelf=if self.selecting {u.ctx().data(|d|d.get_temp::<Rect>(Id::new("glass shelf")))}else{None};
                 u.set_min_size(vec2(width, self.layout.height+shelf.map_or(0.,|r|r.height()+30.)));
                 let origin = u.min_rect().min;
+                if banner>0. && v.min.y<banner {
+                    let hero=Rect::from_min_size(origin,vec2(width,banner-20.));
+                    let offset=v.min.y*0.25;
+                    let name=if self.album.is_empty(){&self.work.scope}else{&self.album};
+                    let cover=self.flights.covers.get(name).and_then(|id|self.index.get(id)).copied().filter(|&i|self.photos[i].in_album(name))
+                        .or_else(||self.album_cards.iter().find(|row|row.0==*name).and_then(|row|self.index.get(&row.1)).copied())
+                        .unwrap_or(self.filtered[0]);
+                    let mut pane=u.new_child(UiBuilder::new().max_rect(hero));
+                    pane.set_clip_rect(u.clip_rect().intersect(hero));
+                    let id=&self.photos[cover].id;
+                    if let Some(ids)=self.collage(name).cloned().filter(|_|!self.images.mask_docs||!["卡证","证件","卡包","钱包"].iter().any(|x|album_label(name).contains(x))){
+                        let w=(hero.width()-12.)/4.;
+                        for (j,key) in ids.iter().enumerate(){
+                            let tile=Rect::from_min_size(hero.min+vec2(j as f32*(w+4.),offset),vec2(w,hero.height()));
+                            thumb(&pane,&mut self.images,key,tile,None);
+                        }
+                    }else if self.images.masked(id) || self.images.mask_docs && ["卡证","证件","卡包","钱包"].iter().any(|x|album_label(name).contains(x)){
+                        pane.painter().rect_filled(hero,18,pane.visuals().faint_bg_color);
+                        document_mask(&pane,Rect::from_center_size(hero.center(),Vec2::splat(96.)));
+                    }else{
+                        let path=self.images.resource("/thumb/",id);
+                        let fit=self.images.original("/fit/1600x1000/",id);
+                        let high=if !self.photos[cover].video && !self.images.enhanced.contains_key(id) && !self.images.failed(&fit) {
+                            self.images.set_pair(&fit,"");
+                            self.images.image(fit)
+                        }else{None};
+                        if let Some((tex,size))=high.or_else(||self.images.image(path)){
+                            let uv_size=hero.size()*(size/hero.size()).min_elem()/size;
+                            let mid=pos2(0.5,0.5-(offset/hero.height()*uv_size.y).min((1.-uv_size.y)*0.5));
+                            pane.painter().add(egui::epaint::RectShape::filled(hero,18,Color32::WHITE).with_texture(tex,Rect::from_center_size(mid,uv_size)));
+                        }
+                    }
+                }
                 self.flow.begin(u.ctx(),(self.layout.cols,self.layout.style as usize,self.collapsed),v.min.y);
                 let fit=motion::value(u.ctx(),Id::new("fit tiles"),self.fit_tiles as u8 as f32,0.22);
                 if self.can_deselect(u) && blank_clicked(u, u.clip_rect()) {
@@ -2163,6 +2463,13 @@ impl App {
                 let mut clip = u.clip_rect();
                 clip.min.y = content_top.max(clip.min.y);
                 u.set_clip_rect(clip);
+                self.flights.bounds=Some(clip);
+                let mut returning=None;
+                let unfolding=self.flights.book.as_ref().and_then(|(name,cover,_,at,reverse)|{
+                    if *reverse || name!=&self.album || at.elapsed().as_millis()>=480 {return None;}
+                    let t=flights::step(u.ctx(),*at,0.48);
+                    (t<1.).then_some((*cover,t))
+                });
                 for (a, b, y, label) in &lay.rows[start..] {
                     if *y > v.max.y + 80. {
                         break;
@@ -2186,29 +2493,52 @@ impl App {
                         let response = u
                             .interact(r.intersect(clip), u.id().with(&p.id), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
-                        if self.dialog.kind.is_empty() && self.tour == 0 && !self.selecting {
+                        if self.dialog.kind.is_empty() && self.tour == 0 && !self.selecting && self.flights.lift.is_none() && !u.input(|i|i.pointer.primary_down()) {
                             response.clone().on_hover_text(&p.name);
                         }
                         let r=self.flow.tile(j,r);
+                        let r=self.flights.tile(u.ctx(),&p.id,r);
+                        // Use the tile's click response so a gesture cannot both open and toggle it.
+                        let preview=self.selecting && allow && self.tour==0;
+                        let preview_press=preview && u.input(|i|i.pointer.press_origin().is_some_and(|pt|preview_target(r).contains(pt)));
+                        let preview_click=preview && response.clicked() && response.interact_pointer_pos().is_some_and(|pt|preview_target(r).contains(pt));
+                        if allow && !holding && !preview_press && self.flights.lift.is_none() && u.input(|i|i.focused && i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|x|r.intersect(clip).contains(x))) && (!self.selecting||self.selection.contains(&p.id)){
+                            let (dt,pos)=u.input(|i|(i.time-i.pointer.press_start_time().unwrap_or(i.time),i.pointer.interact_pos().unwrap_or(r.center())));
+                            if dt>=0.27 && response.is_pointer_button_down_on(){
+                                motion::seed(u.ctx(),Id::new(("held pictures",&p.id)),0.);
+                                self.flights.lift=Some((p.id.clone(),pos,self.selecting));
+                            }else if dt<0.27{u.ctx().request_repaint_after(Duration::from_millis(25));}
+                        }
+                        if let Some((cover,t))=unfolding{
+                            let from=flights::folded(cover,clip,r);
+                            tile_thumb(u,&mut self.images,&p.id,flights::blend(from,r,t),None,fit);
+                            continue;
+                        }
                         let selected=self.selection.contains(&p.id);
                         let r=pick_rect(u,response.id,r,selected);
+                        if self.tour==48 && self.guide_item.as_ref()==Some(&p.id) && clip.contains_rect(r) {
+                            self.focus_rect=Some(r);
+                        }
                         let corner=thumb_radius(r,false);
+                        if self.flights.still.as_ref().is_some_and(|(key,..)|key==&p.id) {
+                            returning=Some((j,r));
+                            continue;
+                        }
                         tile_thumb(u, &mut self.images, &p.id, r, None, fit);
                         if let Some(glass)=shelf.filter(|s|s.intersects(r)) {
                             if !self.images.masked(&p.id) {
                                 let key=self.images.resource("/thumb/",&p.id);
-                                if let Some((sample,texture))=self.images.mist.get_mut(&key){
-                                    let tex=texture.get_or_insert_with(||u.ctx().load_texture("shelf tint",sample.clone(),TextureOptions::LINEAR));
+                                if let Some(meta)=self.images.mist.get_mut(&key){
+                                    let tex=meta.texture.get_or_insert_with(||u.ctx().load_texture("shelf tint",meta.tint.clone(),TextureOptions::LINEAR));
                                     let clip=glass.shrink2(vec2(8.,2.)).intersect(u.clip_rect());
                                     u.painter().with_clip_rect(clip).add(egui::epaint::RectShape::filled(r,corner,Color32::WHITE).with_texture(tex.id(),Rect::from_min_max(Pos2::ZERO,pos2(1.,1.))));
                                 }
                             }
                         }
                         if self.favorites.contains(&p.id) && !self.images.masked(&p.id) {
-                            let center = if p.video || names {r.right_top()+vec2(-19.,19.)} else {r.right_bottom()-vec2(19.,19.)};
+                            let center = if self.selecting && (p.video||names) {r.left_bottom()+vec2(19.,-19.)}else if p.video || names {r.right_top()+vec2(-19.,19.)} else {r.right_bottom()-vec2(19.,19.)};
                             u.painter().circle_filled(center, 12., Color32::from_black_alpha(125));
-                            u.painter().text(center, Align2::CENTER_CENTER, "\u{eb52}",
-                                FontId::proportional(14.), Color32::WHITE);
+                            crate::icons::draw(u.painter(),center,15.,Color32::WHITE,"已收藏");
                         }
 
                         let t =
@@ -2223,13 +2553,7 @@ impl App {
                         pick_mark(u,response.id,r,corner,selected,self.selecting,self.frost,self.aurora);
                         if p.video || names && self.rank.is_none() {
                             let mut caption = if p.video {
-                                let t = p.secs;
-                                let time = match t {
-                                    0 => "视频".to_owned(),
-                                    1..=3599 => format!("{:02}:{:02}", t / 60, t % 60),
-                                    _ => format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
-                                };
-                                format!("\u{e768} {time}")
+                                if p.secs==0 {"视频".to_owned()}else{viewer::clock(p.secs as f64)}
                             } else {
                                 String::new()
                             };
@@ -2238,10 +2562,14 @@ impl App {
                                 Rect::from_min_max(r.left_bottom() + vec2(6., -32.), r.max - vec2(6., 6.))
                             } else {
                                 let width = u.painter().layout_no_wrap(caption.clone(),
-                                    FontId::proportional(12.),Color32::WHITE).size().x + 18.;
+                                    FontId::proportional(12.),Color32::WHITE).size().x + 33.;
                                 Rect::from_min_max(r.max - vec2(width+8., 32.), r.max - vec2(8., 8.))
                             };
                             u.painter().rect_filled(r2, 10, Color32::from_black_alpha(169));
+                        let r2=if p.video{
+                            crate::icons::draw(&u.painter_at(r2),r2.left_center()+vec2(13.,0.),13.,Color32::WHITE,"幻灯片");
+                            Rect::from_min_max(r2.min+vec2(15.,0.),r2.max)
+                        }else{r2};
                             if names && self.rank.is_none() {
                                 let mut count = p.name.chars().count();
                                 let measure = |txt: &str| {
@@ -2254,7 +2582,7 @@ impl App {
                                         .size()
                                         .x
                                 };
-                                let maxw = r.width() - 12. - measure(&caption);
+                                let maxw = r2.width() - measure(&caption);
                                 let mut name = p.name.clone();
                                 if measure(&name) > maxw {
                                     let tail = p
@@ -2288,12 +2616,23 @@ impl App {
                                     Color32::WHITE,
                                 );
                         }
-                        if mark == Some(j) {
-                            u.painter().rect_stroke(r.shrink(1.), thumb_radius(r,false).saturating_sub(1), Stroke::new(5_f32, Color32::BLACK), StrokeKind::Inside);
-                            u.painter().rect_stroke(r.shrink(2.), thumb_radius(r,false).saturating_sub(2), Stroke::new(3_f32, accent(u)), StrokeKind::Inside);
+                        if preview {
+                            let hit=preview_target(r);
+                            let over=response.hovered() && u.ctx().pointer_hover_pos().is_some_and(|p|hit.contains(p));
+                            let radius=(hit.width()*0.36).min(13.);
+                            u.painter().circle_filled(hit.center(),radius,Color32::from_black_alpha(if over{211}else{144}));
+                            crate::icons::draw(u.painter(),hit.center(),radius*1.36,Color32::WHITE,"放大查看");
+                            if over{response.clone().on_hover_text("放大查看，保留选择");}
                         }
-                        if response.clicked() || response.secondary_clicked() {
-                            if response.secondary_clicked()
+                        if mark==Some(j) {
+                            return_highlight(u,r,corner);
+                        }
+                        let held=self.flights.lift.as_ref().is_some_and(|(k,..)|k==&p.id) && !response.secondary_clicked();
+                        if allow && !self.flights.cancelled_hold && !held && (response.clicked() || response.secondary_clicked()) {
+                            if preview_click {
+                                if !p.video{self.flights.still=Some((p.id.clone(),r,Instant::now()));}
+                                open=Some(j);
+                            }else if response.secondary_clicked()
                                 || self.selecting
                                 || u.input(|i| i.modifiers.ctrl)
                             {
@@ -2324,10 +2663,17 @@ impl App {
                                     }
                                 }
                             } else {
+                                if !p.video{self.flights.still=Some((p.id.clone(),r,Instant::now()));}
                                 open = Some(j)
                             }
                         }
                     }
+                }
+                // Draw the moving photo last so later grid cells never cut into it.
+                if let Some((j,r))=returning {
+                    let key=&self.photos[self.filtered[j]].id;
+                    tile_thumb(u,&mut self.images,key,r,None,fit);
+                    if mark==Some(j) {return_highlight(u,r,thumb_radius(r,false));}
                 }
             });
             if let Some((range, remove)) = change_day {
@@ -2336,6 +2682,19 @@ impl App {
                     let id = &self.photos[i].id;
                     if remove { self.selection.remove(id); } else { self.selection.insert(id.clone()); }
                 }
+                u.ctx().request_repaint();
+            }
+            if allow && self.layout.jump.is_none() {
+                self.layout.jump=self.flights.edge_scroll(u,out.inner_rect,out.state.offset.y,
+                    out.content_size.y-out.inner_rect.height());
+            }
+            self.flights.lifted(u,&mut self.images,&self.selection,allow,out.inner_rect,out.state.offset.y);
+            let y=out.state.offset.y;
+            if jumped || !allow || self.searching || self.selecting || y<=1. {
+                self.layout.pace=Default::default();
+            } else if (y-self.layout.top).abs()>=0.1 {
+                let now=u.input(|i|i.time);
+                self.layout.pace.sample(now,y-self.layout.top);
                 u.ctx().request_repaint();
             }
             self.layout.pinned = pinned;
@@ -2357,9 +2716,9 @@ impl App {
                 let c=u.ctx().clone();
                 let pointer=c.input(|i|i.pointer.hover_pos());
                 let near=pointer.is_some_and(|pt|pt.x>=view.right()-58.&&pt.x<=view.right()+40.&&pt.y>=view.top()&&pt.y<=view.bottom());
-                let enabled=self.dialog.kind.is_empty()&&!c.memory(|m|m.any_popup_open())&&self.view.is_none();
+                let enabled=self.flights.lift.is_none()&&self.dialog.kind.is_empty()&&!c.memory(|m|m.any_popup_open())&&self.view.is_none();
                 let tracking=c.is_being_dragged(id);
-                let shown=enabled&&(near||tracking||self.tour>0);
+                let shown=enabled&&if self.tour>0 {self.tour==20 && !self.guide_menu}else{near||tracking||c.drag_stopped_id()==Some(id)};
                 let t=motion::value(&c,id.with("visible"),if shown{1.}else{0.},0.17);
                 if t<=0. && !shown{return;}
                 u.set_clip_rect(u.clip_rect().union(gutter));
@@ -2367,10 +2726,17 @@ impl App {
                 let line=gutter.shrink2(vec2(0.,12.));
                 let count=self.layout.marks.len()-1;
                 let mut which=active;
-                if shown&&(b.hovered()||tracking||b.is_pointer_button_down_on()||b.clicked()){
-                    if let Some(pt)=b.interact_pointer_pos().or(pointer){
+                // On the release frame egui no longer reports is_being_dragged.
+                // Commit the release position, even if it left the narrow rail.
+                let released=enabled && b.drag_stopped_by(PointerButton::Primary);
+                if released || shown&&(b.hovered()||tracking||b.is_pointer_button_down_on()||b.clicked()){
+                    let release_pos=released.then(||c.input(|i|i.events.iter().rev().find_map(|e|match e {
+                        Event::PointerButton{pos,button:PointerButton::Primary,pressed:false,..}=>Some(*pos),
+                        _=>None,
+                    }))).flatten();
+                    if let Some(pt)=release_pos.or(b.interact_pointer_pos()).or(pointer){
                         which=month_at(pt.y,line,count);
-                        if b.is_pointer_button_down_on()||tracking||b.clicked(){
+                        if released||b.is_pointer_button_down_on()||tracking||b.clicked(){
                             self.layout.jump=Some(self.layout.marks[which].1);
                             c.request_repaint();
                         }
@@ -2471,7 +2837,7 @@ impl App {
             });
         });
         if let Some(i) = open {
-            self.open(i, false)
+            self.open(i, self.selecting)
         }
     }
 }
@@ -2560,6 +2926,11 @@ pub(super) fn reserve_notice_space(c:&Context,top:f32) {
     let pass=c.cumulative_pass_nr();
     let inset=notice_inset(c).max(c.screen_rect().bottom()-top+16.);
     c.data_mut(|d|d.insert_temp(Id::new("notice clearance"),(pass,inset)));
+}
+// Even on the first frame of a slide-in, keep the whole card above the controls.
+pub(super) fn notice_offset(c:&Context, margin:f32, appear:f32)->f32 {
+    let clearance=notice_inset(c);
+    if clearance>42. { -clearance-appear*18. } else { -margin+(1.-appear)*18. }
 }
 fn notice_inset(c:&Context)->f32 {
     let pass=c.cumulative_pass_nr();
@@ -2681,6 +3052,31 @@ fn notices_wrap_inside_a_bounded_viewport() {
 }
 
 // Exact modifiers: egui also mirrors Ctrl into command on Windows.
+// egui's wants_keyboard_input also covers ordinary buttons. Only an editor,
+// focused drag value or IME should reserve navigation keys from the gallery.
+pub(super) fn keyboard_owned(c:&Context)->bool {
+    if c.input(|i|i.events.iter().any(|e|matches!(e,Event::Ime(ImeEvent::Preedit(_)|ImeEvent::Commit(_))))) {return true;}
+    let Some(id)=c.memory(|m|m.focused()) else {return false;};
+    // Auto IDs can be reused by a button after the editor disappears.
+    c.read_response(id).is_some_and(|r|r.enabled() && r.sense.senses_drag())
+}
+pub(super) fn keyboard_outline(c:&Context) {
+    let key=Id::new("desktop keyboard focus visibility");
+    let toggle=c.input(|i|if i.pointer.any_pressed(){Some(false)}else if i.key_pressed(Key::Tab){Some(true)}else{None});
+    let show=c.data_mut(|d|{
+        if let Some(on)=toggle {d.insert_temp(key,on);}
+        d.get_temp::<bool>(key).unwrap_or(false)
+    });
+    if !show || !c.input(|i|i.focused) {return;}
+    let Some(id)=c.memory(|m|m.focused()) else {return;};
+    let Some(r)=c.read_response(id).filter(|r|r.enabled() && r.interact_rect.is_positive()) else {return;};
+    let p=c.layer_painter(r.layer_id);
+    let rect=r.interact_rect.expand(2.);
+    let rounding=(rect.height()*0.25).clamp(3.,12.) as u8;
+    let ink=c.style().visuals.hyperlink_color;
+    p.rect_stroke(rect,rounding,Stroke::new(3_f32,if c.style().visuals.dark_mode {Color32::BLACK}else{Color32::WHITE}),StrokeKind::Middle);
+    p.rect_stroke(rect,rounding,Stroke::new(1.8_f32,ink),StrokeKind::Middle);
+}
 pub(super) fn shortcut(c:&Context,key:Key,want:Modifiers)->bool {
     c.input(|i|!i.events.iter().any(|e|matches!(e,Event::Ime(_))) &&
         i.events.iter().any(|e|matches!(e,Event::Key{key:k,pressed:true,repeat:false,modifiers:m,..}
@@ -2704,9 +3100,6 @@ fn exact_shortcuts_ignore_repeats_and_composition() {
     assert!(!check(Modifiers::CTRL,false,true));
 }
 
-fn toolbar_active(menu:bool,search:bool,view_rect:Rect,search_rect:Rect)->Option<Rect>{
-    if menu {Some(view_rect)} else if search {Some(search_rect)} else {None}
-}
 pub fn document_mask(ui:&Ui,r:Rect){
     document_mask_at(ui,r,thumb_radius(r,false));
 }
@@ -2734,12 +3127,21 @@ fn document_mask_at(ui:&Ui,r:Rect,radius:u8){
     p.circle_stroke(at(0.,-0.25),h*0.406,line);
 }
 #[test]
-fn search_and_view_follow_real_state(){
-    let (a,b)=(Rect::ZERO,Rect::EVERYTHING);
-    assert_eq!(toolbar_active(false,false,a,b),None);
-    assert_eq!(toolbar_active(false,true,a,b),Some(b));
-    assert_eq!(toolbar_active(true,false,a,b),Some(a));
-    assert_eq!(toolbar_active(true,true,a,b),Some(a));
+fn header_actions_share_hit_targets_and_only_paint_icons_at_rest(){
+    let ctx=Context::default();
+    let output=ctx.run(RawInput::default(),|c|{
+        CentralPanel::default().frame(Frame::NONE).show(c,|u|{
+            toolbar(u,|u|{
+                let search=header_tool(u,"搜索","搜索");
+                let select=header_action(u,"选择","选择",true);
+                assert_eq!(search.rect.size(),Vec2::splat(38.));
+                assert_eq!(search.rect.size(),select.rect.size());
+                assert_eq!(search.rect.center().y,select.rect.center().y);
+                assert!(!search.rect.intersects(select.rect));
+            });
+        });
+    });
+    assert!(!output.shapes.iter().any(|s|matches!(&s.shape,Shape::Circle(c) if c.radius>12. && c.fill!=Color32::TRANSPARENT)));
 }
 
 #[test]
@@ -2787,6 +3189,31 @@ fn month_position_clamps_and_rounds(){
 }
 
 fn quick_filter(s:&str)->bool {filter_group(s)!=0 || matches!(s,"有地点"|"大文件")}
+// Typed filters and the dropdown share the same mutually exclusive groups.
+// Keep literal spacing while editing normal text. Last typed token wins.
+fn merge_search_edit(previous:&str, edited:&str)->String {
+    let mut filters=filter_terms(previous);
+    for word in edited.split_whitespace().filter(|s|quick_filter(s)) {
+        let group=filter_group(word);
+        filters.retain(|old| old!=word && (group==0 || filter_group(old)!=group));
+        filters.push(word.to_owned());
+    }
+    let mut text=search_words(edited);
+    if !filters.is_empty() {
+        if !text.is_empty(){text.push(' ');}
+        text.push_str(&filters.join(" "));
+    }
+    text
+}
+#[test]
+fn typed_filters_replace_only_their_own_group() {
+    let mut q="已收藏 有地点".to_owned();
+    for word in ["今天","近7天","昨天","昨天"] {q=merge_search_edit(&q,word);}
+    assert_eq!(q,"已收藏 有地点 昨天");
+    assert_eq!(merge_search_edit("","今天 昨天 今天"),"今天");
+    assert_eq!(merge_search_edit(&q,"杭州  车站 "),"杭州  车站  已收藏 有地点 昨天");
+    assert_eq!(merge_search_edit("仅视频 未收藏 昨天","今天 近7天 仅照片"),"未收藏 近7天 仅照片");
+}
 fn filter_terms(query:&str)->Vec<String>{
     let mut seen=HashSet::new();
     query.split_whitespace().filter(|s|quick_filter(s)&&seen.insert(*s)).map(str::to_owned).collect()
@@ -2864,5 +3291,491 @@ fn menu_padding_survives_egui_popup_defaults(){
                 });
             });
         });
+    }
+}
+
+// Drive the actual widgets without starting a gallery session, network or image decoder.
+#[cfg(test)]
+mod desktop_regressions {
+    use super::*;
+    #[test]
+    fn playback_notice_ends_with_attempt_without_hiding_other_messages() {
+        let mut app=fixture(&Context::default(),2);
+        app.say_playback("本次播放失败");
+        app.open(1,true);
+        assert!(app.msg.is_empty() && app.until<=Instant::now());
+        app.say_playback("已取消兼容播放");
+        app.stop_player();
+        assert!(app.msg.is_empty());
+        app.say_playback("中止");
+        app.say("导出完成");
+        app.close_view();
+        assert_eq!(app.msg,"导出完成");
+        assert!(app.until>Instant::now());
+    }
+    #[test]
+    fn new_reference_clears_stale_rejection_only() {
+        let c=Context::default();
+        let mut app=fixture(&c,1);
+        app.go(Visual);
+        app.reference_search(&c,None);
+        assert!(!app.msg.is_empty());
+        app.go(Visual);
+        assert!(app.msg.is_empty());
+        app.say("扫描完成");
+        app.go(All);
+        assert_eq!(app.msg,"扫描完成");
+    }
+    fn fixture(c:&Context,n:usize)->App {
+        App::configure_fonts(c);
+        let mut a=App::from_parts(c,0,false,Value::Null,Client::disconnected(),Images::with_workers(c.clone(),0));
+        a.ready=true;
+        for i in 0..n {
+            let id=format!("fixture-{i}");
+            let date=format!("{}-{:02}-12 08:00",2026-i/12,12-i%12);
+            a.photos.push(Photo::new(&json!({"id":id,"date":date,"name":"test.jpg","path":"mock/test.jpg","width":640,"height":480})));
+            a.index.insert(id,i);
+        }
+        for order in &mut a.orders { *order=(0..n).collect(); }
+        a.rebuild();
+        a
+    }
+    fn key(k:Key)->Event {
+        Event::Key{key:k,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE}
+    }
+    fn frame(c:&Context,events:Vec<Event>,mut f:impl FnMut(&Context))->Vec<String>{
+        let raw=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(1360.,804.))),events,..Default::default()};
+        c.run(raw,|c|f(c)).shapes.into_iter().filter_map(|s|match s.shape {
+            Shape::Text(t)=>Some(t.galley.text().to_owned()),_=>None,
+        }).collect()
+    }
+    #[test]
+    fn selection_shelf_reserves_room_for_messages_and_undo() {
+        for (width,height) in [(890.,550.),(1360.,804.)] {
+            let c=Context::default();
+            let mut a=fixture(&c,4);
+            a.selecting=true;
+            a.selection.insert(a.photos[0].id.clone());
+            for _ in 0..3 {
+                let input=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(width,height))),..Default::default()};
+                let _=c.run(input,|ctx|{
+                    a.draw_navigable(ctx);
+                    let top=ctx.data(|d|d.get_temp::<Rect>(Id::new("glass shelf"))).unwrap().top();
+                    assert!(height-notice_inset(ctx)<=top-15.);
+                    for t in [0.,0.5,1.] {
+                        assert!(height+notice_offset(ctx,26.,t)<=top-15.);
+                    }
+                });
+            }
+            a.selecting=false;
+            a.selection.clear();
+            frame(&c,vec![],|ctx|{
+                a.draw_navigable(ctx);
+                assert_eq!(notice_offset(ctx,26.,1.),-26.);
+                assert_eq!(notice_inset(ctx),42.);
+            });
+        }
+    }
+    #[test]
+    fn empty_albums_suggest_the_right_action() {
+        let c=Context::default();
+        let mut a=fixture(&c,0);
+        let rule=json!({"rating":"4 星以上"});
+        a.work.info=json!({"smart":{"佳作":rule}});
+        a.work_scope("佳作",rule);
+        for hint in ["编辑规则","清除搜索条件","加入相册","扫描新增文件"] {
+            match hint {
+                "清除搜索条件"=>a.search="测试".into(),
+                "加入相册"=>a.work_scope("旅行",json!({"album":"旅行"})),
+                "扫描新增文件"=>a.go(All),
+                _=>{}
+            }
+            let labels=frame(&c,vec![],|c| {CentralPanel::default().show(c,|u|a.empty_state(u));});
+            assert!(labels.iter().any(|s|s.contains(hint)),"{hint} {labels:?}");
+        }
+    }
+    #[test]
+    fn compact_guide_view_menu_exposes_the_requested_control() {
+        for width in [890.,1150.] {
+            let c=Context::default();
+            let mut a=fixture(&c,12);
+            a.begin_guide();
+            for (step,label) in [(21,"缩略图大小"),(19,"照片布局"),(21,"缩略图大小")] {
+                a.visit(step);
+                let mut visible=false;
+                for _ in 0..16 {
+                    let input=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(width,550.))),..Default::default()};
+                    let out=c.run(input,|c|a.draw_navigable(c));
+                    visible=out.shapes.iter().any(|s|match &s.shape {
+                        Shape::Text(t) if t.galley.text()==label => {
+                            let box_=Rect::from_min_size(t.pos,t.galley.size());
+                            s.clip_rect.contains_rect(box_) && c.screen_rect().contains_rect(box_)
+                                && a.focus_rect.is_some_and(|r|r.contains_rect(box_))
+                        }
+                        _=>false,
+                    });
+                }
+                assert!(visible,"{label} must be visible inside guide at {width}");
+            }
+        }
+    }
+    #[test]
+    fn search_keeps_header_height_during_open_and_close(){
+        for width in [580., 1100.] {
+            for page in 0..3 {
+                let c=Context::default();
+                let mut a=fixture(&c,10);
+                a.albums.insert("测试".into(),(0..10).collect());
+                if page==1 {a.go(Albums);}
+                if page==2 {a.album="测试".into();}
+                a.rebuild();
+                let mut baseline=None;
+                for step in 0..42 {
+                    if step==6 {a.searching=true;}
+                    let input=RawInput {
+                        screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(width,550.))),
+                        time:Some(step as f64/45.),
+                        events:if step==24 {vec![key(Key::Escape)]}else{vec![]},
+                        ..Default::default()
+                    };
+                    let mut bottom=0.;
+                    let _=c.run(input,|c|{
+                        CentralPanel::default().show(c,|ui|{
+                            a.header(ui);
+                            bottom=ui.available_rect_before_wrap().top();
+                        });
+                    });
+                    if step>=4 {
+                        let y=*baseline.get_or_insert(bottom);
+                        assert!((bottom-y).abs()<0.5,"page={page} width={width} {step}: {bottom} vs {y}");
+                        assert_eq!(a.searching,(6..24).contains(&step));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn escape_cancels_hold_until_pointer_release(){
+        let c=Context::default();
+        let mut a=fixture(&c,12);
+        a.selecting=true;
+        a.selection.insert("fixture-0".into());
+        let step=|a:&mut App,events|{
+            frame(&c,events,|c|a.draw_navigable(c));
+        };
+        for _ in 0..24 {step(&mut a,vec![]);}
+        let pos=a.flights.tiles["fixture-0"].center();
+        step(&mut a,vec![Event::PointerMoved(pos)]);
+        step(&mut a,vec![press(pos,true)]);
+        for _ in 0..24 {step(&mut a,vec![]);}
+        assert!(a.flights.lift.is_some());
+        step(&mut a,vec![key(Key::Escape)]);
+        for _ in 0..4 {
+            step(&mut a,vec![]);
+            assert!(a.flights.lift.is_none());
+        }
+        step(&mut a,vec![press(pos,false)]);
+        assert!(a.selecting && a.selection.contains("fixture-0") && a.view.is_none());
+    }
+    #[test]
+    fn ranked_heading_tiles_and_last_viewer_have_same_count(){
+        let c=Context::default();
+        let mut a=fixture(&c,12);
+        a.mode=Visual;
+        a.rank=Some((0..17).map(|i|format!("fixture-{i}")).collect::<Vec<_>>().into());
+        a.rebuild();
+        let titles=frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{a.header(u);a.grid(u);});});
+        assert!(titles.iter().any(|t|t=="共 12 项"),"{titles:?}");
+        assert_eq!(a.layout.rows.iter().filter(|r|r.3.is_empty()).map(|r|r.1-r.0).sum::<usize>(),12);
+        a.open(11,true);
+        // The floating toolbar measures itself on its first pass.
+        frame(&c,vec![],|c|a.viewer(c));
+        let shown=frame(&c,vec![],|c|a.viewer(c));
+        assert!(shown.iter().any(|s|s.contains("12 / 12")),"{shown:?}");
+        frame(&c,vec![key(Key::ArrowRight)],|c|a.viewer(c));
+        assert_eq!(a.view,Some(11));
+    }
+    #[test]
+    fn album_escape_exits_selection_without_leaving_albums() {
+        let c=Context::default();let mut a=fixture(&c,2);
+        a.mode=Albums;a.selecting=true;a.selection.insert("fixture-0".into());
+        frame(&c,vec![key(Key::Escape)],|c|a.desktop_keys(c));
+        assert!(!a.selecting && a.selection.is_empty() && a.mode==Albums);
+    }
+    #[test]
+    fn settings_only_returns_to_the_actual_parent(){
+        let c=Context::default();let mut a=fixture(&c,0);
+        for name in ["最近操作","页面显示","连接手机"] {
+            a.dialog("相册管理");a.dialog.phone_help=true;
+            a.dialog(name);a.dismiss_dialog();
+            assert_eq!(a.dialog.kind,"相册管理");
+            assert!(a.dialog.phone_help);
+            a.dismiss_dialog();
+            a.dialog(name);a.dismiss_dialog();
+            assert!(a.dialog.kind.is_empty());
+        }
+    }
+    #[test]
+    fn loading_is_not_an_empty_gallery_or_zero_devices(){
+        let c=Context::default();let mut a=fixture(&c,0);
+        a.mode=Trash;
+        let draw=|a:&mut App|frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{a.header(u);a.trash_ui(u);});});
+        let pending=draw(&mut a);
+        assert!(pending.iter().any(|s|s.contains("正在读取回收站")));
+        assert!(!pending.iter().any(|s|s.contains("回收站是空的")||s=="0 项"));
+        a.trash=json!([]);
+        assert!(draw(&mut a).iter().any(|s|s.contains("回收站是空的")));
+        a.dialog("连接手机");
+        let mut shown=vec![];
+        for _ in 0..4 {shown=frame(&c,vec![],|c|a.draw_navigable(c));}
+        assert!(shown.iter().any(|s|s.contains("正在读取设备状态")),"{shown:?}");
+        assert!(!shown.iter().any(|s|s.contains("首次使用请先配对")||s.contains("已配对 0")));
+    }
+    #[test]
+    fn focused_button_allows_viewer_keys_but_search_keeps_its_arrows(){
+        let c=Context::default();let mut a=fixture(&c,3);
+        let mut query=String::from("ab");
+        frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{
+            u.text_edit_singleline(&mut query).request_focus();
+            assert!(keyboard_owned(c));
+        });});
+        a.open(0,true);
+        frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{
+            u.button("test").request_focus();
+            assert!(!keyboard_owned(c));
+        });});
+        frame(&c,vec![key(Key::ArrowRight)],|c|a.viewer(c));
+        assert_eq!(a.view,Some(1));
+        frame(&c,vec![key(Key::Escape)],|c|a.viewer(c));
+        assert!(a.view.is_none());
+    }
+    #[test]
+    fn tab_outline_matches_current_widget_and_pointer_clears_it(){
+        let c=Context::default();
+        let run=|events| {
+            let mut drew=false;
+            frame(&c,events,|c|{CentralPanel::default().show(c,|u|{
+                let b=u.button("test");b.request_focus();
+                let before=c.graphics_mut(|g|g.entry(b.layer_id).next_idx());
+                keyboard_outline(c);
+                drew=before!=c.graphics_mut(|g|g.entry(b.layer_id).next_idx());
+            });});drew
+        };
+        assert!(!run(vec![]));
+        assert!(run(vec![key(Key::Tab)]));
+        assert!(!run(vec![Event::PointerButton{pos:pos2(16.,16.),button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE}]));
+    }
+    #[test]
+    fn page_keys_scroll_by_viewport_and_respect_menus(){
+        let c=Context::default();
+        let mut y=0.;
+        for i in 0..5 {
+            let events=match i {1|2=>vec![key(Key::PageDown)],3=>vec![key(Key::PageUp)],_=>vec![]};
+            frame(&c,events,|c|{
+                if i==1 {c.memory_mut(|m|m.open_popup(Id::new("test")));}
+                if i==2 {c.memory_mut(|m|m.close_popup());}
+                CentralPanel::default().show(c,|u|{
+                    y=ScrollArea::vertical().animated(false).max_height(320.).show(u,|u|{
+                        App::scroll_keys(u,true);u.set_min_height(3000.);
+                    }).state.offset.y;
+                });
+            });
+            if i==1 {assert_eq!(y,0.);}
+            if i==2 {assert!(y>200. && y<=320.,"{y}");}
+        }
+        assert!(y<1.);
+    }
+    #[test]
+    fn rail_commits_final_release_even_without_a_last_move_frame(){
+        let c=Context::default();let mut a=fixture(&c,50);
+        let mut area=Rect::NOTHING;
+        for _ in 0..3 {frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{
+            area=u.available_rect_before_wrap();a.grid(u);
+        });});}
+        let point=|t:f32|pos2(area.right()-6.,area.top()+30.+t*(area.height()-60.));
+        let p=point(0.02);let q=point(0.4);
+        let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+        for events in [vec![Event::PointerMoved(p)],vec![press(p,true)],vec![Event::PointerMoved(point(0.91))],vec![Event::PointerMoved(q),press(q,false)],vec![]] {
+            frame(&c,events,|c|{CentralPanel::default().show(c,|u|a.grid(u));});
+        }
+        assert!((a.layout.top-a.layout.marks[20].1).abs()<2.,"{} versus {}",a.layout.top,a.layout.marks[20].1);
+    }
+
+    fn press(pos:Pos2,pressed:bool)->Event {
+        Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE}
+    }
+    fn click(p:Pos2,mut step:impl FnMut(Vec<Event>)) {
+        step(vec![Event::PointerMoved(p)]);
+        step(vec![press(p,true)]);
+        step(vec![press(p,false)]);
+    }
+    #[test]
+    fn selection_menu_repeated_clicks_and_tour_never_invoke_actions() {
+        let c=Context::default(); let mut a=fixture(&c,6);
+        let settle=|a:&mut App|for _ in 0..20 {frame(&c,vec![],|c|a.draw_navigable(c));};
+        for count in [1,2,1] {
+            a.selecting=true;
+            a.selection=(0..count).map(|i|format!("fixture-{i}")).collect();
+            settle(&mut a);
+            let anchor=c.data(|d|d.get_temp::<Rect>(Id::new("test selection anchor"))).unwrap();
+            assert!(!c.memory(|m|m.any_popup_open()));
+            for open in [true,false,true] {
+                click(anchor.center(),|e|{frame(&c,e,|c|a.draw_navigable(c));});
+                assert!(a.dialog.kind.is_empty(),"{}",a.dialog.kind);
+                assert_eq!(a.selection.len(),count);
+                assert_eq!(c.memory(|m|m.is_popup_open(selection_menu_id())),open);
+                if open {
+                    let menu=c.memory(|m|m.area_rect(selection_menu_id())).unwrap();
+                    assert!(menu.bottom()<anchor.top(),"{menu:?} {anchor:?}");
+                }
+            }
+            a.finish_selection();
+            settle(&mut a);
+            assert!(!c.memory(|m|m.any_popup_open()));
+        }
+        a.begin_guide();a.visit(49);
+        settle(&mut a);
+        assert!(!c.memory(|m|m.any_popup_open()));
+        assert!(a.focus_rect.is_some());
+    }
+    #[test]
+    fn selection_second_click_at_44ms_is_not_a_command() {
+        for size in [vec2(890.,550.), vec2(1536.,864.)] {
+            let c=Context::default();let mut a=fixture(&c,8);
+            a.selecting=true;
+            a.selection.insert("fixture-0".into());
+            let step=|a:&mut App,time:f64,events| {
+                let raw=RawInput{time:Some(time),screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),events,..Default::default()};
+                let _=c.run(raw,|c|a.draw_navigable(c));
+            };
+            for i in 0..16 {step(&mut a,i as f64/50.,vec![]);}
+            let p=c.data(|d|d.get_temp::<Rect>(Id::new("test selection anchor"))).unwrap().center();
+            step(&mut a,0.4,vec![Event::PointerMoved(p)]);
+            for i in 0..12 {
+                let t=0.5+i as f64*0.12;
+                for (delay,open) in [(0.,true),(0.044,false)] {
+                    step(&mut a,t+delay,vec![press(p,true)]);
+                    step(&mut a,t+delay+0.012,vec![press(p,false)]);
+                    assert_eq!(c.memory(|m|m.is_popup_open(selection_menu_id())),open);
+                    assert!(a.dialog.kind.is_empty() && a.selecting && a.selection.len()==1);
+                }
+            }
+        }
+    }
+    #[test]
+    fn header_popup_consumes_outside_click_and_releases_the_next_one(){
+        let c=Context::default();let mut hit=0;let mut inside=0;
+        let mut step=|events|{frame(&c,events,|c|{CentralPanel::default().show(c,|u|{
+            let button=u.put(Rect::from_min_size(pos2(100.,30.),vec2(80.,40.)),Button::new("view"));
+            header_menu(&button,false,false,|u|{
+                if u.button("Option").clicked(){inside+=1;}
+            });
+            if u.put(Rect::from_min_size(pos2(150.,220.),vec2(180.,100.)),Button::new("video")).clicked(){hit+=1;}
+        });});};
+        step(vec![]);
+        click(pos2(135.,50.),&mut step);
+        step(vec![]);
+        assert!(c.memory(|m|m.any_popup_open()));
+        click(pos2(120.,97.),&mut step);
+        assert!(c.memory(|m|m.any_popup_open()));
+        click(pos2(210.,250.),&mut step);
+        assert!(!c.memory(|m|m.any_popup_open()));
+        click(pos2(210.,250.),&mut step);
+        assert_eq!(inside,1);
+        assert_eq!(hit,1);
+    }
+    #[test]
+    fn similar_source_survives_result_preview_and_escape_restores_original(){
+        let c=Context::default();let mut a=fixture(&c,4);
+        a.selecting=true;
+        a.selection=HashSet::from(["fixture-0".into(),"fixture-2".into(),"fixture-3".into()]);
+        a.anchor_pick=Some("fixture-2".into());
+        a.open(2,true);
+        let source=a.photos[a.filtered[2]].id.clone();
+        a.images.versions.insert("fixture-1".into(),"v".into());
+        a.show_similar(&json!({"source":source,"version":a.photos[a.filtered[2]].version,"matches":[{"id":"fixture-1","version":"v"}]}));
+        assert_eq!(a.similar_source.as_ref(),Some(&source));
+        assert!(!a.selecting && a.selection.is_empty());
+        for order in &mut a.orders {order.retain(|i|*i!=3);}
+        let titles=frame(&c,vec![],|c|a.draw_navigable(c));
+        assert!(titles.iter().any(|t|t.contains("原图") && t.contains("test.jpg")),"{titles:?}");
+        a.open(0,true);
+        frame(&c,vec![key(Key::Escape)],|c|a.draw_navigable(c));
+        assert!(a.view.is_none() && a.mode==Visual);
+        frame(&c,vec![Event::Key{key:Key::Escape,physical_key:None,pressed:false,repeat:false,modifiers:Modifiers::NONE}],|c|a.draw_navigable(c));
+        frame(&c,vec![key(Key::Escape)],|c|a.draw_navigable(c));
+        assert_eq!(a.view,Some(2));
+        assert!(a.similar_source.is_none() && a.mode==All);
+        assert!(a.selecting);
+        assert_eq!(a.anchor_pick.as_deref(),Some("fixture-2"));
+        assert_eq!(a.selection,HashSet::from(["fixture-0".into(),"fixture-2".into()]));
+        a.leave_viewer();
+        assert!(a.selecting && a.selection.len()==2);
+    }
+    #[test]
+    fn photo_click_cycles_keep_inspector_and_strip_and_zoom_drag_works(){
+        let c=Context::default();let mut a=fixture(&c,3);
+        a.open(0,true);a.details=true;
+        let film=Id::new("viewer filmstrip");
+        c.data_mut(|d|d.insert_temp(film,true));
+        for hidden in [true,false] {
+            for _ in 0..32 {frame(&c,vec![],|c|a.viewer(c));}
+            click(pos2(412.,312.),|e|{frame(&c,e,|c|a.viewer(c));});
+            assert_eq!(a.clean_view,hidden);
+            assert!(a.details && c.data(|d|d.get_temp::<bool>(film).unwrap()));
+        }
+        for _ in 0..32 {frame(&c,vec![],|c|a.viewer(c));}
+        let r=c.read_response(Id::new("photo zoom track")).unwrap().rect;
+        let p=r.center();
+        let right=r.right_center()+vec2(40.,0.);
+        for events in [vec![Event::PointerMoved(p)],vec![press(p,true)],vec![Event::PointerMoved(right)],vec![press(right,false)]]{
+            frame(&c,events,|c|a.viewer(c));
+        }
+        assert_eq!(a.zoom,8.);
+        click(r.left_center()+vec2(2.,0.),|e|{frame(&c,e,|c|a.viewer(c));});
+        assert_eq!(a.zoom,0.25);
+    }
+    #[test]
+    fn inactive_video_offers_actual_play_controls() {
+        let c=Context::default();let mut a=fixture(&c,1);
+        a.photos[0].video=true;
+        a.view=Some(0);
+        let titles=frame(&c,vec![],|c|a.viewer(c));
+        for name in ["原始播放","兼容播放"] {
+            assert!(titles.iter().any(|t|t==name),"{titles:?}");
+        }
+    }
+    #[test]
+    fn date_shortcut_releases_settings_modal() {
+        let c=Context::default();let mut a=fixture(&c,6);
+        a.dialog("相册管理");
+        let mut target=None;
+        for _ in 0..24 {
+            let raw=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(1360.,804.))),..Default::default()};
+            let output=c.run(raw,|c|a.draw_navigable(c));
+            target=output.shapes.into_iter().filter_map(|s|match s.shape {
+                Shape::Text(t) if t.galley.text()=="日期修复" && t.pos.x>300.=>Some(t.pos+t.galley.size()*0.5),
+                _=>None,
+            }).next();
+        }
+        click(target.expect("management shortcut"),|e|{frame(&c,e,|c|a.draw_navigable(c));});
+        assert_eq!(a.work.scope,"日期修复");
+        assert!(a.dialog.kind.is_empty());
+    }
+    #[test]
+    fn focused_sidebar_row_scrolls_fully_into_small_window(){
+        let c=Context::default();let mut row=Rect::NOTHING;let mut clip=Rect::NOTHING;
+        for _ in 0..40 {
+            frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{
+                ScrollArea::vertical().max_height(116.).show(u,|u|{
+                    clip=u.clip_rect();
+                    for i in 0..12 {
+                        let r=nav_row(false,u,&format!("row {i}"),false,None);
+                        if i==3 {row=r.rect;r.request_focus();}
+                    }
+                });
+            });});
+        }
+        assert!(clip.contains_rect(row),"{clip:?} {row:?}");
     }
 }

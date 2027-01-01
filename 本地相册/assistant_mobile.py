@@ -53,7 +53,6 @@ class Access:
                 chat['provider']=self.provider
         self.desk.guard=lambda: self.valid(st)
         self.desk.mobile_model_authorized=bool(self.config)
-        self.remaining=3
 
     def valid(self,st):
         if (getattr(st,'assistant',None) is not self or self.until<=monotonic()
@@ -74,11 +73,8 @@ class Access:
         action=b['action']
         if action=='confirm' and not getattr(st,'books_allowed',False):
             raise ValueError('请在电脑单独允许手机同步虚拟相册')
-        if action=='approve' and self.config:
-            with GATE:
-                if self.remaining<=0:
-                    raise ValueError('本次手机授权已达到 3 次请求上限')
-                self.remaining-=1
+        # Authorization is time/device scoped. Desk.charge accounts for actual
+        # external attempts per chat, after validating the approval ticket.
         if action=='chat' and b.get('pictures'):
             raise ValueError('请在电脑核对要发送的小图')
         if action=='new' and len(b.get('ids',[]))>30000:
@@ -102,6 +98,7 @@ class Access:
             res['chat']=chat
         res['model']=self.config.model if self.config else '电脑本机模型' if res.get('localModel') else '本机指令'
         res['endpoint']=self.config.url if self.config else ''
+        res['grantSeconds']=max(0,int(self.until-monotonic()))
         res['writable']=bool(getattr(st,'books_allowed',False))
         return res
 

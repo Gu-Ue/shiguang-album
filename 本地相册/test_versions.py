@@ -150,7 +150,9 @@ class BatchTests(unittest.TestCase):
         other.mkdir()
         (other/self.a.name).write_bytes(self.a.read_bytes())
         self.app.scan()
-        self.blocked('move',request(list(self.app.INDEX.values()),album='B'),2)
+        result = self.blocked('move',request(list(self.app.INDEX.values()),album='B'),2)
+        self.assertIn('本批未移动', result['error'])
+        self.assertIn(self.a.name, result['error'])
         self.assertFalse((self.app.ROOT/'B').exists())
 
     def test_no_version_no_write(self):
@@ -217,6 +219,62 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         return request(rows, restore=True)
 
+    def test_purge_confirmed_subset_preserves_other_entry(self):
+        body = self.trashed()
+        rows = batch.trash_entries(self.app.TRASH)
+        for row in rows:
+            meta = self.app.TRASH/row['trashId']/'记录.json'
+            self.assertAlmostEqual(row['expiresAt'], meta.stat().st_mtime + tr.KEEP, delta=2)
+        with self.assertRaises(ValueError):
+            batch.purge(self.app.TRASH, body)
+        body = request(rows[:1], restore=True, confirm='purge-selected')
+        self.assertEqual(batch.purge(self.app.TRASH, body), body['ids'])
+        self.assertTrue(batch._markers(self.app.TRASH, body['ids'][0]))
+        self.assertEqual(batch.trash_entries(self.app.TRASH), rows[1:])
+        batch.run(self.ctx, 'restore', request(rows[1:], restore=True))
+
+    def test_purge_preflight_aborts_whole_batch(self):
+        body = dict(self.trashed(), confirm='purge-selected')
+        root = self.app.TRASH
+        last = root/body['ids'][-1]
+        (last/'extra').write_bytes(b'test')
+        with self.assertRaises(batch.Conflict):
+            batch.purge(root, body)
+        (last/'extra').unlink()
+        self.replace(last/'原文件')
+        with self.assertRaises(batch.Conflict):
+            batch.purge(root, body)
+        # Changed versions are hidden by listing, so verify both files directly.
+        for rid in body['ids']:
+            self.assertTrue((root/rid/'原文件').is_file())
+            self.assertTrue((root/rid/'记录.json').is_file())
+        self.assertEqual([r['trashId'] for r in batch.trash_entries(root)], body['ids'][:1])
+
+    def test_purge_undo_mark_then_retry_batch(self):
+        body = dict(self.trashed(), confirm='purge-selected')
+        root = self.app.TRASH
+        calls = []
+        mark = batch.Pin.pending_delete
+        def fail(pin, enabled):
+            if enabled:
+                calls.append(pin)
+                if len(calls) == 4:
+                    raise OSError('busy')
+            return mark(pin, enabled)
+        with patch.object(batch.Pin, 'pending_delete', fail):
+            with self.assertRaises(batch.Conflict):
+                batch.purge(root, body)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(batch.trash_entries(root)), 2)
+        self.assertEqual(batch.purge(root, body), body['ids'])
+        self.assertEqual(batch.trash_entries(root), [])
+
+    def test_trash_retains_manually_protected_photo_without_scanner_hints(self):
+        self.rows[0]['notes'] = {'category': '证件'}
+        self.trashed()
+        rows = sorted(self.app.trash_rows(), key=lambda row: row['name'])
+        self.assertEqual([row['document'] for row in rows], [True, False])
+
     def test_trash_preview_is_read_only_and_preserves_document_flags(self):
         import io
         app = self.app
@@ -243,6 +301,31 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(app.trash_rows(), [])
         with self.assertRaises((ValueError,OSError)):
             app.trash_preview(rid, ticket, True)
+
+    def test_purge_endpoint_requires_token_and_confirmation(self):
+        app = self.app
+        body = self.trashed()
+        server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True).start()
+        url = f'http://127.0.0.1:{server.server_port}/api/purge'
+        def call(payload, token):
+            req = urllib.request.Request(url, json.dumps(payload).encode(),
+                {'X-Album-Token': token, 'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as reply:
+                    return reply.status, json.load(reply)
+            except urllib.error.HTTPError as err:
+                return err.code, None
+        confirmed = dict(body, confirm='purge-selected')
+        self.assertEqual(call(confirmed, 'invalid')[0], 400)
+        self.assertEqual(call(body, app.TOKEN)[0], 400)
+        self.assertEqual(call(dict(confirmed, versions={}), app.TOKEN)[0], 409)
+        self.assertEqual(len(app.trash_rows()), 2)
+        self.assertEqual(call(confirmed, app.TOKEN), (200, dict(ok=True, completed=body['ids'])))
+        self.assertEqual(app.trash_rows(), [])
+        self.assertEqual(call(confirmed, app.TOKEN)[0], 409)
 
     def test_trash_preview_http(self):
         app = self.app

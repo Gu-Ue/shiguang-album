@@ -15,7 +15,10 @@ final class AlbumAssistant {
  final String scope;
  final ArrayList<String> ids;
  final Map<String,Vault.Item> library=new HashMap<>();
- final LinearLayout body,feed,controls;
+ final LinearLayout body,feed,controls,compose,entry,actions;
+ final TextView pageTitle;
+ private int geometry=-1;
+ final View actionGap;
  final ScrollView scroller;
  final EditText input;
  final TextView status,send,local,stop,cancelEdit;
@@ -62,44 +65,51 @@ final class AlbumAssistant {
    {setOrientation(VERTICAL);}
    @Override protected void onMeasure(int w,int h){
     int pad=Math.max(m.dp(12),(MeasureSpec.getSize(w)-m.dp(700))/2);
-    setPadding(pad,m.dp(3),pad,m.dockInset+m.dp(6));
+    fitComposer(MeasureSpec.getSize(w),MeasureSpec.getSize(h));
+    int inset=m.assistantDock.inset(AlbumAssistant.this,MeasureSpec.getSize(w),MeasureSpec.getSize(h));
+    setPadding(pad,0,pad,inset);
     super.onMeasure(w,h);
    }
   };
   m.pageSurface(body);body.setFocusableInTouchMode(true);
-  controls=m.row(false);controls.setGravity(Gravity.CENTER_VERTICAL);body.addView(controls,-1,-2);
-  TextView name=m.text("时光助手",22,m.fg,true);name.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);m.pad(name,10,0);name.setMaxLines(1);
+  controls=m.row(false);controls.setGravity(Gravity.CENTER_VERTICAL);m.headerBackground(controls);
+  controls.setPadding(m.dp(16),m.dp(8),m.dp(16),0);
+  LinearLayout.LayoutParams bar=new LinearLayout.LayoutParams(-1,-2);
+  bar.setMargins(-m.dp(12),0,-m.dp(12),0);body.setClipToPadding(false);body.addView(controls,bar);
+  TextView name=pageTitle=m.text("AI 助手",m.headerSize(),m.fg,true);name.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);name.setMaxLines(1);
   m.add(controls,name,0,m.dp(46),1,0);
-  m.add(controls,icon("新对话","new",()->{if(sid.isEmpty())connectionInfo();else request(obj("action","new","kind","all"));}),m.dp(44),m.dp(46),0,0);
+  TextView start=m.headerIcon("compose","新对话",()->{if(sid.isEmpty())connectionInfo();else request(obj("action","new","kind","all"));});
+  m.add(controls,start,m.dp(44),m.dp(46),0,0);
   status=m.text("连接电脑",13,m.muted,false);status.setGravity(Gravity.CENTER);m.pad(status,4,5);
   status.setOnClickListener(v->connectionInfo());status.setMaxLines(2);status.setEllipsize(TextUtils.TruncateAt.END);
   body.addView(status,-1,-2);
   feed=m.row(true);feed.setGravity(Gravity.CENTER_VERTICAL);m.pad(feed,3,10);
-  scroller=new ScrollView(m);scroller.setFillViewport(true);scroller.setVerticalScrollBarEnabled(false);
+  scroller=new AssistantDock.Conversation(this);scroller.setFillViewport(true);scroller.setVerticalScrollBarEnabled(false);
   scroller.addView(feed);m.add(body,scroller,-1,0,1,0);
-  LinearLayout compose=m.row(true);m.pad(compose,10,8);
+  compose=m.row(true);m.pad(compose,10,8);
   android.graphics.drawable.GradientDrawable panel=Ui.panel(m,24);
   compose.setBackground(panel);
   body.addView(compose,-1,-2);
   cancelEdit=m.button("取消编辑",false,()->endEdit(true));
   cancelEdit.setTextSize(13);cancelEdit.setVisibility(View.GONE);
   m.add(compose,cancelEdit,-1,m.dp(36),0,0);
+  entry=m.row(true);compose.addView(entry,-1,-2);
   input=new EditText(m);m.styleInput(input,"给时光助手发消息");
   input.setSingleLine(false);input.setHorizontallyScrolling(false);
   input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});
   input.setText(m.vault.pref.getString(draftKey,""));input.setBackground(null);
-  m.pad(input,8,9);input.setMinimumHeight(m.dp(46));input.setMaxLines(3);m.add(compose,input,-1,-2,0,0);
-  LinearLayout bottom=m.row(false);bottom.setGravity(Gravity.CENTER_VERTICAL);compose.addView(bottom,-1,-2);
+  m.pad(input,8,9);input.setMinimumHeight(m.dp(46));input.setMaxLines(3);m.add(entry,input,-1,-2,0,0);
+  LinearLayout bottom=actions=m.row(false);bottom.setGravity(Gravity.CENTER_VERTICAL);entry.addView(bottom,-1,-2);
   m.add(bottom,icon("示例指令","plus",this::examples),m.dp(40),m.dp(42),0,0);
   local=m.button("本机选片",false,()->ask(false));local.setTextSize(13);m.pad(local,11,6);
   local.setBackground(m.touchSurface(m.pale,18));local.setMaxLines(1);
-  m.add(bottom,local,-2,-2,0,1);m.add(bottom,new View(m),0,1,1,0);
+  m.add(bottom,local,-2,-2,0,1);actionGap=new View(m);m.add(bottom,actionGap,0,1,1,0);
   send=icon("发送","send",()->ask(true));stop=icon("停止","stop",this::cancel);
   for(TextView v:new TextView[]{send,stop}){
    v.setBackground(m.touchSurface(m.fg,22));m.add(bottom,v,m.dp(48),m.dp(48),0,1);
   }
   stop.setVisibility(View.GONE);send.setAlpha(input.length()==0?.35f:1f);
-  input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+  input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND|android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
   input.setOnEditorActionListener((v,a,e)->{if(a==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){ask(true);return true;}return false;});
   input.addTextChangedListener(new TextWatcher(){
    public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -110,6 +120,33 @@ final class AlbumAssistant {
    }
   });
   welcome();
+ }
+ // Reflow the existing input, never detach it or restart the keyboard during rotation.
+ private void fitComposer(int w,int h){
+  boolean wide=m.compactWindow(w,h);
+  boolean low=wide&&h<m.dp(260);
+  boolean typing=low&&h<m.dp(220);
+  int next=typing?3:low?2:wide?1:0;
+  if(geometry==next)return;
+  geometry=next;
+  pageTitle.setTextSize(wide?20:23);
+  pageTitle.setEllipsize(TextUtils.TruncateAt.END);
+  pageTitle.setLayoutParams(new LinearLayout.LayoutParams(wide?-2:0,m.dp(46),wide?0:1));
+  if(wide&&status.getParent()==body){
+   body.removeView(status);controls.addView(status,1,new LinearLayout.LayoutParams(0,-2,1));
+  }else if(!wide&&status.getParent()==controls){
+   controls.removeView(status);body.addView(status,1,new LinearLayout.LayoutParams(-1,-2));
+  }
+  controls.setPadding(m.dp(16),m.dp(wide?0:8),m.dp(16),0);
+  // Only the composer and conversation need to share the IME's remaining space.
+  controls.setVisibility(typing?View.GONE:View.VISIBLE);
+  status.setMaxLines(low?1:2);
+  m.pad(compose,10,wide?3:8);
+  entry.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+  input.setLayoutParams(new LinearLayout.LayoutParams(wide?0:-1,-2,wide?1:0));
+  input.setMaxLines(low?1:wide?2:3);
+  actionGap.setVisibility(wide?View.GONE:View.VISIBLE);
+  actions.setLayoutParams(new LinearLayout.LayoutParams(wide?-2:-1,-2));
  }
  boolean activated;
  int editing=-1;
@@ -168,6 +205,7 @@ final class AlbumAssistant {
  void activate(){
   if(deferredReview!=null){resumeTools();return;}
   if(activated){
+   updateGrant();
    if(sid.isEmpty()&&!busy&&!waiting&&m.online)connect();
    return;
   }
@@ -176,7 +214,7 @@ final class AlbumAssistant {
  void connectionInfo(){
   if(busy||waiting)return;
   String model=current==null?"":current.optString("endpoint");
-  new Prompt(m).setTitle("连接电脑").setMessage((model.isEmpty()?"":model+"\n文字直接发送，最多 3 次请求。工具结果分享前会单独询问。\n\n")+"在电脑「连接手机 → Wi-Fi 备份」中允许本机使用助手。两端需处于同一局域网，密钥保留在电脑。")
+  new Prompt(m).setTitle("连接电脑").setMessage((model.isEmpty()?"":model+"\n文字直接发送，可能计费。30 分钟内有效。工具结果分享前会单独询问。\n\n")+"在电脑「连接手机 → Wi-Fi 备份」中允许本机使用助手。两端需处于同一局域网，密钥保留在电脑。")
    .setNegativeButton("关闭",null).setPositiveButton("重新连接",(d,k)->connect()).show();
  }
  void fill(String text){
@@ -199,10 +237,7 @@ final class AlbumAssistant {
     p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.8f);
     p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
     switch(key){
-     case "new":case "edit":
-      if(key.equals("new")){c.drawLine(12,4,6,4,p);c.drawArc(3,4,9,10,180,90,false,p);
-       c.drawLine(3,7,3,18,p);c.drawArc(3,15,9,21,90,90,false,p);c.drawLine(6,21,17,21,p);
-       c.drawArc(14,15,20,21,0,90,false,p);c.drawLine(20,18,20,12,p);}
+     case "edit":
       c.rotate(45,14,9);c.drawRoundRect(12,1,16,16,1,1,p);c.drawLine(12,16,14,19,p);c.drawLine(16,16,14,19,p);break;
      case "copy":c.drawRoundRect(8,8,21,21,3,3,p);c.drawLine(4,15,4,6,p);c.drawArc(4,3,10,9,180,90,false,p);c.drawLine(7,3,15,3,p);break;
      case "plus":c.drawLine(4,12,20,12,p);c.drawLine(12,4,12,20,p);break;
@@ -225,9 +260,25 @@ final class AlbumAssistant {
  }
  void welcome(){
   feed.removeAllViews();feed.setGravity(Gravity.CENTER_VERTICAL);
-  LinearLayout hero=m.row(true);hero.setGravity(Gravity.CENTER_HORIZONTAL);m.pad(hero,6,12);
+  LinearLayout examplesRow=new LinearLayout(m){
+   int mode=-1;
+   @Override protected void onMeasure(int w,int h){
+    int target=m.shortWide()&&MeasureSpec.getSize(w)>=m.dp(540)?1:0;
+    if(mode!=target){
+     mode=target;setOrientation(mode==1?HORIZONTAL:VERTICAL);
+     for(int i=0;i<getChildCount();i++){
+      LinearLayout.LayoutParams item=(LinearLayout.LayoutParams)getChildAt(i).getLayoutParams();
+      item.width=mode==1?0:-1;item.weight=mode;
+     }
+    }
+    super.onMeasure(w,h);
+   }
+  };
+  LinearLayout hero=m.row(true);hero.setGravity(Gravity.CENTER_HORIZONTAL);m.pad(hero,6,6);
   NavIcon mark=new NavIcon(m,HomeSwipe.AI,false);mark.p.setColor(m.green);
   m.add(hero,mark,m.dp(40),m.dp(40),0,3);
+  mark.setVisibility(m.shortWide()?View.GONE:View.VISIBLE);
+  hero.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->mark.setVisibility(m.shortWide()?View.GONE:View.VISIBLE));
   TextView title=m.text("想找哪段回忆？",23,m.fg,true);title.setGravity(Gravity.CENTER);m.pad(title,0,12);
   hero.addView(title);
   String[][] examples={{"找去年海边的日落","找去年海边的日落，最多 12 张"},{"回顾往年今日","往年今日"},{"一起整理人物","人物列表"}};
@@ -239,9 +290,9 @@ final class AlbumAssistant {
    m.add(row,symbol,m.dp(20),m.dp(20),0,4);
    TextView t=m.text(pair[0],15,m.fg,false);m.pad(t,7,8);m.add(row,t,0,-2,1,0);
    m.add(row,Ui.icon(m,"next",18,m.muted),m.dp(18),m.dp(18),0,4);
-   m.add(hero,row,-1,-2,0,5);
+   m.add(examplesRow,row,-1,-2,0,5);
   }
-  feed.addView(hero,-1,-2);
+  hero.addView(examplesRow,-1,-2);feed.addView(hero,-1,-2);
  }
  static CharSequence formatted(String raw){
   SpannableStringBuilder out=new SpannableStringBuilder();
@@ -372,7 +423,9 @@ final class AlbumAssistant {
      if(scope.equals("idea")&&action.equals("new")){
       m.vault.pref.edit().remove("assistant.idea").apply();m.deck.invalidatePage(1);
      }
-     current=result;render(result);
+     current=result;
+     grantEnd=result.has("grantSeconds")?android.os.SystemClock.elapsedRealtime()+1000L*result.optInt("grantSeconds"):-1;
+     render(result);
      if(result.optJSONObject("books")!=null){
       synchronized(m.vault.pref){m.vault.pref.edit().putString("books.desktop",result.optJSONObject("books").toString()).apply();}
       m.deck.invalidatePage(1);
@@ -469,19 +522,38 @@ final class AlbumAssistant {
    bubble(t.optString("reply"),false,-1);
    if(!t.optString("delta").isEmpty())line(t.optString("delta"),false);
  }
+ long grantEnd=-1;
+ String lastGrant="";
+ final Runnable grantTick=this::updateGrant;
+ void updateGrant(){
+  status.removeCallbacks(grantTick);
+  if(!attached()||current==null||busy||waiting||!status.getText().toString().equals(lastGrant))return;
+  showGrant(current);
+ }
+ void showGrant(JSONObject result){
+  status.removeCallbacks(grantTick);
+  long left=Math.max(0,grantEnd-android.os.SystemClock.elapsedRealtime());
+  String time=grantEnd<0?"":left==0?"授权已到期":"还剩 "+((left+59999)/60000)+" 分钟";
+  String model=result.optString("model");
+  lastGrant=model+(time.isEmpty()?"":"    "+time)+(result.optString("endpoint").isEmpty()?"":"    可能计费");
+  status.setText(lastGrant);
+  if(left>0)status.postDelayed(grantTick,(left-1)%60000+1);
+ }
  void render(JSONObject result){
   JSONObject c=result.optJSONObject("chat");
   if(c==null)return;
   partial=null;feed.removeAllViews();feed.setGravity(Gravity.TOP);
-  status.setText(c.optString("label")+"    "+result.optString("model")+(result.optString("endpoint").isEmpty()?"":"    发送可能计费"));
+  showGrant(result);
   JSONArray turns=c.optJSONArray("turns"),photos=c.optJSONArray("rows"),removed=c.optJSONArray("omitted");
   if(turns.length()==0)welcome();
+  int lastStart=0;
   for(int i=0;i<turns.length();i++){
+   lastStart=feed.getChildCount();
    JSONObject t=turns.optJSONObject(i);
    renderTurn(t,i);
   }
   if(turns.length()>0){
-   View last=feed.getChildAt(Math.max(0,feed.getChildCount()-2));
+   View last=feed.getChildAt(lastStart);
    scroller.post(()->{if(current==result)scroller.scrollTo(0,last.getTop());});
   }
   if(photos.length()==0)return;

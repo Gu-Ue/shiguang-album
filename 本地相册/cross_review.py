@@ -139,6 +139,9 @@ def phone(root,rows):
     if phone_active:raise ValueError('请先在手机上完成或取消当前核对')
     import 一键同步 as sync
     if not rows:raise ValueError('暂无可核对记录')
+    # USB import permission does not grant another phone deletion rights.
+    from import_checks import PRIMARY, require_device
+    require_device(PRIMARY)
     adb=sync.adb
     version=re.search(r'versionCode=(\d+)',adb('shell','dumpsys package org.shiguang.album | grep versionCode'))
     if not version or int(version[1])<21:raise ValueError('请连接 USB 并升级手机端到 1.9.4 或更高版本')

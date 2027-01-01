@@ -7,10 +7,21 @@
 )
 
 $ErrorActionPreference = 'Stop'
+$deployed = Test-Path -LiteralPath (Join-Path $PSScriptRoot '部署配置.json')
+$launcher = Join-Path $PSScriptRoot 'setup_album.py'
+if ($deployed -or (Test-Path -LiteralPath $launcher)) {
+    $python = Join-Path $PSScriptRoot '.env\Scripts\python.exe'
+    if (!$deployed -or !(Test-Path -LiteralPath $launcher -PathType Leaf) -or !(Test-Path -LiteralPath $python -PathType Leaf)) {
+        throw '安装目录不完整，请检查部署配置和运行环境。'
+    }
+}
 if (!$SourceFolder -and !$SkipRefresh -and !$PSBoundParameters.ContainsKey('LibraryRoot') -and !$PSBoundParameters.ContainsKey('ImportState')) {
-    $python = 'python.exe'
-    $sync = Join-Path $PSScriptRoot '一键同步.py'
-    & $python -X utf8 -u $sync
+    if ($deployed) {
+        & $python -I -X utf8 $launcher sync
+    } else {
+        $sync = Join-Path $PSScriptRoot '一键同步.py'
+        & 'python.exe' -X utf8 -u $sync
+    }
     $resultCode = $LASTEXITCODE
     if ($Pause) { [void](Read-Host '按 Enter 关闭窗口') }
     exit $resultCode
@@ -41,7 +52,7 @@ function Get-SourceRoot {
     $phone = $shell.Namespace(17).Items() |
         Where-Object { $_.Name -eq $env:ALBUM_MTP_NAME } | Select-Object -First 1
     if (!$phone) {
-        throw '未找到 手机，请设置 ALBUM_MTP_NAME。请接上数据线、解锁手机，在 USB 通知中选择“文件传输”，然后重新运行。'
+        throw '未找到手机，请设置 ALBUM_MTP_NAME。请接上数据线、解锁手机，在 USB 通知中选择“文件传输”，然后重新运行。'
     }
     $volumes = @($phone.GetFolder.Items() | Where-Object { $_.IsFolder })
     $storage = $volumes | Where-Object { $_.Name -match '内部|Internal' } | Select-Object -First 1
@@ -142,6 +153,25 @@ function Set-LibraryFile($entry, [string]$staged) {
 }
 
 function Update-Album {
+    if ($deployed) {
+        $basePath = (Split-Path $PSScriptRoot -Parent).TrimEnd('\') + '\'
+        $targetPath = $library.TrimEnd('\') + '\'
+        if (!$targetPath.StartsWith($basePath, [StringComparison]::OrdinalIgnoreCase)) {
+            throw '导入目录不在当前图库，未刷新。'
+        }
+        & $python -I -X utf8 $launcher rescan
+        if ($LASTEXITCODE -ne 0) { throw '刷新未完成，请检查原生版图库。' }
+        $prefix = $targetPath.Substring($basePath.Length).Replace('\','/')
+        $indexPath = Join-Path $PSScriptRoot '数据\索引.json'
+        $rows = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($indexPath, $utf8))
+        $indexed = @{}
+        foreach ($row in $rows.PSObject.Properties) { $indexed[$row.Value.path] = $row.Value.size }
+        foreach ($media in $imported) {
+            if ($indexed[($prefix + $media.Relative)] -ne $media.Size) { throw '导入项尚未全部编入索引，请重新扫描。' }
+        }
+        Write-Host '电脑相册已刷新。'
+        return
+    }
     $url = 'http://127.0.0.1:18764'
     try {
         $null = Invoke-RestMethod "$url/api/library" -TimeoutSec 2

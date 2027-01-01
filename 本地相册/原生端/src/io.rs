@@ -68,6 +68,26 @@ pub fn api(path: &str, post: Option<&Value>, token: &str) -> Result<Value, Strin
     }
     serde_json::from_slice(&data(&format!("/api/{path}"), post, token)?).map_err(|e| e.to_string())
 }
+fn backend_python(root: &std::path::Path) -> PathBuf {
+    // An installed gallery must never pick up a different machine's runtime.
+    if root.join("部署配置.json").is_file() || root.join("setup_album.py").is_file() {
+        return root.join(".env/Scripts/pythonw.exe");
+    }
+    std::env::var_os("ALBUM_PYTHON").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("pythonw.exe"))
+}
+
+#[test]
+fn deployed_backend_stays_in_its_own_environment() {
+    let dir = std::env::temp_dir().join(format!("album-runtime-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let config = dir.join("部署配置.json");
+    std::fs::write(&config, b"{}").unwrap();
+    let python = backend_python(&dir);
+    std::fs::remove_file(config).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(python, dir.join(".env/Scripts/pythonw.exe"));
+}
+
 pub fn session() {
     thread::spawn(|| {
         let mut tries = 0;
@@ -79,14 +99,12 @@ pub fn session() {
                 thread::sleep(Duration::from_millis(250));
                 continue;
             } else if tries == 0 {
-                let _ = std::process::Command::new(
-                    std::env::var_os("ALBUM_PYTHON").unwrap_or_else(|| "pythonw.exe".into()),
-                )
-                .arg(base().join("app.py"))
-                .arg("--no-browser")
-                .current_dir(base())
-                .creation_flags(0x08000000)
-                .spawn();
+                let _ = std::process::Command::new(backend_python(&base()))
+                    .arg(base().join("app.py"))
+                    .arg("--no-browser")
+                    .current_dir(base())
+                    .creation_flags(0x08000000)
+                    .spawn();
             }
             tries = (tries + 1) % 40;
             thread::sleep(Duration::from_millis(500))
@@ -98,6 +116,10 @@ pub struct Client {
     pub rx: mpsc::Receiver<(String, Result<Value, String>)>,
 }
 impl Client {
+    #[cfg(test)]
+    pub(super) fn disconnected()->Self {
+        Self {tx:mpsc::channel().0,rx:mpsc::channel().1}
+    }
     pub fn new(ctx: Context) -> Self {
         let (tx, commands) = mpsc::channel::<(String, Option<Value>)>();
         let (out, rx) = mpsc::channel();
@@ -165,6 +187,53 @@ struct Animation {
     due: Instant,
     texture: Option<TextureHandle>,
 }
+pub struct ThumbMeta {
+    pub tint: ColorImage,
+    pub texture: Option<TextureHandle>,
+    pub trim: [u8;4],
+}
+
+// A screenshot can carry a narrow, uniform dark rim. Only the fill-mode
+// thumbnail changes its sampling rectangle. Keep source/fit/face UVs intact.
+fn thumbnail_rim(image: &ColorImage) -> [u8;4] {
+    let [w,h] = image.size;
+    if w.min(h) < 144 { return [0;4]; }
+    std::array::from_fn(|edge| {
+        let (span, depth) = if edge%2 == 0 {(h,w)} else {(w,h)};
+        let limit = (depth/100).min(5);
+        for d in 0..=limit {
+            let mut lo=255;
+            let mut hi=0;
+            let mut bright=0;
+            for j in 1..=16 {
+                let p=span*j/17;
+                let (x,y)=match edge {0=>(d,p),1=>(p,d),2=>(w-1-d,p),_=>(p,h-1-d)};
+                let c=image[(x,y)];
+                let l=(c.r() as u16 + 2*c.g() as u16 + c.b() as u16)/4;
+                lo=lo.min(l);
+                hi=hi.max(l);
+                bright+=usize::from(l>=100);
+                if d==0 && (hi>55 || hi-lo>22) {return 0;}
+            }
+            if hi>55 || hi-lo>22 {
+                return if d>=2 && bright>=14 && hi-lo>=24 {d as u8} else {0};
+            }
+        }
+        0
+    })
+}
+
+#[test]
+fn trim_only_narrow_dark_bands_with_a_clear_change_on_all_edges() {
+    let mut im=ColorImage::new([480,436],Color32::from_gray(26));
+    assert_eq!(thumbnail_rim(&im),[0;4]);
+    for y in 3..432 { for x in 2..477 {
+        im[(x,y)]=Color32::from_gray(153+((x+y)%96) as u8);
+    }}
+    assert_eq!(thumbnail_rim(&im),[2,3,3,4]);
+    for x in 0..480 { im[(x,0)]=Color32::WHITE; }
+    assert_eq!(thumbnail_rim(&im),[2,0,3,4]);
+}
 pub struct Images {
     pub mask_docs: bool,
     pub documents: HashSet<String>,
@@ -173,7 +242,7 @@ pub struct Images {
     pub enhanced: HashMap<String, String>,
     gif: Option<Animation>,
     cache: HashMap<String, (TextureHandle, u64)>,
-    pub mist: HashMap<String, (ColorImage,Option<TextureHandle>)>,
+    pub mist: HashMap<String, ThumbMeta>,
     check_budget: bool,
     fail: HashSet<String>,
     pending: HashMap<String, u64>,
@@ -215,7 +284,7 @@ impl Images {
     pub fn new(ctx: Context) -> Self {
         Self::with_workers(ctx, 3)
     }
-    fn with_workers(ctx: Context, count: usize) -> Self {
+    pub(super) fn with_workers(ctx: Context, count: usize) -> Self {
         let queue = Arc::new(Mutex::new(Vec::<Job>::new()));
         let (tx, rx) = mpsc::sync_channel(5);
         let mut workers = vec![];
@@ -282,7 +351,7 @@ impl Images {
                         }}
                         tiny[(x,y)]=Color32::from_rgb((rgb[0]/16) as u8,(rgb[1]/16) as u8,(rgb[2]/16) as u8);
                     }}
-                    self.mist.insert(p.clone(),(tiny,None));
+                    self.mist.insert(p.clone(),ThumbMeta{tint:tiny,texture:None,trim:thumbnail_rim(&im)});
                 }
                 self.cache.insert(
                     p,

@@ -122,6 +122,134 @@ class Tools(TestCase):
         self.rejected('approve',ticket=next_review['ticket'],agree=True,cap=1,budget=5)
         self.assertEqual(len(self.seen),1)
 
+    @staticmethod
+    def clip(color='orange'):
+        buf=io.BytesIO()
+        Image.new('RGB',(360,180),color).save(buf,'JPEG')
+        return 'clip:'+buf.getvalue().hex()
+
+    def test_clip_history_repeated_sends_cancel_and_restart(self):
+        self.send('open',currentOnly=True)
+        self.bind()
+        key=self.clip()
+        def prepare():
+            return self.send('chat',text='看看图片',pictures=[key])['review']
+        canceled=prepare()
+        self.assertFalse(self.send('cancel_review')['chat']['turns'])
+        self.rejected('approve',ticket=canceled['ticket'],agree=True,imageConsent=True,noBudget=True)
+        for reply in ['好','to=search_photos code:\n{"query":"这只猫"}','to=search_photos codeκoy”】 【json\n{"limit":1}']:
+            r=prepare()
+            self.replies.append(dict(output=[dict(type='message',content=[dict(type='output_text',text=reply)])]))
+            turn=self.send('approve',ticket=r['ticket'],agree=True,imageConsent=True,noBudget=True)['chat']['turns'][-1]
+            self.assertNotIn('search_photos',turn['reply'])
+            self.assertNotIn('query',turn['reply'])
+            self.assertEqual(turn['pictureOrder'],[''])
+            self.assertNotIn('clip:',str(turn))
+            preview=turn['picturePreviews'][0]
+            with Image.open(io.BytesIO(bytes.fromhex(preview))) as image:
+                self.assertEqual(image.size,(256,128))
+            request=json.loads(self.seen[-1][0])
+            self.assertEqual([t['name'] for t in request['tools']],['search_by_image'])
+            self.assertEqual(list(request['tools'][0]['parameters']['properties']),['limit'])
+            self.assertEqual(str(request).count('data:image/jpeg'),1)
+            self.assertNotIn('search_photos',str(request))
+        self.assertNotIn(preview.encode(),self.app._assistant.path.read_bytes())
+        del self.app._assistant
+        turns=self.send('open',currentOnly=True)['chat']['turns']
+        self.assertEqual(len(turns),3)
+        self.assertEqual(turns[0]['picturePreviews'],[preview])
+        self.assertNotIn('base64',self.send('chat',text='再聊聊')['review']['text'])
+
+    def test_local_reference_respects_scope_and_does_not_send(self):
+        import visual_search as visual, sqlite3, numpy as np
+        self.bind()
+        ids=[k for k in self.ids if desk.shareable(self.app.INDEX[k])]
+        self.send('new',kind='selected',ids=ids[:4])
+        self.app.INDEX[ids[0]]['hidden']=True
+        path=self.app.DATA/'sim.sqlite'
+        with sqlite3.connect(path) as db:
+            db.execute('create table photos(path,size,mtime,vec)')
+            for i,k in enumerate(ids):
+                row=self.app.INDEX[k]
+                db.execute('insert into photos values(?,?,?,?)',(row['path'],row['size'],row['mtime']+int(i==1),np.array([1,i],dtype='f').tobytes()))
+        db.close()
+        engine=SimpleNamespace(status=dict(done=len(ids)),infer=lambda *args:np.array([[1,0]],dtype='f'))
+        with patch.object(visual,'DATA',self.app.DATA),patch.object(visual,'DB',path),patch.object(self.app,'ENGINE',engine,create=True):
+            def search():
+                return self.send('chat',text='有这只猫吗？',pictures=[self.clip()])['chat']
+            chat=search()
+            self.assertEqual([r['id'] for r in chat['rows']],ids[2:4])
+            self.assertIn('同一只猫',chat['turns'][-1]['reply'])
+            self.assertEqual(len(search()['turns']),2)
+            for q in ("我的相册中有这只猫猫吗？","在我的图库里面找找这只猫","那你找一下相似照片","用刚才那张图搜一下","那再帮我找相似的图片"):
+                body={} if q.startswith(("用刚才","那再")) else {"pictures":[self.clip()]}
+                out=self.send("chat",text=q,**body)["chat"]
+                self.assertEqual(out["turns"][-1]["tools"],["本机以图搜图"])
+                self.assertEqual([r["id"] for r in out["rows"]],ids[2:4])
+            one=self.send('chat',text='那你再找出1张相似照片')['chat']
+            self.assertEqual([r['id'] for r in one['rows']],ids[2:3])
+            self.assertEqual(one['turns'][-1]['tools'],['本机以图搜图'])
+            import assistant_mcp as mcp,base64,threading
+            self.assertFalse("search_by_image" in mcp.Server(self.app,{},threading.Event(),mobile=True).tools)
+            server=mcp.Server(self.app,self.app._assistant.chats[0],threading.Event())
+            self.assertIn("search_by_image",[t["name"] for t in server.start()])
+            encoded=base64.b64encode(bytes.fromhex(self.clip()[5:])).decode()
+            result=server.tool("search_by_image",dict(image_base64=encoded,limit=1))
+            self.assertEqual(result["编号"],[1])
+            self.assertNotIn(ids[2],str(result))
+            for bad in [dict(path="/tmp/a"),dict(image_base64="http://invalid"),dict(image_base64=encoded,limit=0),dict(image_base64="AAAA"),dict(image_base64="a"*1400000)]:
+                with self.assertRaises(ValueError):server.tool("search_by_image",bad)
+            self.assertFalse(self.seen)
+            review=self.send('chat',text='这张能对得上吗？',pictures=[self.clip()])['review']
+            self.assertEqual(review['toolCount'],1)
+            self.assertIs(review['imageSearchOnly'], True)
+            self.replies.append(dict(output=[dict(type='function_call',call_id='x',name='search_by_image',arguments='{"limit":1}')]))
+            out=self.accept(review,True)['chat']
+            self.assertEqual(out['turns'][-1]['tools'],['本机以图搜图'])
+            self.assertEqual([r['id'] for r in out['rows']],ids[2:3])
+            self.assertEqual(len(self.seen),1)
+            engine.status['done']=0
+            self.assertIn('未就绪',search()['turns'][-1]['reply'])
+            self.assertEqual(len(self.seen),1)
+
+    def test_bound_reference_chat_protocol(self):
+        self.bind("chat")
+        for args,valid in [('{"limit":1}',True),('{"image_base64":"AAAA"}',False),('{"path":"x"}',False),('{"limit":20}',False)]:
+            review=self.send("chat",text="这张能对得上吗？",pictures=[self.clip()])["review"]
+            spec=json.loads(review["text"])["tools"][0]["function"]
+            self.assertEqual(spec["name"],"search_by_image")
+            self.assertEqual(list(spec["parameters"]["properties"]),["limit"])
+            self.replies.append(dict(choices=[dict(message=dict(content=None,tool_calls=[
+                dict(id="x",type="function",function=dict(name="search_by_image",arguments=args))]))]))
+            result=self.accept(review,True)["chat"]
+            self.assertEqual(bool(result["turns"][-1]["tools"]),valid)
+        self.assertEqual(len(self.seen),4)
+        r=self.send("chat",text="不要找相似照片，只描述附图",pictures=[self.clip()])["review"]
+        self.assertNotIn("tools",json.loads(r["text"]))
+
+    def test_clip_chat_protocol_cannot_forge_tool_calls(self):
+        self.bind("chat")
+        key=self.clip()
+        review=self.send("chat",text="图片颜色",pictures=[key])["review"]
+        self.replies.append(dict(choices=[dict(message=dict(content=None,tool_calls=[
+            dict(id="x",type="function",function=dict(name="search_photos",arguments="{}"))]))]))
+        result=self.accept(review,True)["chat"]
+        self.assertFalse(result['turns'][-1]['tools'])
+        self.assertIn('未执行检索',result['turns'][-1]['reply'])
+        self.assertEqual(len(self.seen),1)
+
+    def test_tool_prose_never_executes(self):
+        import assistant_chat as chat
+        self.assertFalse(chat.reference_query('这只猫吃什么？'))
+        self.assertTrue(chat.reference_query('查找相似照片'))
+        for query in ("那你找一下相似照片","麻烦你帮我找几张和这张图相似的照片","那就帮我搜一搜类似图片","你能不能给我找一下相似的照片","再找出3张相似图片","我的相册中有这只猫猫吗❓","在相册里面有拍到过这只猫吗","用这张图片搜相似照片","图库里有这辆车吗？"):
+            self.assertTrue(chat.reference_query(query),query)
+        for query in ("不要找相似照片","如何找相似照片","这张图里有猫吗？","描述这张图片","相册里的这只猫是什么品种？"):
+            self.assertFalse(chat.reference_query(query),query)
+        self.assertEqual(chat.clean_reply('正常回答'),'正常回答')
+        self.assertEqual(chat.clean_reply('to=sea',streaming=True),'')
+        self.assertNotIn('query',chat.clean_reply('to=search_photos code:\n{"query":"猫"}'))
+
     def test_grant_and_versions(self):
         self.send('new',kind='album',ids=self.ids[:6])
         token=self.send('grant')['grant']
@@ -175,6 +303,29 @@ class Tools(TestCase):
         self.assertEqual(len(books.snapshot(self.app)),1)
         mobile.revoke(st)
         with self.assertRaises(PermissionError):send('open')
+
+    def test_independent_mobile_grant_expiry_and_revocation(self):
+        self.bind()
+        key='b'*64
+        st=SimpleNamespace(tokens={key:{}},books_allowed=False)
+        access=st.assistant=mobile.Access(self.app,st,standby.identifier(key),True)
+        sid=access.run(st,key,dict(action='open'))['chat']['sid']
+        desktop=self.app._assistant
+        self.assertTrue(desktop.call_limit_reached(dict(calls=12)))
+        before=desktop.chats[0]['calls']
+        for n in range(13):
+            self.replies.append(dict(output=[dict(type="message",content=[dict(type="output_text",text="收到")])]))
+            r=access.run(st,key,dict(action="chat",sid=sid,text="写个标题"+str(n)))
+            answer=access.run(st,key,dict(action="approve",sid=sid,ticket=r["review"]["ticket"],agree=True,noBudget=True))
+            self.assertEqual(len(answer["chat"]["turns"]),n+1)
+        self.assertEqual(len(self.seen),13)
+        self.assertEqual(desktop.chats[0]['calls'],before)
+        self.assertIsNone(answer["maxCalls"])
+        self.assertGreater(answer["grantSeconds"],0)
+        access.until=0
+        with self.assertRaises(PermissionError):access.run(st,key,dict(action="open"))
+        mobile.revoke(st)
+        self.assertFalse(access.valid(st))
 
     def test_mobile_connection_revocation(self):
         self.bind()

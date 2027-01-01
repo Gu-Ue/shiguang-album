@@ -58,7 +58,7 @@ def overview(app):
 
 def refresh(app):
     base=catalog.prior(app.DATA)
-    changed=catalog.effective(app.DATA,base)
+    changed=catalog.effective(app.DATA,base,owned=True)
     if set(changed)!=set(app.INDEX):raise ValueError('目录有变化，请刷新')
     app.save_json(app.DATA/'索引.json',changed)
     app.INDEX=changed
@@ -106,6 +106,7 @@ def annotate(app,selected,patch):
             old=notes(db,k)
             note=dict(old,**values)
             if note.get('category')=='自动':note.pop('category')
+            if note.get('category')=='证件':note.pop('notDocument',None)
             if add or remove:
                 note['tags']=list(dict.fromkeys([t for t in old.get('tags',[]) if t not in remove]+add))
             if any(note.get(f,history.DEFAULT.get(f))!=old.get(f,history.DEFAULT.get(f)) for f in fields-{'untag'}):
@@ -117,12 +118,52 @@ def annotate(app,selected,patch):
     return change
 
 
+def correct_documents(app,selected,remove):
+    if type(remove) is not bool:
+        raise ValueError('请选择移出或恢复证件')
+    hints=app.DATA/'证件保护.json'
+    try:
+        flags=json.loads(hints.read_text('utf8'))
+        if not isinstance(flags,dict):raise ValueError
+    except FileNotFoundError:
+        flags={}
+    except (OSError,ValueError) as exc:
+        raise ValueError('无法读取证件保护状态，请刷新后重试') from exc
+    with catalog.connect(app.DATA) as db:
+        db.execute('BEGIN IMMEDIATE')
+        before,updates={},{}
+        for key,row in selected.items():
+            old=notes(db,key)
+            current=catalog.is_document(flags,row,old)
+            if current!=remove or (not remove and old.get('notDocument') is not True):
+                raise ValueError('证件状态已变化，请刷新后重新选择')
+            updated=old.copy()
+            if remove:
+                if old.get('category')=='证件':updated.pop('category')
+                updated['notDocument']=True
+            else:
+                updated.pop('notDocument')
+                if not flags.get(catalog.tag(row)):updated['category']='证件'
+            before[key],updates[key]=old,updated
+        title=('移出证件' if remove else '恢复证件')+f' {len(updates)} 项'
+        change=history.record(db,app,title,before,updates)
+        assign(db,updates)
+    refresh(app)
+    return change
+
+
 def edit(app,body):
     selected=rows(app,body)
     field=body['field']
     value=body['value']
     if field=='annotation':return annotate(app,selected,value)
-    if field in ('albums','tags'):
+    if field=='notDocument':return correct_documents(app,selected,value)
+    if field=='folderAlbums':
+        # Only accept a current, indexed album key. This is membership metadata, never a filesystem destination.
+        if (not isinstance(value,list) or len(value)!=1 or not isinstance(value[0],str)
+                or not value[0] or not any(x.get('album')==value[0] for x in list(app.INDEX.values()))):
+            raise ValueError('相册已变化，请刷新后重新选择')
+    elif field in ('albums','tags'):
         value=list(dict.fromkeys(clean(v) for v in value if clean(v)))
         if not value or len(value)>50:raise ValueError('请填写标签或相册名')
     elif field=='rating':
@@ -142,13 +183,18 @@ def edit(app,body):
         updates={}
         for k,x in selected.items():
             n=before[k].copy()
-            if field in ('albums','tags'):
+            if field in ('albums','tags','folderAlbums'):
+                if field=='folderAlbums' and not body.get('remove') and x.get('album')==value[0]:
+                    continue
                 old=n.get(field,[])
                 n[field]=[t for t in old if t not in value] if body.get('remove') else list(dict.fromkeys(old+value))
             elif field=='date':
                 if value:n['date']=value+x['date'][10:]
                 else:n.pop('date',None)
             elif field=='category' and value=='自动':n.pop(field,None)
+            elif field=='category' and value=='证件':
+                n.pop('notDocument',None)
+                n[field]=value
             else:n[field]=value
             default=history.DEFAULT.get(field)
             if n.get(field,default)!=before[k].get(field,default):
@@ -278,17 +324,71 @@ def do_task(fn):
     return dict(started=True)
 
 
-def export(app,selected,mode,share=False,watermark=''):
-    if mode not in ('原图','微信','去定位','证件'):raise ValueError('请选择导出方式')
-    if mode!='原图' and any(x['video'] for x in selected.values()):raise ValueError('视频仅支持原件导出，可能携带定位')
-    if mode=='证件' and not clean(watermark,60):raise ValueError('请填写证件用途水印')
+def export_folder(app):
     folder=app.DATA/'分享导出'
     if folder.resolve()!=folder:raise ValueError('导出目录异常')
     folder.mkdir(exist_ok=True)
+    return folder
+
+
+def draw_watermark(im, purpose):
+    draw = ImageDraw.Draw(im, 'RGBA')
+    width = im.width - 2 * max(2, im.width // 32)
+    size = max(12, min(im.height // 5, im.width // max(24, len(purpose) + 4)))
+    # Measure visible glyphs, including side bearings. A short image may
+    # have room for just one complete copy instead of three cropped ones.
+    while size >= 6:
+        try:
+            font = ImageFont.truetype('msyh.ttc', size)
+        except OSError:
+            if not purpose.isascii():
+                raise ValueError('缺少中文字体，未导出证件副本')
+            font = ImageFont.load_default()
+        lines = []
+        for part in purpose.splitlines():
+            left, _, right, _ = font.getbbox(part)
+            if right - left <= width:
+                lines.append(part)
+                continue
+            line = ''
+            for char in part:
+                left, _, right, _ = font.getbbox(line + char)
+                if line and right - left > width:
+                    lines.append(line)
+                    line = ''
+                line += char
+            lines.append(line)
+        text = '\n'.join(lines)
+        style = dict(font=font, spacing=max(1, size // 6), align='center')
+        left, top, right, bottom = draw.multiline_textbbox((0, 0), text, **style)
+        height = bottom - top
+        if right - left <= width and height <= im.height - 4:
+            positions = (0.2, 0.5, 0.8) if height <= im.height * 0.26 else (0.5,)
+            x = (im.width - right - left) // 2
+            for ratio in positions:
+                y = round(im.height * ratio - (bottom + top) / 2)
+                draw.multiline_text((x, y), text, fill=(150, 34, 24, 125), **style)
+            return
+        size = max(6, size * 3 // 4) if size > 6 else 0
+    raise ValueError('图片太小，无法完整显示用途水印，请缩短用途或使用更大的照片')
+
+
+def export(app,selected,mode,share=False,watermark=''):
+    if not selected:raise ValueError('请先选择照片或视频')
+    if share and (not hubstate() or not sys.modules['phone_control'].hub.host):
+        raise ValueError('请先开启电脑无线连接')
+    if mode not in ('原图','微信','去定位','证件'):raise ValueError('请选择导出方式')
+    if mode!='原图' and any(x['video'] for x in selected.values()):raise ValueError('视频仅支持原件导出，可能携带定位')
+    if mode=='证件':
+        watermark=clean(watermark,60)
+        if not watermark:raise ValueError('请填写证件用途水印')
+    folder=export_folder(app)
     final=folder/(datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+mode+'-'+secrets.token_hex(3)+'.zip')
     tmp=final.with_suffix('.partial')
+    owned=False
     try:
-        with zipfile.ZipFile(tmp,'x',allowZip64=True) as z:
+        with zipfile.ZipFile(tmp,'x',allowZip64=True,strict_timestamps=False) as z:
+            owned=True
             for i,(k,x) in enumerate(selected.items(),1):
                 p=app.safe_path(x['path'])
                 with fv.Pin(p,k,x['version'],modify=False) as pin:
@@ -301,13 +401,7 @@ def export(app,selected,mode,share=False,watermark=''):
                             im.info.clear()
                             if mode=='微信':im.thumbnail((1920,1920),Image.Resampling.LANCZOS)
                             if mode=='证件':
-                                draw=ImageDraw.Draw(im,'RGBA')
-                                try:font=ImageFont.truetype('msyh.ttc',max(12,im.width//max(24,len(watermark)+4)))
-                                except OSError:
-                                    if not watermark.isascii():raise ValueError('缺少中文字体，未导出证件副本')
-                                    font=ImageFont.load_default()
-                                for j in (0.2,0.5,0.8):
-                                    draw.text((im.width*0.5,im.height*j),watermark,font=font,anchor='mm',fill=(150,34,24,125))
+                                draw_watermark(im,watermark)
                             with io.BytesIO() as buf:
                                 im.save(buf,'JPEG',quality=83 if mode=='微信' else 96)
                                 z.writestr(f'{i:04}.jpg',buf.getvalue())
@@ -315,11 +409,15 @@ def export(app,selected,mode,share=False,watermark=''):
         with zipfile.ZipFile(tmp) as z:
             if z.testzip():raise IOError('压缩文件校验失败')
         tmp.rename(final)
+    except FileNotFoundError as exc:
+        raise ValueError('导出未完成，文件或目录已移走。请刷新图库，检查所选文件后重试。') from exc
+    except PermissionError as exc:
+        raise ValueError('导出未完成。请检查文件占用和导出目录的写入权限后重试。') from exc
     finally:
-        if tmp.is_file():tmp.unlink()
+        if owned and tmp.is_file():tmp.unlink()
     if share:
         st=hubstate()
-        if not st or not sys.modules['phone_control'].hub.host:raise ValueError('请先开启电脑无线连接')
+        if not st or not sys.modules['phone_control'].hub.host:return f'无线连接已关闭，未分享。已保存到 {final}'
         code=secrets.token_urlsafe(28)
         st.shared=(code,time.monotonic()+600,final,fv.version(code,final.stat()))
         return 'https://'+sys.modules['phone_control'].hub.host+':18765/share/'+code
@@ -380,8 +478,11 @@ def handle(app,body):
         selected=rows(app,body)
         return do_task(lambda:export(app,selected,body['mode'],body.get('share'),body.get('watermark','')))
     elif action=='revoke':
-        if hubstate():hubstate().shared=None
-    elif action=='folder':os.startfile(str(app.DATA/'分享导出'))
+        state=hubstate()
+        if state is not None:state.shared=None
+        if str(task.get('message','')).startswith('https://'):
+            task['message']='临时分享已撤销，导出的文件仍保留在本机。'
+    elif action=='folder':os.startfile(str(export_folder(app)))
     elif action in ('key','restore','offsite','identity'):
         subprocess.Popen([sys.executable,str(app.APP/'recovery.py'),'--'+action],creationflags=0x08000000)
     elif action=='backup':

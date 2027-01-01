@@ -71,7 +71,7 @@ def add(app,changes,source='电脑'):
             if app.READY:studio.refresh(app)
             else:
                 # A one-off USB sync process has no desktop engine.
-                app.INDEX=catalog.effective(app.DATA,catalog.prior(app.DATA))
+                app.INDEX=catalog.effective(app.DATA,catalog.prior(app.DATA),owned=True)
         return dict(ok=True,changed=len(edits),**(dict(change=change) if source=="电脑" else {}))
 
 

@@ -375,6 +375,8 @@ final class Motion {
   boolean active=true;
   ValueAnimator animator;
   Playback(Main m){host=m;setBounds(0,0,m.dp(28),m.dp(28));}
+  public int getIntrinsicWidth(){return host.dp(28);}
+  public int getIntrinsicHeight(){return host.dp(28);}
   void set(boolean playing,float ratio){
    fraction=Math.min(1,Math.max(0,ratio));
    if(active!=playing){
@@ -390,7 +392,7 @@ final class Motion {
   }
   public void draw(Canvas c){
    Rect box=getBounds();int save=c.save();c.translate(box.left,box.top);c.scale(box.width()/100f,box.height()/100f);
-   ink.setColor(host.accentInk);ink.setStrokeWidth(6);ink.setStyle(Paint.Style.STROKE);ink.setAlpha(70);
+   ink.setColor(host.aurora?Color.WHITE:host.accentInk);ink.setStrokeWidth(6);ink.setStyle(Paint.Style.STROKE);ink.setAlpha(70);
    c.drawCircle(50,50,45,ink);ink.setAlpha(255);c.drawArc(5,5,95,95,-90,fraction*360,false,ink);
    float left=51-5*k,right=51+5*k;
    path.reset();path.moveTo(35,30);path.lineTo(left,39-9*k);path.lineTo(left,61+9*k);path.lineTo(35,70);path.close();

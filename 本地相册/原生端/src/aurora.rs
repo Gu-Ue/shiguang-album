@@ -139,11 +139,12 @@ pub fn header(u: &Ui, tex: &TextureHandle, top: f32) {
         tex.id(),
         band,
         Rect::from_min_max(pos2(shift, 0.), pos2(0.986 + shift, 1.)),
-        Color32::from_white_alpha(if dark { 175 } else { 155 }),
+        // A bare line icon needs contrast over the bright end of the wave.
+        Color32::from_white_alpha(if dark { 52 } else { 54 }),
     );
     if let Some(point) = pos {
         let k = (point.x - band.left()) / band.width();
-        if k > 0.18 {
+        if k > 0.18 && point.y > r.top()+54. {
             let a = pos2(
                 point.x,
                 band.top() + band.height() * (0.49 + 0.24 * (k * 9.4 - 1.8).sin()),

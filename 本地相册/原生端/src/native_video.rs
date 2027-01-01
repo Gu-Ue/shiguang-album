@@ -58,6 +58,8 @@ pub struct Status {
 }
 impl Status {
     // Match the visible frame instead of rounding only the black letterbox.
+    // Keep the native surface at video aspect in both modes. The parent paints
+    // letterboxing so a paused frame never scales baked-in bars across a resize.
     pub fn fit(&self, [x,y,w,h]: [i32;4]) -> [i32;4] {
         if !self.aspect.is_finite() || self.aspect<=0. {return [x,y,w,h];}
         let width=((h as f32*self.aspect).round() as i32).clamp(1,w.max(1));
@@ -74,6 +76,12 @@ fn video_frame_fits_without_stretching_or_covering_controls() {
     assert_eq!(status.fit(area),[765,75,390,780]);
     status.aspect=2.5;
     assert_eq!(status.fit(area),[85,115,1750,700]);
+    status.aspect=16./9.;
+    let window=[0,62,962,495];
+    let before=status.fit(window);
+    assert_eq!(before,[41,62,880,495]);
+    assert_eq!(status.fit([0,0,1536,792]),[64,0,1408,792]);
+    assert_eq!(status.fit(window),before);
 }
 #[derive(Debug, PartialEq)]
 pub enum Failure {

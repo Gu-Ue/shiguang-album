@@ -122,6 +122,21 @@ class ThumbnailTests(unittest.TestCase):
             self.assertEqual(first.result(timeout=5), second)
         self.assertEqual(list(self.cache.iterdir()), [second])
 
+    def test_video_uses_native_ffmpeg_if_python_package_missing(self):
+        native = self.app.APP / '原生端' / 'ffmpeg.exe'
+        if not native.is_file():
+            self.skipTest('native video tools not installed')
+        f = self.media / 'A' / 'clip.mp4'
+        subprocess.run([str(native), '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=size=480x320:rate=24:d=0.3', str(f)], check=True,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        with patch.dict('sys.modules', imageio_ffmpeg=None):
+            self.app.scan()
+            key = next(iter(self.app.INDEX))
+            with self.app.Image.open(self.app.thumbnail(key)) as im:
+                im.load()
+                self.assertEqual(im.size, (480, 320))
+
     @unittest.skipUnless(importlib.util.find_spec('imageio_ffmpeg'), 'video requires imageio-ffmpeg')
     def test_video_failure_and_retry(self):
         import imageio_ffmpeg

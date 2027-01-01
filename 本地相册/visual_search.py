@@ -30,7 +30,7 @@ def preview(p):
 
 def pixels(p):
     import numpy as np
-    with Image.open(io.BytesIO(preview(p)) if p.suffix.lower()=='.nef' else p) as im:
+    with Image.open(io.BytesIO(preview(p)) if getattr(p,'suffix','').lower()=='.nef' else p) as im:
         im.draft('RGB',(300,300))
         im=ImageOps.exif_transpose(im).convert('RGB').resize((224,224),Image.Resampling.BICUBIC)
         a=np.asarray(im,dtype='f')/255
@@ -42,7 +42,7 @@ def intent(text):
     """One inference per query. Only use counts explicitly requested by the user."""
     text=re.sub(r'^(?:请)?(?:帮我)?(?:搜一下|查找|找一下|找出|搜索)(?:一下)?','',text.strip()).strip() or text
     compact=re.sub(r'\s+','',text).translate(str.maketrans('２３４５６７８９','23456789'))
-    compact=re.sub(r'^双人','两人',compact)
+    if compact.startswith('双人'):compact='两'+compact[1:]
     match=re.fullmatch(r'([二两三四五六七八九2-9])(?:个?人|位)(?:的)?(?:合影|合照|合拍|集体照|合影照|照|合影照片)',compact)
     if match:
         number='零一二三四五六七八九'
@@ -53,6 +53,14 @@ def intent(text):
         return compact+'的照片',None
     if compact in ('海边日落','海上日落','海边的日落'):
         return '大海上的日落',None
+    # Short spoken requests. Preserve literal place names, counts and
+    # longer compositional descriptions. One embedding per query as before.
+    if request:=re.fullmatch(r'(?:麻烦|请)?(?:给我|帮我|我想)(?:看看|看一下|找找|看)(.+)',text):
+        subject=request[1].strip().rstrip('。？！!?').strip()
+        subject=subject.removesuffix('的照片').removesuffix('的图片').strip()
+        if (1<=len(subject)<=8 and subject not in ('看','一下','照片','图片')
+                and not re.search(r'[\s\d]|合影|合照|[不没别]|视频|照片|图片',subject)):
+            text='照片里的'+subject
     return text,None
 
 def rerank_people(results,number):
@@ -89,15 +97,22 @@ def index_stamp(path):
         return None
 
 
-def ranked_rows(db,keys,q,cosine=False):
+def ranked_rows(db,keys,q,cosine=False,*,limit=None,stop=None):
     """Stream bounded blocks. Do not keep a second copy of the photo index."""
     import numpy as np
     q=np.asarray(q,dtype='f').reshape(-1)
     if not q.size or not np.isfinite(q).all():
         raise ValueError('画面搜索暂时不可用，请重新输入关键词')
-    cursor=db.execute('select path,size,mtime,vec from photos')
+    import heapq
+    sql='select path,size,mtime,vec from photos'
+    if limit and len(keys)<=128:
+        # Point lookups for a selection or small album. The live DB indexes path.
+        cursor=db.execute(sql+' where path in ('+','.join('?' for _ in keys)+')',tuple(keys))
+    else:
+        cursor=db.execute(sql)
     scores=[]
     while rows:=cursor.fetchmany(256):
+        if stop is not None and stop.is_set():raise ValueError("检索已取消")
         valid=[(p,s,t,v) for p,s,t,v in rows if p in keys and keys[p][1:]==(s,t)
                and isinstance(v,bytes) and len(v)==q.nbytes]
         if not valid:continue
@@ -110,9 +125,27 @@ def ranked_rows(db,keys,q,cosine=False):
             with np.errstate(divide='ignore',invalid='ignore'):
                 values=values/norms
         values=values.tolist()
-        scores.extend((value,keys[p][0],s,t,p) for (p,s,t,_),value in zip(valid,values) if math.isfinite(value))
+        block=((value,keys[p][0],s,t,p) for (p,s,t,_),value in zip(valid,values) if math.isfinite(value))
+        if limit:
+            # Preserve the full tuple tie-break, even across 256-row block boundaries.
+            for row in block:
+                if len(scores)<limit:heapq.heappush(scores,row)
+                elif row>scores[0]:heapq.heapreplace(scores,row)
+        else:scores.extend(block)
     scores.sort(reverse=True)
     return scores
+
+
+def reference_photos(engine, items, jpeg, *, limit=12, stop=None):
+    """Rank an in-memory reference against current, in-scope indexed files only."""
+    import numpy as np
+    keys={r['path']:(k,r['size'],r['mtime']) for k,r in items.items() if r.get('version')}
+    if not keys:return []
+    vector=engine.infer(np.stack([pixels(io.BytesIO(jpeg))]),[101,102],'image_embeds')[0]
+    norm=np.linalg.norm(vector)
+    if not np.isfinite(norm) or norm<=0:raise ValueError('参考图不可用')
+    with closing(sqlite3.connect(DB.as_uri()+'?mode=ro',uri=True,timeout=.5)) as db:
+        return [k for _,k,*_ in ranked_rows(db,keys,vector/norm,cosine=True,limit=limit,stop=stop)]
 
 
 def similar_photos(items,key,stamp):
@@ -187,7 +220,12 @@ class Search:
             opts.intra_op_num_threads=4
             opts.inter_op_num_threads=1
             opts.enable_cpu_mem_arena=False
-            opts.enable_mem_pattern=False
+            # Let ORT reuse temporary buffers during each fixed-shape run.
+            # Keep the CPU arena disabled; no additional model or output cache.
+            opts.enable_mem_pattern=True
+            # Skip the additional packed weight buffers used by the CPU provider.
+            opts.add_session_config_entry('session.disable_prepacking','1')
+            opts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
             opts.add_session_config_entry('session.intra_op.allow_spinning','0')
             self.session=ort.InferenceSession(str(DIR/'model.onnx'),opts,providers=['CPUExecutionProvider'])
         return self.session

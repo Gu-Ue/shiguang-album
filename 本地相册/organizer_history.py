@@ -11,12 +11,12 @@ import file_versions as fv
 
 PAGE = 12
 CONFLICT = '记录已变化，请重新查看最近操作'
-LABEL = dict(albums='相册', tags='标签', rating='评分', date='显示日期', category='分类',
+LABEL = dict(notDocument='移出证件', albums='相册', folderAlbums='文件夹相册', tags='标签', rating='评分', date='显示日期', category='分类',
              note='备注', hide='从回忆隐藏', reject='待删', books='相册列表', smart='智能相册',
              preferences='回忆设置', people='隐藏人物', ranges='隐藏日期', hiddenIds='隐藏的照片',
              start='开始日期', end='结束日期', query='关键词', folder='文件夹', mode='范围',
              chat='聊天图片', album='相册', tag='标签')
-DEFAULT = dict(note='', tags=[], albums=[], rating=0, hide=False, reject=False)
+DEFAULT = dict(notDocument=False, note='', tags=[], albums=[], folderAlbums=[], rating=0, hide=False, reject=False)
 
 
 def text(field, v):
@@ -29,6 +29,9 @@ def text(field, v):
     if isinstance(v, list):
         return '、'.join(map(str,v)) or '无'
     if field == 'rating':
+        # Smart rules store display labels, photo edits store a number.
+        if isinstance(v, str) and v and not v.isdecimal():
+            return v
         return f'{v} 星' if v else '未评分'
     return str(v) if v else '未设置'
 
@@ -38,7 +41,7 @@ def short(values):
 
 
 def edit_title(field, remove, value, amount):
-    if field in ('tags','albums'):
+    if field in ('tags','albums','folderAlbums'):
         action = ('移除' if remove else '添加') + '标签' if field == 'tags' else ('移出相册' if remove else '加入相册')
         return f'{amount} 项 · {action}「{short(value)}」'
     if field == 'note':
@@ -63,7 +66,7 @@ def record(db, app, title, before, after, *, settings=None, source='电脑', cle
             continue
         x = app.INDEX[key]
         changes[key] = dict(patch=patch, version=x['version'], name=x['name'],
-                            date=x.get('originalDate',x['date']), sensitive=key in protected or x.get('category')=='证件')
+                            date=x.get('originalDate',x['date']), sensitive=key in protected or x.get('category')=='证件' or 'notDocument' in patch)
     settings = {k:v for k,v in (settings or {}).items() if v[0]!=v[1]}
     if not changes and not settings:
         return None

@@ -356,7 +356,8 @@ final class AlbumMotion {
   FrameLayout layer=menu=new FrameLayout(m),panel=new FrameLayout(m);
   layer.setOnClickListener(v->dismiss(null));int w=m.viewerBody.getWidth(),side=Math.min(dp(100),(w-dp(10))/ids.size());
   FrameLayout.LayoutParams fanParams=new FrameLayout.LayoutParams(-1,side+dp(85),Gravity.BOTTOM);
-  fanParams.bottomMargin=m.viewerBottom==null?dp(55):m.viewerBottom.getHeight();
+  int desired=m.viewerBottom==null?dp(55):m.viewerBottom.getHeight();
+  fanParams.bottomMargin=Math.max(0,Math.min(desired,m.viewerBody.getHeight()-fanParams.height));
   layer.addView(panel,fanParams);
   for(int i=0;i<ids.size();i++){
    int j=ids.get(i);float f=i-(ids.size()-1)*.5f;

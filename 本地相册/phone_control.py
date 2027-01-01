@@ -1,11 +1,11 @@
-import os,sys
 """Local-only controls for the existing paired HTTPS album bridge."""
-import sys,subprocess,threading,time,json,ipaddress
+import os,sys,subprocess,threading,time,json,ipaddress
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'手机端'))
 import bridge as b
 import standby
+from import_checks import adb_program, require_device
 LOCK=threading.RLock()
 windows=0x08000000
 def options():
@@ -24,9 +24,9 @@ def options():
         found.sort(key=lambda pair:pair[0]!=preferred)
     return found+remote
 
-def adb(*args):
-    p=subprocess.run([os.environ.get('ALBUM_ADB','adb.exe'),'-s',os.environ.get('ALBUM_DEVICE',''),*args],capture_output=True,creationflags=windows,timeout=8)
-    if p.returncode:raise ValueError('请连接已授权的 OPPO，解锁并允许 USB 调试')
+def adb(*args,serial):
+    p=subprocess.run([str(adb_program()),'-s',serial,*args],capture_output=True,creationflags=windows,timeout=8)
+    if p.returncode:raise ValueError('请连接已授权的手机，解锁并允许 USB 调试')
     return p.stdout.decode('utf8','replace')
 
 class Hub:
@@ -73,25 +73,26 @@ class Hub:
             self.state.books_allowed=False
         if self.usb_port:
             try:
-                if 'tcp:18768 '+self.usb_port in adb('reverse','--list'):adb('reverse','--remove','tcp:18768')
+                if 'tcp:18768 '+self.usb_port in adb('reverse','--list',serial=self.usb_serial):adb('reverse','--remove','tcp:18768',serial=self.usb_serial)
             except (OSError,ValueError,subprocess.TimeoutExpired):pass
             self.usb_port=''
         for server in self.servers:
             server.shutdown();server.server_close()
         self.servers=[];self.state=None;self.host='';self.temporary=False
-    def usb(self):
+    def usb(self,expected=None):
         if self.state:raise ValueError('请先停止无线连接')
-        if 'tcp:18768 ' in adb('reverse','--list'):raise ValueError('数据线端口已占用，请拔插数据线后重试')
+        serial,_=require_device(expected)
+        if 'tcp:18768 ' in adb('reverse','--list',serial=serial):raise ValueError('数据线端口已占用，请拔插数据线后重试')
         st=b.State()
         if not st.tokens:raise ValueError('请先完成一次无线配对')
         st.refresh();st.engine=self.search_engine;st.code='';st.last_seen=0
         tcp=b.Server(('127.0.0.1',0),st)
         port='tcp:'+str(tcp.server_port)
-        try:adb('reverse','--no-rebind','tcp:18768',port)
+        try:adb('reverse','--no-rebind','tcp:18768',port,serial=serial)
         except Exception:
             tcp.server_close()
             raise
-        self.state=st;self.usb_port=port
+        self.state=st;self.usb_port=port;self.usb_serial=serial
         threading.Thread(target=tcp.serve_forever,args=(.2,),daemon=True).start()
         self.servers.append(tcp)
     def start(self,host,dual=False,wake=None):
@@ -140,10 +141,14 @@ class Hub:
         except Exception:
             self.stop()
             raise ValueError('连接端口不可用，请关闭旧版手机连接窗口后重试')
-    def sync(self):
+    def sync(self,expected=None):
         if self.process is not None:return
+        serial,_=require_device(expected)
+        interpreter = Path(sys.executable)
+        if interpreter.name.lower() == 'pythonw.exe':
+            interpreter = interpreter.with_name('python.exe')
         self.progress='正在读取手机相册…';self.result=None
-        proc=subprocess.Popen([sys.executable,'-X','utf8','-u',str(BASE/'一键同步.py')],cwd=BASE,creationflags=windows,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding='utf8',errors='replace')
+        proc=subprocess.Popen([str(interpreter),'-X','utf8','-u',str(BASE/'一键同步.py')],env=dict(os.environ,ALBUM_DEVICE=serial),cwd=BASE,creationflags=windows,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding='utf8',errors='replace')
         self.process=proc
         def read():
             lines=[]
@@ -194,10 +199,23 @@ class Hub:
                     self.state.sessions.cancel()
             elif action=='noalbums':
                 if self.state:self.state.books_allowed=False
-            elif action=='usb':self.usb()
+            elif action=='usb':self.usb(body.get('usbKey'))
             elif action=='stop':
                 standby.change('pause-wake','','',[],None)
                 self.stop()
+            elif action=='cancel-update':
+                if self.state:
+                    import app_release
+                    app_release.cancel_offer(self.state)
+            elif action=='offer-update':
+                if self.usb_port or self.process:raise ValueError('请先结束数据线任务')
+                import app_release
+                if not (self.state.tokens if self.state else b.AUTH.exists() and json.loads(b.AUTH.read_text())):
+                    raise ValueError('请先完成手机配对')
+                info,_=app_release.load(b.RELEASE,b.identity(),True)
+                if not self.state:self.start(body.get('host',''))
+                self.temporary=False
+                app_release.offer(self.state,info)
             elif action=='pin':
                 if not self.state or self.usb_port:raise ValueError('请先开启无线连接')
                 self.temporary=False
@@ -208,7 +226,7 @@ class Hub:
                 self.state.forget();self.stop()
             elif action=='sync':
                 if getattr(self.state,'upload_until',0)>time.monotonic() or self.state and any(self.state.sessions.remaining(k) for k in self.state.tokens):raise ValueError('请先暂停 Wi-Fi 接收')
-                self.sync()
+                self.sync(body.get("usbKey"))
             elif action!='status':raise ValueError('操作无效')
             st=self.state
             if st and self.revision!=version:st.refresh();self.revision=version
@@ -229,7 +247,10 @@ class Hub:
                     assistant_mobile.revoke(st)
             owner=getattr(b.app,'_assistant',None)
             chosen=next((r for r in owner.store.summaries() if r['active']),None) if owner else None
-            return dict(assistant=assistant,assistantModel=(chosen['url']+' · '+chosen['model'] if chosen else ''),
+            import app_release
+            notice,offered=app_release.display(st)
+            return dict(appUpdate=notice,updateOffered=offered,
+                        assistant=assistant,assistantModel=(chosen['url']+' · '+chosen['model'] if chosen else ''),
                         wake=standby.panel(st.sessions if st else None),temporary=self.temporary,receive=max(0,int(getattr(st,'upload_until',0)-time.monotonic()+.99)),
                         receiving=getattr(st,'progress',''),albumSync=getattr(st,'books_allowed',False),
                         bookTime=getattr(st,'book_time',''),usb=bool(self.usb_port),active=bool(st),host=self.host,choices=choices,tailscale=remote,dual=getattr(st,"routes",{}).get("tailscale",""),remote=b.overlay_ip(self.host),paired=bool(st.tokens if st else b.AUTH.exists() and json.loads(b.AUTH.read_text())),

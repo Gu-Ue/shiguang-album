@@ -12,7 +12,7 @@ fidelity scenery scenery_gpu scenery_model scenery_worker scenery_preview scener
 insights organizer_history people phone_control places recovery studio trash_cleanup
 visual_search wireless standby 一键同步 相册备份""".split()
 PHONE = "app_release audit bridge build compact documents previews".split()
-JAVA = """AlbumMotion AppUpdate Feedback Frost Ui Enhancement AlbumAssistant AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
+JAVA = """AppUpdate Feedback Frost Ui Enhancement AlbumAssistant AssistantDock AlbumLesson AlbumMotion AlbumQuery Appearance Aurora Books Cleanup CrossReview GridScale GuidePlacement
 HomeDeck HomeSwipe KeepSelection Main MonthRail Mosaic Motion NavIcon PageMotion PhotoFilter
 PhotoMotion Prompt PromptCard ShareFile Space TileStore Tunnel Vault VersionKey Wake Wireless""".split()
 FILES = (

@@ -16,4 +16,7 @@ echo https://www.python.org/downloads/release/python-3119/
 pause
 exit /b 1
 :end
-if errorlevel 1 pause
+if errorlevel 1 (
+  pause
+  exit /b 1
+)

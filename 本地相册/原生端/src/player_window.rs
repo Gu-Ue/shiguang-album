@@ -43,6 +43,38 @@ impl Window {
         self.message = "无法创建原生播放窗口";
     }
 }
+fn movie_double_click(u:&mut Ui,r:Rect,ready:bool)->bool {
+    ready && u.interact(r,Id::new("movie surface"),Sense::click())
+        .double_clicked_by(PointerButton::Primary)
+}
+
+#[test]
+fn fullscreen_gesture_requires_two_primary_clicks_on_ready_video() {
+    for (ready,button,inside,expected) in [
+        (true,PointerButton::Primary,true,1),
+        (false,PointerButton::Primary,true,0),
+        (true,PointerButton::Secondary,true,0),
+        (true,PointerButton::Primary,false,0),
+    ] {
+        let c=Context::default();
+        let pos=pos2(160.,if inside{150.}else{30.});
+        let mut count=0;
+        for press in [None,Some(true),Some(false),Some(true),Some(false)] {
+            let mut events=vec![Event::PointerMoved(pos)];
+            if let Some(pressed)=press {
+                events.push(Event::PointerButton{pos,button,pressed,modifiers:Modifiers::NONE});
+            }
+            let _=c.run(RawInput{events,..Default::default()},|c|{
+                CentralPanel::default().show(c,|u|{
+                    let r=Rect::from_min_size(pos2(0.,64.),vec2(640.,360.));
+                    if movie_double_click(u,r,ready){count+=1;}
+                });
+            });
+        }
+        assert_eq!(count,expected);
+    }
+}
+
 impl eframe::App for Window {
     fn update(&mut self, c: &Context, _: &mut eframe::Frame) {
         let mut expand = c.input(|i| i.key_pressed(Key::F));
@@ -91,10 +123,6 @@ impl eframe::App for Window {
             }
             expand |= viewer::controls(c, bar, s, &mut self.volume, self.fullscreen,1.,false).1;
         }
-        if expand {
-            self.fullscreen = !self.fullscreen;
-            viewer::set_movie_fullscreen(c,self.fullscreen);
-        }
         CentralPanel::default().frame(Frame::new().fill(bar)).show(c, |u| {
             let r = u.max_rect();
             let Some(s) = &mut self.session else {
@@ -102,6 +130,8 @@ impl eframe::App for Window {
                 return;
             };
             let ready = s.state.length > 0.;
+            // Keep controls and the title bar outside the movie's double-click target.
+            expand |= movie_double_click(u,r,ready);
             let rect = r * c.pixels_per_point();
             let area=[
                 rect.min.x as i32,
@@ -109,7 +139,7 @@ impl eframe::App for Window {
                 rect.width() as i32,
                 rect.height() as i32,
             ];
-            s.layout(ready.then_some(crate::video_host::Surface{bounds:if self.fullscreen{area}else{s.state.fit(area)},menu:None,radius:if self.fullscreen{0}else{(14.*c.pixels_per_point()).round() as i32}}));
+            s.layout(ready.then_some(crate::video_host::Surface{bounds:s.state.fit(area),menu:None,radius:if self.fullscreen{0}else{(14.*c.pixels_per_point()).round() as i32}}));
             c.request_repaint_after(Duration::from_millis(if ready && s.state.playing {
                 42
             } else {
@@ -126,6 +156,10 @@ impl eframe::App for Window {
                 }
             }
         });
+        if expand {
+            self.fullscreen = !self.fullscreen;
+            viewer::set_movie_fullscreen(c,self.fullscreen);
+        }
     }
 }
 

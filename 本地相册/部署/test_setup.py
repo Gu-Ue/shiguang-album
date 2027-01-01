@@ -11,6 +11,18 @@ import zipfile
 import setup_album as s
 
 
+class PackageContents(unittest.TestCase):
+    def test_clean_build_has_every_phone_source(self):
+        import package_kit as kit
+        root = Path(__file__).resolve().parents[1]
+        sources = {p.stem for p in (root/'手机端/src').glob('*.java') if p.name != 'Pin.java'}
+        self.assertEqual(sources, set(kit.JAVA))
+        self.assertIn('手机端/app_release.py', kit.FILES)
+        self.assertIn('手机端/keep.pro', kit.FILES)
+        self.assertEqual(len(kit.FILES),len(set(kit.FILES)))
+        self.assertFalse(any(n.endswith(('.p12','.key','.pem','.apk','Pin.java','.idsig')) for n in kit.FILES))
+
+
 class SetupChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -103,6 +115,24 @@ class SetupChecks(unittest.TestCase):
             self.install()
         self.assertFalse(list(self.app.iterdir()))
 
+    def test_packaged_import_uses_native_profile(self):
+        self.app.mkdir()
+        cfg = dict(root=str(self.root), profile="a" * 32, device="fixture", adb="test-adb")
+        s.settings(self.app, cfg)
+        for action in ("sync", "rescan"):
+            with patch.object(s, "BASE", self.app), patch.object(s.sys, "argv", ["setup_album.py", action]), patch.object(s, "run") as run:
+                s.main()
+            run.assert_called_once()
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[0], self.app / ".env/Scripts/python.exe")
+            self.assertIn("一键同步", cmd[-1])
+            self.assertEqual("sync.scan()" in cmd[-1], action == "rescan")
+            self.assertEqual(run.call_args.kwargs["cwd"], self.app)
+            env = run.call_args.kwargs["env"]
+            self.assertNotIn("ALBUM_DEVICE", env)
+            self.assertEqual(Path(env["LOCALAPPDATA"]).name, cfg["profile"])
+            self.assertNotIn("ALBUM_ROOT", env)
+
     def test_retry(self):
         with patch.object(s, "setup_runtime", side_effect=OSError), self.assertRaises(OSError):
             self.install()
@@ -110,7 +140,11 @@ class SetupChecks(unittest.TestCase):
         with patch.object(s, "setup_runtime"):
             app = self.install()
         cfg = json.loads((app / s.CONFIG).read_text("utf8"))
-        self.assertTrue((app / s.LAUNCH).exists() and (app / s.MOBILE).exists())
+        for name, action in (("启动时光相册.cmd", "start"), ("配置安卓手机.cmd", "phone")):
+            cmd = (app / name).read_text("ascii").splitlines()
+            self.assertIn("  exit /b 1", cmd)
+            self.assertIn('cd /d "%~dp0" || exit /b 1', cmd)
+            self.assertIn(r'".env\Scripts\python.exe" -I setup_album.py ' + action, cmd)
         env = s.environment(app, cfg)
         self.assertTrue(Path(env["LOCALAPPDATA"]).is_relative_to(self.root.parent))
         for name in ("ALBUM_DATA", "ALBUM_ROOT", "ALBUM_DEVICE"):
@@ -125,6 +159,14 @@ class SetupChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.install_phone("adb", "abc", "mock.apk")
             self.assertEqual(run.call_count, 1)
+
+    def test_phone_failure_is_not_a_successful_launch(self):
+        self.app.mkdir()
+        s.settings(self.app, dict(root=str(self.root), profile="f" * 32))
+        with patch.object(s, "BASE", self.app), patch.object(s.sys, "argv", ["setup_album.py", "phone"]), \
+                patch.object(s, "phone", side_effect=ValueError("build failed")):
+            with self.assertRaisesRegex(ValueError, "build failed"):
+                s.main()
 
     def test_existing_phone(self):
         with patch.object(s, "adb_text", side_effect=["abc device", "package:" + s.PACKAGE]) as run:

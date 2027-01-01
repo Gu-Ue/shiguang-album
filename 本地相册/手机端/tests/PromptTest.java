@@ -154,17 +154,18 @@ public class PromptTest {
   m.vault.pref.edit().putBoolean("keep."+tag,true).putBoolean("heart."+tag,true).apply();
   assertSame(c,m.adapter.bindCell(1,c,180));
   for(View v:new View[]{c.keep,c.play,c.star})assertEquals(View.VISIBLE,v.getVisibility());
-  assertNull(c.check);
+  assertNull(c.check);assertNull(c.expand);
   m.selection.begin();c.performClick();assertTrue(m.selection.has(tag));
   c.overlay(rows.get(1),180);
   assertTrue(c.isSelected());assertEquals(View.VISIBLE,c.check.getVisibility());
+  assertEquals(View.VISIBLE,c.expand.getVisibility());
   assertEquals(View.GONE,c.star.getVisibility());
   m.selection.end();
   m.adapter.bindCell(0,c,180);
   assertFalse(c.isSelected());assertEquals(1f,c.image.getAlpha(),0f);
-  for(View v:new View[]{c.keep,c.play,c.star,c.check})assertEquals(View.GONE,v.getVisibility());
+  for(View v:new View[]{c.keep,c.play,c.star,c.check,c.expand})assertEquals(View.GONE,v.getVisibility());
   assertEquals(rows.get(0).name,c.image.getContentDescription());
-  assertEquals(5,c.getChildCount());
+  assertEquals(6,c.getChildCount());
  }
  @Test public void changeThemeRetainsListAndRebindsRows(){
   View grid=m.grid,empty=m.grid.getEmptyView();
@@ -309,5 +310,124 @@ public class PromptTest {
   m.playbackFailed(x,false);assertSame(x,m.retryClip);assertEquals("兼容播放",m.action.getText().toString());
   m.playbackFailed(x,true);assertNull(m.retryClip);assertEquals("播放视频",m.action.getText().toString());
   m.viewer.dismiss();idle();
+ }
+
+ @Test public void guidedPointerFollowsEachEdge(){
+  Main.Guide g=m.new Guide();
+  for(int[] frame:new int[][]{{340,680},{730,360}}){
+   int w=frame[0],h=frame[1];
+   for(int x:new int[]{12,w-56})for(int y:new int[]{15,h-58}){
+    g.hole.set(x,y,x+44,y+42);
+    GuidePlacement a=GuidePlacement.fit(w,h,x,y,x+44,y+42,13,19,276,183);
+    assertTrue(a.highlight);
+    android.graphics.Rect box=g.anchor(a,270,180);
+    assertTrue(new android.graphics.Rect(0,0,w,h).contains(box));
+    assertEquals(19,Math.max(Math.max(box.left-x-44,x-box.right),Math.max(box.top-y-42,y-box.bottom)));
+   }
+  }
+ }
+ boolean hasAlbumList(View v){
+  if(v instanceof android.widget.ListView){
+   android.widget.ListView list=(android.widget.ListView)v;
+   return list.getCount()>1&&"已有".equals(list.getAdapter().getItem(1));
+  }
+  if(v instanceof ViewGroup){
+   ViewGroup group=(ViewGroup)v;
+   for(int i=0;i<group.getChildCount();i++)if(hasAlbumList(group.getChildAt(i)))return true;
+  }
+  return false;
+ }
+ void library()throws Exception{
+  java.util.ArrayList<Vault.Item> rows=new java.util.ArrayList<>();
+  for(int i=1;i<=2;i++){
+   String key=String.format(java.util.Locale.ROOT,"%032x",i);
+   Vault.Item item=new Vault.Item(new org.json.JSONObject().put("id",key.substring(8)).put("tag",key)
+    .put("version",key).put("name","sample"+i+".jpg").put("album","test").put("size",1)
+    .put("date","2026-01-02 12:00:00").put("video",i==2).put("seconds",90));
+   rows.add(item);
+   m.cache.put(item.key(),android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888));
+  }
+  m.vault.list=rows;m.filter();m.cols=3;
+
+ }
+ @Test public void practiceUsesActualSelectionAndCannotSave()throws Exception{
+  library();m.manage();new Books(m).save("已有",java.util.Collections.emptyList());
+  String before=m.vault.pref.getString("books.pending","");
+  m.tour();Main.Guide g=m.guide;
+  int start=g.albumStart;
+  g.page(start);assertSame(m.chooseButton,g.tips[start].target.get());
+  g.next.performClick();assertTrue(m.selection.active);
+  g.hole.set(5,5,40,40);g.spotlight.performClick();assertTrue(g.picked);
+  assertEquals(1,m.selection.count());
+  g.spotlight.performClick();assertFalse(g.picked);
+  g.next.performClick();assertTrue(g.picked);
+  assertNotNull(g.tips[g.step].target.get());
+  g.prev.performClick();assertTrue(g.picked);g.next.performClick();g.next.performClick();
+  assertEquals(View.VISIBLE,g.sheet.getVisibility());assertTrue(hasAlbumList(g.sheet));
+  new Books(m).save("已有",java.util.Collections.singletonList("blocked"));
+  g.next.performClick();assertFalse(m.selection.active);assertEquals(1,m.deck.current());
+  m.endTour();assertEquals(4,m.deck.current());assertNull(m.guide);
+  assertEquals(before,m.vault.pref.getString("books.pending",""));
+ }
+ @Test public void existingAlbumAppendsWithoutDuplicating()throws Exception{
+  library();Books b=new Books(m);
+  String one=m.shown.get(0).id,two=m.shown.get(1).id;
+  b.save("已有",java.util.Collections.singletonList(one));
+  m.startSelection(1);b.add();AlertDialog d=shown();
+  android.widget.ListView list=d.getListView();
+  assertEquals("已有",list.getAdapter().getItem(1));
+  View row=list.getAdapter().getView(1,null,list);
+  assertTrue(row instanceof android.widget.LinearLayout);
+  assertEquals(3,((ViewGroup)row).getChildCount());
+  list.performItemClick(row,1,1);idle();
+  assertEquals(new java.util.HashSet<>(java.util.Arrays.asList(one,two)),b.all().get("已有"));
+  assertFalse(m.selection.active);
+  b.save("已有",java.util.Collections.singletonList(one));assertEquals(2,b.all().get("已有").size());
+ }
+ @Test public void outsideGuideCancelsWithoutClickThrough()throws Exception{
+  library();m.manage();m.tour();Main.Guide g=m.guide;
+  g.page(g.albumStart+3);
+  g.measure(View.MeasureSpec.makeMeasureSpec(360,1073741824),View.MeasureSpec.makeMeasureSpec(700,1073741824));
+  g.layout(0,0,360,700);
+  assertEquals(360,g.barrier.getWidth());assertEquals(700,g.barrier.getHeight());
+  assertTrue(g.barrier.performClick());assertNull(m.guide);
+  assertFalse(m.selection.active);assertTrue(new Books(m).all().isEmpty());
+ }
+ @Test public void emptyLibraryUsesRealEntryPointsOnly(){
+  m.manage();m.tour();Main.Guide g=m.guide;
+  assertTrue(g.albumStart<0&&g.viewerStart<0);
+  for(int i=0;i<g.tips.length;i++){g.page(i);assertFalse(m.selection.active);assertNull(m.viewerBody);}
+  assertTrue(new Books(m).all().isEmpty());m.endTour();
+ }
+ @Test public void viewerUsesRealControlsWithoutOpeningOriginal()throws Exception{
+  library();m.tour();Main.Guide g=m.guide;
+  g.page(g.viewerStart);assertSame(m.filmButton,g.tips[g.step].target.get());
+  assertEquals(android.view.View.GONE,m.film.getVisibility());
+  g.next.performClick();assertSame(m.film,g.tips[g.step].target.get());
+  assertNull(m.viewer);assertNotNull(m.photo);assertSame(g,m.viewerBody.getParent());
+  g.next.performClick();assertSame(m.heartButton,g.tips[g.step].target.get());
+  g.next.performClick();assertSame(m.infoButton,g.tips[g.step].target.get());
+  g.next.performClick();assertSame(m.enhanceButton,g.tips[g.step].target.get());
+  g.showTopics();assertNull(m.viewerBody);assertNull(m.sequence);m.endTour();
+ }
+ @Test public void livePanelsStaySeparateFromInstructions()throws Exception{
+  library();m.tour();Main.Guide g=m.guide;
+  assertEquals(6,g.panels.size());
+  java.util.Map<String,?> prefs=m.vault.pref.getAll();
+  for(int i=0;i<g.tips.length;i++)if(g.panels.containsKey(g.tips[i])){
+   g.page(i);
+   for(int[] size:new int[][]{{320,550},{411,840},{720,360},{640,320},{800,360}}){
+    g.measure(View.MeasureSpec.makeMeasureSpec(size[0],View.MeasureSpec.EXACTLY),
+              View.MeasureSpec.makeMeasureSpec(size[1],View.MeasureSpec.EXACTLY));
+    g.layout(0,0,size[0],size[1]);
+    assertFalse(g.tips[i].title,g.hole.isEmpty());
+    assertEquals(1,g.sheet.getChildCount());
+    assertFalse(android.graphics.RectF.intersects(g.hole,new android.graphics.RectF(
+      g.card.getLeft(),g.card.getTop(),g.card.getRight(),g.card.getBottom())));
+    assertNull(m.activeCard);assertNull(m.sectionDialog);assertNull(m.spacePopup);
+   }
+   g.showTopics();assertEquals(0,g.sheet.getChildCount());
+  }
+  m.endTour();assertEquals(prefs,m.vault.pref.getAll());
  }
 }

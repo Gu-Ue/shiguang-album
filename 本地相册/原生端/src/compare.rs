@@ -63,7 +63,7 @@ impl App {
         TopBottomPanel::top("compare_bar").show_separator_line(false).exact_height(62.).show(c, |u| {
             u.horizontal_centered(|u| {
                 u.add_space(10.);
-                close |= u.button("‹  返回").on_hover_text("保留选择  Esc").clicked();
+                close |= crate::ui::back_button(u,"返回并保留选择  Esc").clicked();
                 u.label(RichText::new("并排比较").size(20.).strong());
                 u.label(RichText::new(format!("{} 张", pair.ids.len())).color(muted(u)));
                 u.with_layout(Layout::right_to_left(Align::Center), |u| {
@@ -116,10 +116,10 @@ impl App {
                 let title = format!("{}  ·  {number}    {name}", if side == 0 { "参照" } else { "候选" });
                 let key = if side == 0 { Key::Num1 } else { Key::Num2 };
                 let star = Rect::from_min_size(panel.right_top() - vec2(110., 0.), vec2(110., 38.));
-                let text = if saved { RichText::new("\u{eb52}  已收藏").color(if dark {
-                    Color32::from_rgb(255,154,162)
-                } else { Color32::from_rgb(174,43,71) }) } else { RichText::new("\u{eb51}  收藏") };
-                if u.put(star, Button::new(text)).clicked() ||
+                let color=if saved{if dark{Color32::from_rgb(255,154,162)}else{Color32::from_rgb(174,43,71)}}else{u.visuals().text_color()};
+                let fav=u.put(star,Button::new(crate::icons::caption(u,if saved{"已收藏"}else{"收藏"},color)));
+                crate::icons::draw(u.painter(),fav.rect.left_center()+vec2(if saved{22.}else{28.},0.),18.,color,if saved{"已收藏"}else{"个人收藏"});
+                if fav.clicked() ||
                     c.input(|i| i.key_pressed(key) && i.modifiers.is_none()) {
                     self.toggle_favorites(vec![id.clone()],false);
                 }

@@ -12,6 +12,16 @@ import catalog
 import recovery
 
 
+class HistoryDisplay(unittest.TestCase):
+    def test_smart_rating_keeps_one_unit(self):
+        from organizer_history import text
+        self.assertEqual(text('smart', {'rating': '4 星以上'}), '评分 · 4 星以上')
+        self.assertEqual(text('smart', {'rating': '全部评分'}), '评分 · 全部评分')
+        self.assertEqual(text('rating', '3'), '3 星')
+        self.assertEqual(text('rating', 4), '4 星')
+        self.assertEqual(text('rating', 0), '未评分')
+
+
 class Library(unittest.TestCase):
     def setUp(self):
         d=tempfile.TemporaryDirectory()
@@ -125,6 +135,80 @@ class Library(unittest.TestCase):
         self.assertEqual(len(a.INDEX),2)
         self.assertEqual(a.favorite_ids(),[k])
 
+    def test_document_correction_persists_and_undoes_without_touching_phone(self):
+        import studio, organizer_history
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        raw=self.src.read_bytes()
+        flags=self.data/'证件保护.json'
+        a.save_json(flags,{catalog.tag(r):1})
+        original=flags.read_bytes()
+        a.scan()
+        def save(field,value):
+            return studio.handle(a,dict(action='edit',ids=[k],versions={k:a.INDEX[k]['version']},field=field,value=value))['change']
+        save('annotation',dict(tags=['海边'],note='原备注',category=''))
+        self.assertEqual([k],a.document_ids())
+        self.assertTrue(a.INDEX[k]['noMemory'])
+        change=save('notDocument',True)
+        self.assertEqual(change['title'],'移出证件 1 项')
+        self.assertEqual([],a.document_ids())
+        self.assertFalse(a.INDEX[k]['noMemory'])
+        self.assertEqual(a.INDEX[k]['category'],'')
+        a.scan()
+        self.assertEqual([],a.document_ids())
+        self.assertEqual('原备注',a.INDEX[k]['notes']['note'])
+        with catalog.connect(self.data) as db:
+            _,record=organizer_history.head(db)
+        self.assertEqual(next(organizer_history.details(a,record))['name'],'受保护项目')
+        studio.undo(a,change['token'])
+        self.assertEqual([k],a.document_ids())
+        self.assertTrue(a.INDEX[k]['noMemory'])
+        save('notDocument',True)
+        self.assertEqual(save('notDocument',False)['title'],'恢复证件 1 项')
+        self.assertEqual([k],a.document_ids())
+        self.assertEqual(a.INDEX[k]['notes']['tags'],['海边'])
+        self.assertEqual(original,flags.read_bytes())
+        self.assertEqual(raw,self.src.read_bytes())
+
+    def test_document_correction_atomic_batch_and_manual_protection(self):
+        import studio
+        a=self.app
+        Image.new('RGB',(40,42),'blue').save(self.src.with_name('two.jpg'))
+        a.scan()
+        k,j=a.INDEX
+        versions={key:x['version'] for key,x in a.INDEX.items()}
+        a.save_json(self.data/'证件保护.json',{catalog.tag(a.INDEX[k]):1})
+        a.scan()
+        def save(keys,value,field='notDocument',v=versions):
+            return studio.edit(a,dict(ids=keys,versions=v,field=field,value=value))
+        for val in [True,False,1,'yes']:
+            with self.assertRaises(ValueError):save([k,j],val)
+        self.assertEqual([k],a.document_ids())
+        save([j],'证件','category')
+        self.assertEqual(set(a.document_ids()),{k,j})
+        with self.assertRaises(ValueError):save([k,j],True,v={k:versions[k],j:'stale'})
+        self.assertEqual(set(a.document_ids()),{k,j})
+        save([k,j],True)
+        self.assertFalse(a.document_ids())
+        self.assertFalse(any(x['category']=='证件' or x['noMemory'] for x in a.INDEX.values()))
+        save([j],False)
+        save([k],dict(category='证件'),'annotation')
+        self.assertEqual(set(a.document_ids()),{k,j})
+        self.assertTrue(all('notDocument' not in x.get('notes',{}) for x in a.INDEX.values()))
+
+    def test_document_correction_preserves_other_categories_and_hiding(self):
+        import studio
+        a=self.app
+        k,r=next(iter(a.INDEX.items()))
+        a.save_json(self.data/'证件保护.json',{catalog.tag(r):1})
+        a.scan()
+        for field,value in [('annotation',dict(hide=True,category='票据')),('notDocument',True)]:
+            studio.edit(a,dict(ids=[k],versions={k:r['version']},field=field,value=value))
+        self.assertEqual([],a.document_ids())
+        self.assertTrue(a.INDEX[k]['noMemory'])
+        self.assertEqual(a.INDEX[k]['category'],'票据')
+        self.assertTrue(a.INDEX[k]['notes']['hide'])
+
     def test_inspector_saves_only_the_patch_and_undoes_together(self):
         import studio,catalog
         a=self.app
@@ -144,6 +228,31 @@ class Library(unittest.TestCase):
         self.assertIsNone(save(rating=4))
         studio.undo(a,change['token'])
         self.assertEqual(original,current())
+
+    def test_folder_album_membership_is_additive(self):
+        import studio
+        other=self.root/'B'/'two.jpg'
+        other.parent.mkdir()
+        Image.new('RGB',(38,34),'blue').save(other)
+        originals=[p.read_bytes() for p in (self.src,other)]
+        a=self.app
+        a.scan()
+        src,dst=sorted(a.INDEX,key=lambda k:a.INDEX[k]['name'])
+        folder=a.INDEX[dst]['album']
+        def edit(target,remove=False):
+            return studio.handle(a,dict(action='edit',client='native',ids=[src,dst],field='folderAlbums',value=[target],remove=remove,
+                                     versions={k:a.INDEX[k]['version'] for k in (src,dst)}))['change']
+        with self.assertRaises(ValueError):edit('unknown')
+        self.assertTrue(edit(folder))
+        self.assertIsNone(edit(folder))
+        a.scan()
+        self.assertEqual(a.INDEX[src]['notes']['folderAlbums'],[folder])
+        self.assertNotIn(folder,a.INDEX[dst].get('notes',{}).get('folderAlbums',[]))
+        self.assertTrue(edit(folder,True))
+        self.assertFalse(a.INDEX[src].get('notes',{}).get('folderAlbums',[]))
+        studio.undo(a,studio.overview(a)['latest']['token'])
+        self.assertEqual(a.INDEX[src]['notes']['folderAlbums'],[folder])
+        self.assertEqual(originals,[p.read_bytes() for p in (self.src,other)])
 
     def test_rename_albums_and_undo(self):
         import books,studio
@@ -226,9 +335,11 @@ class Library(unittest.TestCase):
         f=recovery.save(self.data,self.usb,{r['path']:r['sha256']})
         with self.assertRaises(ValueError):recovery.restore(f,recovery.Fernet.generate_key(),self.base/'fail')
         self.check_restored(f)
+        before=set(self.base.iterdir())
         (self.usb/r['path']).write_bytes(b'changed')
         with self.assertRaises(IOError):recovery.restore(f,recovery.key(self.data),self.base/'fail')
         self.assertFalse((self.base/'fail').exists())
+        self.assertEqual(set(self.base.iterdir()),before)
 
     def check_restored(self,f):
         dest=self.base/'restore'
@@ -271,6 +382,23 @@ class Library(unittest.TestCase):
         self.assertEqual(studio.overview(a)['stats'][k]['ocr'],'test')
         a.save_json(self.data/'证件保护.json',{catalog.tag(r):1})
         self.assertNotIn('ocr',studio.overview(a)['stats'][k])
+
+    def test_failed_archive_leaves_no_partial(self):
+        with patch.object(recovery.fv,'Pin',side_effect=OSError('test')):
+            with self.assertRaises(OSError):
+                recovery.encrypted_copy(self.root,self.data,self.usb)
+        self.assertEqual(list(self.usb.iterdir()),[])
+
+    def test_invalid_recovery_material(self):
+        source=recovery.encrypted_copy(self.root,self.data,self.usb)
+        dest=self.base/'restore'
+        with self.assertRaisesRegex(ValueError,'密钥'):
+            recovery.restore(source,recovery.Fernet.generate_key(),dest)
+        self.assertFalse(dest.exists())
+        source.write_bytes(b'truncated')
+        with self.assertRaisesRegex(ValueError,'损坏'):
+            recovery.restore(source,recovery.key(self.data),dest)
+        self.assertFalse(dest.exists())
 
     def test_offsite(self):
         a=self.app
@@ -414,6 +542,47 @@ class Library(unittest.TestCase):
             wireless.receive(a,st,'chunk',dict(body,hash='0'*64,offset=0),data)
         self.assertEqual((self.root/'手机/无线导入/two.jpg').read_bytes(),data)
 
+    def test_status_without_journal_does_not_hide_new_photos(self):
+        import catalog
+        self.assertEqual(catalog.pending_count(self.data,self.app.INDEX),1)
+        s=self.data/'U盘备份'
+        s.mkdir(exist_ok=True)
+        (s/'待备份.json').write_text('[]','utf8')
+        self.assertEqual(catalog.pending_count(self.data,self.app.INDEX),1)
+        (s/'传输记录.jsonl').write_text('invalid','utf8')
+        self.assertIsNone(catalog.pending_count(self.data,self.app.INDEX))
+
+    def test_disk_identity_requires_nonempty_matching_id(self):
+        import 相册备份 as backup
+        state=self.data/'U盘备份'
+        state.mkdir(exist_ok=True)
+        with patch.multiple(backup,STATE=state,volume=lambda drive:True):
+            (state/'快照编号').write_text('  ')
+            (self.usb/'备份编号.txt').write_text('  ')
+            with self.assertRaises(RuntimeError):
+                backup.device(self.usb)
+            (state/'快照编号').write_text('QA11')
+            (self.usb/'备份编号.txt').write_text('QA11')
+            backup.device(self.usb)
+            (self.usb/'备份编号.txt').unlink()
+            with self.assertRaisesRegex(RuntimeError,'无法读取备份编号'):
+                backup.device(self.usb)
+
+    def test_mismatched_backup_is_read_only(self):
+        import 相册备份 as backup
+        state=self.data/'U盘备份'
+        with patch.multiple(backup,DATA=self.data,ROOT=self.root,STATE=state):
+            self.assertEqual(backup.drive_state(),'unregistered')
+            self.assertFalse(state.exists())
+            state.mkdir()
+            for n in ['原件清单.json','快照编号','传输记录.jsonl']:
+                (state/n).write_text('test','utf8')
+            with patch.object(backup,'locate',return_value=None):
+                self.assertEqual(backup.drive_state(),'absent')
+            with patch.object(backup,'locate',side_effect=RuntimeError('wrong')):
+                self.assertEqual(backup.drive_state(),'mismatch')
+            self.assertEqual(len(list(state.iterdir())),3)
+
     def test_backup_only_notes(self):
         import 相册备份 as backup
         state=self.data/'U盘备份'
@@ -428,6 +597,25 @@ class Library(unittest.TestCase):
             (self.data/'手机标记.json').write_text('{}','utf8')
             backup.backup()
             self.assertEqual(len(list((self.usb/'整理记录').glob('*.sgmeta'))),2)
+
+    def test_interrupted_usb_write_preserves_unrelated_files_and_can_retry(self):
+        import 相册备份 as backup
+        target = self.usb / "copy.jpg"
+        foreign = self.usb / ".other.partial"
+        foreign.write_bytes(b"untouched")
+        with self.assertRaises(OSError):
+            with backup.staged_file(target, binary=True) as output:
+                output.write(b"partial")
+                raise OSError("interrupted")
+        self.assertEqual(list(self.usb.iterdir()), [foreign])
+        with backup.staged_file(target, binary=True) as output:
+            output.write(self.src.read_bytes())
+        self.assertEqual(target.read_bytes(), self.src.read_bytes())
+        self.assertEqual(foreign.read_bytes(), b"untouched")
+        with patch.object(Path, "replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+            backup.atomic(target, "replacement")
+        self.assertEqual(target.read_bytes(), self.src.read_bytes())
+        self.assertEqual(list(self.usb.glob("*.tmp")), [])
 
     def test_stale_edit(self):
         import studio

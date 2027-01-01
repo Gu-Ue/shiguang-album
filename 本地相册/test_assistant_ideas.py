@@ -90,6 +90,14 @@ class Suggestions(TestCase):
             self.assertNotIn(ids[-1], [r["id"] for r in c["rows"]])
             self.assertEqual([], say("主题改成城市")["rows"])
 
+    def test_combo_accepts_short_layout_command(self):
+        ids = self.arrange()
+        self.send("new", kind="selected", ids=ids[:5])
+        r = self.send("chat", offline=True, text="找海边日落，切换瀑布流，按文件名排序")
+        self.assertEqual(["change_layout", "set_sort"], [op["tool"] for op in r["ui"]])
+        self.assertIn("瀑布流", str(r["ui"][0]))
+        self.assertFalse(books.snapshot(self.app))
+
     def test_combo_is_atomic_and_review_only(self):
         ids = self.arrange()
         self.send("new", kind="selected", ids=ids[:5])

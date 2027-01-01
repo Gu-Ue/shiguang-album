@@ -30,8 +30,6 @@ pub fn style(c:&Context, enabled:bool) {
         v.extreme_bg_color=if dark {rgb(37,38,44)}else{rgb(225,224,222)};
         v.window_corner_radius=22.into();
         v.window_stroke=Stroke::new(1_f32,rim(dark));
-        v.window_shadow.color=Color32::from_rgba_unmultiplied(3,19,44,if dark{108}else{42});
-        v.popup_shadow.color=v.window_shadow.color;
         v.selection.bg_fill=if dark{rgb(81,79,83)}else{rgb(214,212,210)};
         v.selection.stroke.color=accent;
         v.widgets.noninteractive.bg_fill=control;

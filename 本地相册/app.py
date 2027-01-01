@@ -11,8 +11,10 @@ import scenery_saved
 
 def document_ids():
     try: flags=json.loads((DATA/'证件保护.json').read_text('utf8'))
-    except (OSError,ValueError):return []
-    return [k for k,x in INDEX.items() if flags.get(catalog.tag(x))]
+    except (OSError,ValueError):flags={}
+    if not isinstance(flags,dict):flags={}
+    empty={}
+    return [k for k,x in INDEX.items() if catalog.is_document(flags,x,x.get('notes',empty))]
 
 APP = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get('ALBUM_ROOT', str(APP.parent))).resolve()
@@ -328,7 +330,7 @@ def scan(resume_search=False,*,startup=False):
             previous=INDEX
             catalog.publish(DATA,new,signatures)
             if ROOT==APP.parent and DATA==APP/'数据':people.refresh_hidden(new)
-            new=catalog.effective(DATA,new)
+            new=catalog.effective(DATA,new,owned=True)
             INDEX = new
             FAVORITE_KEYS = favorites
             if previous!=new or not (DATA/'索引.json').exists():save_json(DATA / '索引.json', INDEX)
@@ -415,6 +417,18 @@ def media_type(p):
     if ext in PHONE_MOVIES:return 'video/3gpp2' if ext in {'.3g2','.3gp2','.3gpp2'} else 'video/3gpp'
     return mimetypes.guess_type(p.name)[0] or 'application/octet-stream'
 
+def movie_tool():
+    # Isolated Windows profiles may not have the per-user Python package.
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError, OSError) as exc:
+        native = APP / '原生端' / 'ffmpeg.exe'
+        if native.is_file():
+            return str(native)
+        raise ValueError('缺少视频处理组件，请修复安装') from exc
+
+
 def movie_input(p):
     # Old phone files use the MOV demuxer, including when the extension is an alias.
     if p.suffix.lower() in PHONE_MOVIES:
@@ -423,8 +437,7 @@ def movie_input(p):
 
 def write_thumbnail(p, video, out, *, edge=480, quality=82, raw_preview=False):
     if video:
-        import imageio_ffmpeg
-        result=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-ss', '0', *movie_input(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
+        result=subprocess.run([movie_tool(), '-loglevel', 'error', '-ss', '0', *movie_input(p), '-frames:v', '1', '-vf', 'scale=480:480:force_original_aspect_ratio=decrease', '-y', str(out)], timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == 'nt' else 0)
         if result.returncode or not out.is_file() or not out.stat().st_size:
             raise ValueError('无法生成视频封面')
         return
@@ -457,7 +470,15 @@ def trash_rows():
     except (OSError, ValueError):
         flags = {}
     for row in rows:
-        row['document'] = isinstance(flags, dict) and flags.get(catalog.tag(row)) == 1
+        # A manual classification lives in the deleted row, not in the
+        # scanner's fingerprint cache. Legacy entries may have only one.
+        notes = row.get('notes') or {}
+        row['document'] = (
+            row.get('category') == '证件'
+            or not isinstance(notes, dict)
+            or notes.get('category') == '证件'
+            or (isinstance(flags, dict) and flags.get(catalog.tag(row)) == 1)
+        )
     marks = DATA/'已删除指纹'
     if marks.is_dir() and marks.resolve() == marks:
         for mark in marks.glob('*.skip'):
@@ -485,10 +506,9 @@ def trash_preview(rid, expected, large):
             pin.verify()
             suffix = Path(row['name']).suffix.lower()
             if row.get('video') or suffix in VIDEOS:
-                import imageio_ffmpeg
                 fmt = ['-f', 'mov'] if suffix in PHONE_MOVIES else []
                 edge = min(edge, 1600)
-                command = [imageio_ffmpeg.get_ffmpeg_exe(), '-nostdin', '-v', 'error',
+                command = [movie_tool(), '-nostdin', '-v', 'error',
                            '-protocol_whitelist', 'file', *fmt, '-threads', '2', '-i', str(src),
                            '-frames:v', '1', '-vf', f'scale={edge}:{edge}:force_original_aspect_ratio=decrease',
                            '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '3', 'pipe:1']
@@ -608,8 +628,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(buf); remaining-=len(buf)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError): pass
     def compatible_video(self,p,webm=False):
-        import imageio_ffmpeg
-        args=[imageio_ffmpeg.get_ffmpeg_exe(),'-loglevel','error',*movie_input(p),'-map','0:v:0','-map','0:a:0?',
+        args=[movie_tool(),'-loglevel','error',*movie_input(p),'-map','0:v:0','-map','0:a:0?',
               '-vf','scale=min(1280\\,iw):min(1280\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,fps=30','-c:v','libx264','-threads','4','-preset','ultrafast','-pix_fmt','yuv420p',
               '-c:a','aac','-movflags','frag_keyframe+empty_moov+default_base_moof','-g','15','-f','mp4','pipe:1']
         if not webm and p.suffix.lower() in PHONE_MOVIES:
@@ -664,7 +683,12 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/','/studio'):
                 with LOCK:start_search()
                 return self.serve_file(APP/'index.html','text/html; charset=utf-8')
-            if path == '/api/people' and ENGINE:
+            if path == '/api/people':
+                if not ENGINE:
+                    # Alternate library roots have no people index. Never use
+                    # the main library's groups or history for these roots.
+                    return self.send_json(dict(groups=[], recent=[], canUndo=False,
+                                               done=0, total=0, failed=0, available=False))
                 return self.send_json(people.desktop_groups(INDEX.copy()))
             if path == '/api/status':
                 if not SCANNING and time.monotonic()-LAST_SCAN>45:
@@ -674,13 +698,16 @@ class Handler(BaseHTTPRequestHandler):
                 connected=bool(hub and (hub.state or hub.process))
                 return self.send_json(dict(revision=REVISION,scanning=SCANNING,visual=ENGINE.status if ENGINE else {},phone=connected))
             if path == '/api/backup-status':
+                import 相册备份
                 status=DATA/'U盘备份'/'状态.json'
                 try:
                     d=json.loads(status.read_text('utf8'))
-                    with LOCK:d['pending']=catalog.pending_count(DATA,INDEX)
-                    d['interrupted']=d['phase']!='complete' and time.time()-status.stat().st_mtime>180
-                    d['updated']=datetime.fromtimestamp(status.stat().st_mtime).strftime('%Y-%m-%d %H:%M')
-                except (OSError,ValueError,KeyError):d={}
+                    modified=status.stat().st_mtime
+                    d['interrupted']=d['phase']!='complete' and time.time()-modified>180
+                    d['updated']=datetime.fromtimestamp(modified).strftime('%Y-%m-%d %H:%M')
+                except (OSError,ValueError,KeyError,TypeError):d={}
+                d['drive']=相册备份.drive_state() if DATA==APP/'数据' else 'unregistered'
+                with LOCK:d['pending']=catalog.pending_count(DATA,INDEX) if READY else None
                 return self.send_json(d)
             if path == '/api/library':
                 args=urllib.parse.parse_qs(address.query)
@@ -781,7 +808,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get('Origin') or self.headers.get('Transfer-Encoding') or self.client_address[0]!='127.0.0.1':
                     return self.send_json({},403)
                 size=int(self.headers.get('Content-Length',0))
-                if not 0<size<=65536:return self.send_json({},400)
+                from assistant_mcp import MAX_RPC
+                if not 0<size<=MAX_RPC:return self.send_json({},400)
                 try:
                     grant=sys.modules[__name__]._assistant.grant
                     answer=grant.exchange(json.loads(self.rfile.read(size)))
@@ -836,6 +864,16 @@ class Handler(BaseHTTPRequestHandler):
                 if ROOT!=APP.parent or DATA!=APP/'数据' or not READY:raise ValueError('请先打开正式相册并等待扫描完成')
                 import cross_review
                 return self.send_json(cross_review.handle(TRASH,body))
+            if self.path=='/api/usb-status':
+                from import_checks import usb_status
+                if body.get('action','status')!='status':
+                    import phone_control, cross_review
+                    with phone_control.LOCK:
+                        hub=phone_control.hub
+                        if hub.process or hub.usb_port or cross_review.phone_active:
+                            raise ValueError('请先结束当前数据线任务')
+                        return self.send_json(usb_status(body))
+                return self.send_json(usb_status(body))
             if self.path=='/api/phone':
                 if ROOT!=APP.parent or not READY:raise ValueError('相册尚未就绪')
                 from phone_control import hub
@@ -877,10 +915,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(similar(body.get('id'),body.get('version')))
             if self.path == '/api/visual':
                 if not ENGINE: raise ValueError('画面搜索未启用')
+                if "reference" in body:
+                    import assistant_desk, assistant_mcp, base64
+                    value=body["reference"]
+                    if not isinstance(value,str) or len(value)>600005 or not value.startswith("clip:"):
+                        raise ValueError("参考图片无效")
+                    chat=assistant_desk.fresh()
+                    server=assistant_mcp.Server(sys.modules[__name__],chat,threading.Event())
+                    server.start()
+                    result=server.tool("search_by_image",dict(image_base64=base64.b64encode(bytes.fromhex(value[5:])).decode("ascii")))
+                    return self.send_json(dict(ids=[row["id"] for row in chat["rows"]],note=result["说明"],reference=True))
                 return self.send_json(ENGINE.query(body['text']))
             if self.path == '/api/rescan':
                 threading.Thread(target=scan,kwargs={'resume_search':True},daemon=True).start()
                 return self.send_json({'ok':True})
+            if self.path == '/api/purge':
+                with LOCK:
+                    if SCANNING or not READY:
+                        raise ValueError('正在扫描，请稍后再试')
+                    completed = album_batch.purge(TRASH, body)
+                return self.send_json(dict(ok=True, completed=completed))
             if self.path not in ('/api/delete','/api/move','/api/rename','/api/restore'):
                 raise ValueError('无效操作')
             with LOCK:
