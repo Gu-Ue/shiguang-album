@@ -51,6 +51,39 @@ class SetupChecks(unittest.TestCase):
             self.assertIn("--no-deps", run.call_args.args[0])
             self.assertFalse((self.app / "增强依赖").exists())
 
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_basic_search_import_without_system_vc_runtime(self):
+        import ctypes
+        import runpy
+        import sys
+        from types import ModuleType
+        module = Path(__file__).resolve().parents[1] / "visual_search.py"
+        heif = ModuleType("pillow_heif")
+        heif.register_heif_opener = lambda: None
+        with patch.dict(sys.modules, pillow_heif=heif), patch.object(sys, "path", sys.path.copy()), \
+                patch.object(ctypes, "WinDLL", side_effect=[1, FileNotFoundError(), 3]):
+            self.assertEqual(runpy.run_path(str(module))["dlls"], [1, 3])
+
+    def test_report_only_new_native_graphics_error(self):
+        native = self.app / "原生端"
+        native.mkdir(parents=True)
+        log = native / "启动错误.txt"
+        def fail(timeout):
+            log.write_text("egui_glow requires opengl 2.0+", encoding="utf8")
+            return 0
+
+        with patch.object(s.socket, "socket"), patch.object(s.subprocess, "Popen") as spawn:
+            wait = spawn.return_value.wait
+            wait.side_effect = fail
+            cfg = {"profile": "f" * 32}
+            with self.assertRaisesRegex(ValueError, "OpenGL"):
+                s.launch(self.app, cfg)
+            wait.side_effect = None
+            wait.return_value = 0
+            s.launch(self.app, cfg)
+            wait.side_effect = s.subprocess.TimeoutExpired("shiguang", 4)
+            s.launch(self.app, cfg)
+
     def test_wrong_bundle(self):
         with self.assertRaises(ValueError):
             s.install(self.root, self.kit, "wrong")

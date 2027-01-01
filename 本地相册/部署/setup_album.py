@@ -107,7 +107,7 @@ def setup_runtime(app):
     run([python, "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
          "--no-cache-dir", "--only-binary=:all:", *source, "-r", "requirements.txt"], cwd=app, env=env)
     run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "check"], cwd=app, env=env)
-    run([python, "-I", "-c", "import PIL, numpy, cryptography, psutil"],
+    run([python, "-I", "-c", "import sys;sys.path.insert(0,'.');import PIL,numpy,cryptography,psutil,app,insights"],
         cwd=app, env=env)
     # Match the app's DLL preload order before OpenCV loads its own runtime.
     probe = subprocess.run([python, "-I", "-B", "-c",
@@ -305,7 +305,21 @@ def launch(app, cfg):
             sock.bind(("127.0.0.1", 18764))
         except OSError as exc:
             raise ValueError("本机服务端口已占用，请退出其他相册，稍后再启动。") from exc
-    subprocess.Popen([app / "原生端/shiguang.exe"], cwd=app, env=environment(app, cfg))
+    # Native startup errors are reported by eframe in a file, even on exit 0.
+    log = app / "原生端/启动错误.txt"
+    before = log.stat().st_mtime_ns if log.is_file() else None
+    child = subprocess.Popen([app / "原生端/shiguang.exe"], cwd=app, env=environment(app, cfg))
+    try:
+        code = child.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        return
+    if log.is_file() and log.stat().st_mtime_ns != before:
+        detail = log.read_text("utf8", errors="replace")[:1024].lower()
+        if "opengl" in detail or "wgl" in detail:
+            raise ValueError("无法启动图形界面。请更新显卡驱动，确认支持 OpenGL 2.0 或更高版本后重试。")
+        raise ValueError("图形界面启动失败，请查看「原生端/启动错误.txt」。")
+    if code:
+        raise ValueError(f"相册启动失败，退出码 {code}。")
 
 
 def main():

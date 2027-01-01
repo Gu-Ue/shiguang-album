@@ -8,7 +8,15 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'数据'/'搜索依赖'))
 if os.name=='nt':
     import ctypes
-    dlls=[ctypes.WinDLL(str(Path(os.environ['SystemRoot'])/'System32'/f)) for f in ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')]
+    # Prefer installed system runtimes before OpenCV loads its bundled DLLs.
+    # A fresh PC may only have Python's private runtime. Basic browsing must
+    # still start when optional C++ components are missing.
+    dlls = []
+    for name in ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'):
+        try:
+            dlls.append(ctypes.WinDLL(str(Path(os.environ['SystemRoot']) / 'System32' / name)))
+        except FileNotFoundError:
+            continue
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 register_heif_opener()
