@@ -3675,7 +3675,10 @@ mod desktop_regressions {
         for (ms,t,expected) in [(0,0.1,0.),(10,0.51,0.),(120,0.51,1.),(130,0.45,1.),(240,0.45,0.)] {
             let _=c.run(RawInput{time:Some(ms as f64/1000.),..Default::default()},|c|{
                 c.data_mut(|d|d.insert_temp(Id::new("sidebar drag"),(0_f32,120_f32)));
-                assert_eq!(photo_mix(c,t),expected);
+                // Windows can disable animations (including on CI). In that
+                // case switching the visible photo must be immediate.
+                let target=if motion::enabled(){expected}else{(t>=0.5) as u8 as f32};
+                assert_eq!(photo_mix(c,t),target);
             });
         }
     }
