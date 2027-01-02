@@ -1109,6 +1109,8 @@ public class Main extends Activity {
  void buildHome(boolean initial){
   movement.stopUnfold();
   if(assistantDock!=null)assistantDock.reset();
+  // Only this stationary host paints the full home backdrop. HomeDeck slides
+  // transparent pages with their own headers and cards above it.
   root=row(true);pageSurface(root);
   getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(surface);
   int icons=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
@@ -2239,7 +2241,7 @@ public class Main extends Activity {
   Map<String,Vault.Item> files=new HashMap<>();
   for(Vault.Item x:vault.list)files.put(x.id,x);
   List<Person> matches=new ArrayList<>(people);
-  LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);pageSurface(body);
+  LinearLayout body=row(true);body.setMotionEventSplittingEnabled(false);pad(body,16,0);
   homeTitle(body,"人物");
   EditText query=new EditText(this);directorySearch(body,query,"查找已命名的人物");
   DirectoryGrid faces=new DirectoryGrid(true);faces.attach(body);

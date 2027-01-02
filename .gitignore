@@ -120,6 +120,7 @@ devices.json
 !/本地相册/手机端/tests/
 !/本地相册/手机端/tests/PromptTest.java
 !/本地相册/手机端/tests/TideOpeningTest.java
+!/本地相册/手机端/tests/HomeSurfaceTest.java
 !/本地相册/手机端/tests/AssistantUiTest.java
 
 !/本地相册/部署/

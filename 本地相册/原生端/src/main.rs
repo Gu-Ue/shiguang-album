@@ -423,6 +423,7 @@ struct LayoutData {
     height: f32,
     width: f32,
     cell: f32,
+    grid: mosaic::GridRows,
     cols: usize,
     top: f32,
     jump: Option<f32>,

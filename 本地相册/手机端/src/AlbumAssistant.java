@@ -71,7 +71,7 @@ final class AlbumAssistant {
     super.onMeasure(w,h);
    }
   };
-  m.pageSurface(body);body.setFocusableInTouchMode(true);
+  body.setFocusableInTouchMode(true);
   controls=m.row(false);controls.setGravity(Gravity.CENTER_VERTICAL);m.headerBackground(controls);
   controls.setPadding(m.dp(16),m.dp(8),m.dp(16),0);
   LinearLayout.LayoutParams bar=new LinearLayout.LayoutParams(-1,-2);

@@ -486,6 +486,56 @@ impl Glide {
         Self{from,to,start:now,duration:(0.215+(from-to).abs()*0.00035).min(0.370)}
     }
 }
+// One clock for the panel, its labels and the space occupied by section titles.
+// A reversal starts at the last painted position, not a projected extra frame.
+fn sidebar_width(c:&Context, key:Id, target:f32, drag:Option<f32>, span:f32)->(f32,bool) {
+    let now=c.input(|i|i.time);
+    let pass=c.cumulative_pass_nr();
+    let (width,moved)=c.data_mut(|d|{
+        let old=d.get_temp::<(u64, Glide, f32)>(key).filter(|(last, ..)|*last+1>=pass);
+        let (slide,width)=match (drag,old) {
+            (None,Some((_,slide,_))) if slide.to==target => (slide,if slide.from==target{target}else{slide.at(now)}),
+            (None,Some((_,_,x))) if x!=target && motion::enabled()=>{
+                let duration=0.24*((x-target).abs()/span).sqrt().clamp(0.4,1.);
+                (Glide{from:x,to:target,start:now,duration},x)
+            }
+            _=>{
+                let x=drag.unwrap_or(target);
+                (Glide{from:x,to:x,start:now,duration:0.24},x)
+            }
+        };
+        d.insert_temp(key,(pass,slide,width));
+        (width,old.is_some_and(|(_,_,last)|last!=width))
+    });
+    if drag.is_none() && width!=target { c.request_repaint(); }
+    // The final frame can still have moved since the last row measurement.
+    (width,moved || drag.is_some() || width!=target)
+}
+// A click follows the rail clock. A manually held divider can stop anywhere:
+// finish the short dissolve independently so no stacked images remain at rest.
+fn photo_mix(c:&Context, progress:f32)->f32 {
+    let key=Id::new("sidebar drag");
+    let id=key.with("photo blend");
+    let pass=c.cumulative_pass_nr();
+    let manual=c.data_mut(|d|{
+        let held=d.get_temp::<(f32,f32)>(key).is_some();
+        let settling=d.get_temp::<u64>(id).is_some_and(|n|n+1>=pass);
+        if held || settling {d.insert_temp(id,pass);}
+        held || settling
+    });
+    if manual {
+        motion::value(c,id.with("opacity"),(progress>=0.5) as u8 as f32,0.095)
+    } else {progress}
+}
+fn rail_text(width:f32)->f32 {
+    let t=((width-98.)/66.).clamp(0.,1.);
+    t*t*(3.-2.*t)
+}
+fn rail_icon(row:Rect)->Pos2 {
+    // The folded rail is 68 points with 11 points of padding on either side.
+    row.left_center()+vec2(NAV_RAIL*0.5-11.,0.)
+}
+
 // Only a press which started on a visible navigation row can scrub.
 // Direct clicks use the original egui click response and Glide animation.
 #[derive(Clone,Copy,Default)]
@@ -555,7 +605,7 @@ impl NavDrag {
         p.rect_stroke(r,20,Stroke::new(1.2_f32,Color32::WHITE.gamma_multiply(if dark{0.52}else{0.94})),StrokeKind::Inside);
     }
 }
-fn begin_navigation(ui:&Ui,target:Option<&str>,drag:NavDrag){
+fn begin_navigation(ui:&Ui,target:Option<&str>,drag:NavDrag,folding:bool){
     let id=ui.id().with("nav track");
     let ctx=ui.ctx();
     let pass=ctx.cumulative_pass_nr();
@@ -565,6 +615,15 @@ fn begin_navigation(ui:&Ui,target:Option<&str>,drag:NavDrag){
         ctx.data_mut(|d|{
             d.insert_temp(id.with("current"),y);
             d.insert_temp(id,(pass,Glide{from:y,to:y,start:now,duration:0.2}));
+        });
+        return;
+    }
+    // Row positions from the previous frame are stale while the section folds.
+    // Paint selection with its row instead of chasing it with another glide.
+    if folding {
+        ctx.data_mut(|d|{
+            d.remove::<(u64,Glide)>(id);
+            d.remove::<f32>(id.with("current"));
         });
         return;
     }
@@ -745,7 +804,10 @@ fn nav_row(aurora: bool, ui: &mut Ui, label: &str, active: bool, count: Option<u
         };
         aurora::capsule(p,r,palette);
         p.rect_stroke(r,16,Stroke::new(1_f32,Color32::from_rgb(118,126,208)),StrokeKind::Inside);
-        if count.is_none() && r.width()>135. {aurora::spark(p,r.right_center()-vec2(15.,0.),5.,color.gamma_multiply(0.86));}
+        if count.is_none() && r.width()>154. {
+            let fade=((r.width()-154.)/22.).min(1.);
+            aurora::spark(p,r.right_center()-vec2(15.,0.),5.,color.gamma_multiply(0.86*fade));
+        }
     }else if active || resp.hovered() {
         p.rect_filled(
             r,
@@ -788,21 +850,26 @@ fn nav_row(aurora: bool, ui: &mut Ui, label: &str, active: bool, count: Option<u
     }
     let depth=scrub.map_or(0.,|p|(1.-(p.y-r.center().y).abs()/(height+NAV_GAP)).clamp(0.,1.));
     let depth=if scrub.is_some()&&motion::enabled(){depth*depth*(3.-2.*depth)}else{0.};
-    let shift=if scrub.is_some(){depth*1.38}else if pos.is_some(){k}else{0.};
-    let reveal=((r.width()+22.-120.)/32.).clamp(0.,1.);
+    let shift=depth*1.38;
+    let reveal=rail_text(r.width()+22.);
     let r=r.translate(vec2(6.*shift*reveal,0.));
-    let center=pos2(lerp(r.center().x..=r.left()+23.,reveal),r.center().y);
+    let center=rail_icon(r);
     crate::icons::draw(&text,center,21.-1.5*depth,color,label);
     if reveal<=0. {
         return resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
     }
-    text.text(
-        r.left_center() + vec2(46., 0.),
-        Align2::LEFT_CENTER,
-        label,
-        if active { heading(15.-depth) } else { FontId::proportional(15.-depth) },
-        color.gamma_multiply(reveal),
-    );
+    let font=if active { heading(15.-depth) } else { FontId::proportional(15.-depth) };
+    let galley=text.layout_no_wrap(label.to_owned(),font,color);
+    let pos=r.left_center()+vec2(46.,-galley.size().y*0.5);
+    // Do not expose half a glyph when the user pauses a drag mid-label.
+    let room=text.clip_rect().right()-pos.x-galley.size().x;
+    let fade_span=(100.-galley.size().x).clamp(7.,32.);
+    let reveal=reveal.min((room/fade_span).clamp(0.,1.));
+    if reveal>0. {
+        let mut text=text;
+        text.multiply_opacity(reveal);
+        text.galley(pos,galley,color);
+    }
     if reveal<1. {resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)}else{resp.on_hover_cursor(CursorIcon::PointingHand)}
 }
 pub(super) fn reveal_offset(y: f32, size: f32, top: f32, height: f32, pinned: f32, total: f32) -> Option<f32> {
@@ -1016,12 +1083,20 @@ impl App {
             let wide=if roomy {216.}else{168.};
             let rail=Id::new("sidebar drag");
             let shown=!self.collapsed || self.tour>0;
-            let active_width=motion::value(c,rail.with("size"),if shown{wide}else{NAV_RAIL},0.22);
-            let drag=c.data(|d|d.get_temp::<f32>(rail));
-            let width=drag.unwrap_or(active_width).clamp(NAV_RAIL,wide);
-            let labels=((width-98.)/65.).clamp(0.,1.);
+            let target=if shown{wide}else{NAV_RAIL};
+            let handle_enabled=self.tour==0 && self.dialog.kind.is_empty();
+            let grab=c.data(|d|d.get_temp::<(f32,f32)>(rail));
+            if !handle_enabled && grab.is_some() { c.data_mut(|d|d.remove::<(f32,f32)>(rail)); }
+            // Read the pointer before layout, including the last move on release.
+            let drag=grab.filter(|_|handle_enabled).map(|(offset,last)|{
+                c.input(|i|i.pointer.interact_pos().map_or(last,|at|at.x+offset)).clamp(NAV_RAIL,wide)
+            });
+            let (width,folding)=sidebar_width(c,rail.with("size"),target,drag,wide-NAV_RAIL);
+            let width=width.clamp(NAV_RAIL,wide);
+            let progress=(width-NAV_RAIL)/(wide-NAV_RAIL);
+            let labels=rail_text(width);
             let footprint=inset as f32+width+3.;
-            self.flow.resizing(drag.is_some() || (width-if shown{wide}else{NAV_RAIL}).abs()>0.01);
+            self.flow.resizing(folding);
             let panel_out=SidePanel::left("side")
                     .show_separator_line(false)
                     .exact_width(footprint)
@@ -1081,16 +1156,16 @@ impl App {
                                 else if !self.album.is_empty(){Some("我的相册")}
                                 else if !self.folder.is_empty(){None}
                                 else{NAV.iter().find(|(m,_)|*m==self.mode).map(|(_,s)|*s)};
-                                begin_navigation(ui,target.filter(|name|self.page_visible(name)),gesture);
+                                begin_navigation(ui,target.filter(|name|self.page_visible(name)),gesture,folding);
                                 let mut first_explore=true;
                                 let mut explore_header=|ui:&mut Ui|{
                                     if !first_explore {return;}
                                     first_explore=false;
                                     // The title occupies only the space it uses while the rail folds.
-                                    let height=explore_height(labels);
+                                    let height=explore_height(progress);
                                     let top=ui.next_widget_position();
                                     if labels>0. {
-                                        let box_=Rect::from_min_size(top,vec2(ui.available_width(),height-NAV_GAP*labels));
+                                        let box_=Rect::from_min_size(top,vec2(ui.available_width(),height-NAV_GAP*progress));
                                         ui.painter().with_clip_rect(box_).text(box_.left_center()+vec2(12.,0.),
                                             Align2::LEFT_CENTER,"探索",FontId::proportional(13.),muted(ui).gamma_multiply(labels));
                                     }
@@ -1223,7 +1298,7 @@ impl App {
             if self.bench.is_some(){
                 c.data_mut(|d|d.insert_temp(Id::new("rail geometry"),(width,panel_out.response.rect.width(),footprint)));
             }
-            if self.tour==0 && self.dialog.kind.is_empty(){
+            if handle_enabled {
                 let bounds=c.available_rect();
                 let edge=Rect::from_center_size(pos2(bounds.left()+7.,bounds.center().y),vec2(16.,bounds.height()-40.));
                 Area::new(rail.with("handle")).fixed_pos(edge.min).order(Order::Middle).movable(false)
@@ -1238,14 +1313,14 @@ impl App {
                         if over{u.painter().rect_filled(Rect::from_center_size(r.center(),vec2(3.,36.)),2,accent(u));}
                         if response.dragged(){
                             if let Some(at)=response.interact_pointer_pos(){
-                                let w=(at.x-inset as f32-10.).clamp(NAV_RAIL,wide);
-                                c.data_mut(|d|d.insert_temp(rail,w));
+                                let offset=grab.map_or_else(||width-c.input(|i|i.pointer.press_origin().unwrap_or(at).x),|g|g.0);
+                                c.data_mut(|d|d.insert_temp(rail,(offset,width)));
+                                if grab.is_none() {c.request_repaint();}
                             }
                         }
                         if response.drag_stopped() || (drag.is_some() && !c.input(|i|i.pointer.primary_down())) {
                             self.collapsed=width<(wide+NAV_RAIL)/2.;
-                            c.data_mut(|d|d.remove::<f32>(rail));
-                            motion::seed(c,rail.with("size"),width);
+                            c.data_mut(|d|d.remove::<(f32,f32)>(rail));
                             self.save_settings();c.request_repaint();
                         }
                     });
@@ -1434,7 +1509,10 @@ impl App {
                         self.trash_ui(ui)
                     } else {
                         let clip=ui.available_rect_before_wrap();
-                        self.grid(ui);
+                        // Match the panel's logical pixel rounding before deriving both
+                        // endpoint widths. A fractional error can flip a floor() at capacity.
+                        use egui::emath::GuiRounding;
+                        self.grid(ui,folding.then_some((wide-width.round_ui(),wide-NAV_RAIL)));
                         if let Some((start,tiles))=self.filter_fade.take(){
                             let t=(start.elapsed().as_secs_f32()/0.16).min(1.);
                             if t<1. && !c.input(|i|i.smooth_scroll_delta.y.abs()>0.1 || i.pointer.any_pressed()){
@@ -2139,20 +2217,30 @@ impl App {
         Some((self.photos.get(*self.filtered.get(j)?)?.id.clone(),y))
     }
     pub fn arrange(&mut self, width: f32) {
+        self.arrange_grid(width,None)
+    }
+    fn arrange_grid(&mut self, width:f32, rail:Option<(f32,f32)>) {
         let style=self.layout_scope().map(|s| self.layouts[s]).unwrap_or_default();
         let variable=style!=mosaic::Style::Grid;
         let cols = (((width + mosaic::GAP) / (self.density + mosaic::GAP)).floor() as usize).max(1);
-        if self.layout.cols == cols && self.layout.width == width && self.layout.style==style {
+        if self.layout.cols == cols && self.layout.width == width && self.layout.style==style
+            && (rail.is_some() || !self.layout.grid.blending()) {
             return;
         }
         let old = self.layout.restore.take().and_then(|(id,y)|
             self.filtered.iter().position(|&i| self.photos[i].id==id).map(|j|(j,y))
-        ).or_else(|| self.layout.jump.is_none().then(||self.layout.anchor()).flatten());
-        let pitch = (width + mosaic::GAP) / cols as f32;
+        ).or_else(|| {
+            if self.layout.jump.is_some() {None}
+            else if rail.is_some() && !variable {self.layout.rail_anchor().or_else(||self.layout.anchor())}
+            else {self.layout.anchor()}
+        });
+        let grid=mosaic::GridRows::new(width,self.density,if variable {None}else{rail});
+        let stride=grid.stride(cols);
         let mut lay = LayoutData {
             cols,
             width,
-            cell: pitch - mosaic::GAP,
+            cell: grid.pitch - mosaic::GAP,
+            grid,
             style,
             tiles: Vec::with_capacity(if variable {self.filtered.len()} else {0}),
             jump: self.layout.jump,
@@ -2210,13 +2298,14 @@ impl App {
                 lay.rows.push((i, end, lay.height, label));
                 lay.height += 49.;
             }
+            lay.grid.group(i,end,old.map(|v|v.0));
             while i < end {
                 let y=lay.height;
                 let stop = if variable {
                     lay.band(i,end-i,|k| self.photos[self.filtered[i+k]].aspect)
                 } else {
-                    lay.height+=pitch;
-                    (i+cols).min(end)
+                    lay.height+=lay.grid.advance(i);
+                    (i+stride).min(end)
                 };
                 if let Some((j,offset))=old.filter(|&(j,_)| i<=j && j<stop) {
                     lay.jump=Some((lay.tile(j,i,y).center().y-offset).max(0.));
@@ -2309,7 +2398,7 @@ impl App {
             (width*0.345).clamp(148.,316.)+20.
         }else{0.}
     }
-    fn grid(&mut self, u: &mut Ui) {
+    fn grid(&mut self, u: &mut Ui, rail:Option<(f32,f32)>) {
         if self.mode == Visual && self.rank.is_none() || self.filtered.is_empty() {
             self.empty_state(u);
             return;
@@ -2319,7 +2408,7 @@ impl App {
         }
         let names = self.order() == 2;
         let width=u.available_width()-if names && self.rank.is_none(){63.}else{1.};
-        self.arrange(width);
+        self.arrange_grid(width,rail);
         let h = u.available_height();
         self.layout.viewport=h;
         if let Some(id) = self.return_id.take() {
@@ -2465,6 +2554,12 @@ impl App {
                 }
                 let mut clip = u.clip_rect();
                 clip.min.y = content_top.max(clip.min.y);
+                let mix=if lay.grid.blending() {
+                    // The incoming column is progressively uncovered within
+                    // the grid, never in the timeline or window margin.
+                    clip.max.x=clip.max.x.min(origin.x+width);
+                    photo_mix(u.ctx(),lay.grid.mix)
+                }else{0.};
                 u.set_clip_rect(clip);
                 self.flights.bounds=Some(clip);
                 let mut returning=None;
@@ -2473,6 +2568,7 @@ impl App {
                     let t=flights::step(u.ctx(),*at,0.48);
                     (t<1.).then_some((*cover,t))
                 });
+                let opacity=u.painter().opacity();
                 for (a, b, y, label) in &lay.rows[start..] {
                     if *y > v.max.y + 80. {
                         break;
@@ -2484,9 +2580,35 @@ impl App {
                         }
                         continue;
                     }
-                    for j in *a..*b {
+                    let scale=lay.grid.scale(*a);
+                    if scale<1. {
+                        if scale<0.16 {continue;}
+                        let row=lay.tile(*a,*a,*y).translate(origin.to_vec2());
+                        let mut bounds=clip;
+                        bounds.min.y=bounds.min.y.max(row.top());
+                        bounds.max.y=bounds.max.y.min(row.bottom());
+                        u.set_clip_rect(bounds);
+                        u.multiply_opacity(((scale-0.16)/0.84).clamp(0.,1.));
+                    }
+                    let (next,stop)=lay.grid.paired(*a,*b);
+                    for col in 0..(*b-*a).max(stop-next) {
+                        let old=(*a+col<*b).then_some(*a+col);
+                        let new=(next+col<stop).then_some(next+col);
+                        let r = lay.tile(*a+col,*a,*y).translate(origin.to_vec2());
+                        // Exactly one interactive ID per photo, even where a
+                        // wrapping photo is visible in two slots for a moment.
+                        let Some(j)=(if mix<0.5 {old}else{new}) else {
+                            if mix>0. && mix<1. && r.intersects(clip) {
+                                if let Some(i)=old.or(new) {
+                                    let alpha=u.painter().opacity();
+                                    u.multiply_opacity(if old.is_some(){1.-mix}else{mix});
+                                    tile_thumb(u,&mut self.images,&self.photos[self.filtered[i]].id,r,None,fit);
+                                    u.set_opacity(alpha);
+                                }
+                            }
+                            continue;
+                        };
                         let p = &self.photos[self.filtered[j]];
-                        let r = lay.tile(j,*a,*y).translate(origin.to_vec2());
                         if !r.intersects(clip) {
                             if !self.images.masked(&p.id) && lay.style!=mosaic::Style::Grid && r.intersects(clip.expand2(vec2(0.,80.))) {
                                 self.images.image(self.images.resource("/thumb/",&p.id));
@@ -2527,7 +2649,20 @@ impl App {
                             returning=Some((j,r));
                             continue;
                         }
-                        tile_thumb(u, &mut self.images, &p.id, r, None, fit);
+                        if old==new || mix==0. || mix==1. {
+                            tile_thumb(u, &mut self.images, &p.id, r, None, fit);
+                        } else {
+                            let alpha=u.painter().opacity();
+                            if let Some(i)=old {
+                                if new.is_none(){u.multiply_opacity(1.-mix);}
+                                tile_thumb(u,&mut self.images,&self.photos[self.filtered[i]].id,r,None,fit);
+                            }
+                            if let Some(i)=new {
+                                u.multiply_opacity(mix);
+                                tile_thumb(u,&mut self.images,&self.photos[self.filtered[i]].id,r,None,fit);
+                            }
+                            u.set_opacity(alpha);
+                        }
                         if let Some(glass)=shelf.filter(|s|s.intersects(r)) {
                             if !self.images.masked(&p.id) {
                                 let key=self.images.resource("/thumb/",&p.id);
@@ -2670,6 +2805,10 @@ impl App {
                                 open = Some(j)
                             }
                         }
+                    }
+                    if scale<1. {
+                        u.set_clip_rect(clip);
+                        u.set_opacity(opacity);
                     }
                 }
                 // Draw the moving photo last so later grid cells never cut into it.
@@ -3343,6 +3482,203 @@ mod desktop_regressions {
         a.rebuild();
         a
     }
+    #[test]
+    fn sidebar_icons_hold_one_axis_and_groups_track_the_panel() {
+        for wide in [168.,216.] {
+            let axis=rail_icon(Rect::from_min_size(pos2(29.,0.),vec2(46.,40.))).x;
+            let mut last=0.;
+            for i in 0..=100 {
+                let progress=i as f32/100.;
+                let width=lerp(NAV_RAIL..=wide,progress);
+                let row=Rect::from_min_size(pos2(29.,explore_height(progress)),vec2(width-22.,40.));
+                assert_eq!(rail_icon(row).x,axis);
+                assert!((row.top()-(3.+32.*progress)).abs()<0.001);
+                assert!(rail_text(width)>=last && rail_text(width)<=1.);
+                last=rail_text(width);
+            }
+            assert_eq!(last,1.);
+        }
+    }
+    #[test]
+    fn folding_keeps_selection_attached_through_the_last_frame() {
+        let c=Context::default();
+        App::configure_fonts(&c);
+        for n in 0..8 {
+            let _=c.run(RawInput{time:Some(n as f64/15.),..Default::default()},|c|{
+                let (w,folding)=sidebar_width(c,Id::new("test rail"),if n==0{216.}else{68.},None,148.);
+                CentralPanel::default().show(c,|u|{
+                    begin_navigation(u,Some("人物"),NavDrag::default(),folding);
+                    u.add_space(explore_height((w-NAV_RAIL)/148.));
+                    nav_row(false,u,"人物",true,None);
+                    let id=u.id().with("nav track").with("current");
+                    assert!(u.data(|d|d.get_temp::<f32>(id)).is_none(),"late glide at {n}");
+                });
+            });
+        }
+    }
+    #[test]
+    fn sidebar_reversal_and_drag_release_resume_from_the_visible_edge() {
+        let c=Context::default();
+        let paint=|time,target,drag|{
+            let mut width=0.;
+            let _=c.run(RawInput{time:Some(time),..Default::default()},|c|{
+                width=sidebar_width(c,Id::new("rail"),target,drag,148.).0;
+            });
+            width
+        };
+        assert_eq!(paint(0.,216.,None),216.);
+        let start=paint(0.05,68.,None);
+        let mid=paint(0.17,68.,None);
+        let turn=paint(0.18,216.,None);
+        if motion::enabled() {
+            assert_eq!(start,216.);
+            assert!((mid-142.).abs()<0.01);
+            assert_eq!(turn,mid);
+        } else {
+            assert_eq!((start,mid,turn),(68.,68.,216.));
+        }
+        assert_eq!(paint(0.5,216.,None),216.);
+        assert_eq!(paint(0.52,216.,Some(96.)),96.);
+        assert_eq!(paint(0.54,68.,None),if motion::enabled(){96.}else{68.});
+        assert_eq!(paint(0.9,68.,None),68.);
+    }
+    #[test]
+    fn grid_bottom_does_not_snap_at_the_column_boundary() {
+        let c=Context::default();
+        let mut a=fixture(&c,60);
+        for p in &mut a.photos {p.date="2026-12-16".into();}
+        a.density=115.;
+        a.layouts[0]=mosaic::Style::Grid;
+        a.rebuild();
+        let mut last:Option<(f32,f32)>=None;
+        for x in [0.,28.,55.,56.9,57.,57.1,72.,148.,80.,57.,56.9,0.] {
+            a.arrange_grid(1238.+x,Some((x,148.)));
+            let lay=&a.layout;
+            assert_eq!(lay.cols,if x<57. {10}else{11});
+            let (start,_,y,_)=lay.rows[5];
+            let r=lay.tile(start,start,y);
+            if x==0. || x==148. {assert!((r.width()-r.height()).abs()<0.01);}
+            if let Some((old_x,old_y))=last {
+                let dy:f32=r.bottom()-old_y;
+                assert!(dy*(x-old_x)>=-0.01);
+                if (x-old_x).abs()<1. {assert!(dy.abs()<0.1);}
+            }
+            last=Some((x,r.bottom()));
+        }
+    }
+    #[test]
+    fn grid_last_row_yields_space_without_covering_the_next_day() {
+        let c=Context::default();
+        let mut a=fixture(&c,26);
+        for (i,p) in a.photos.iter_mut().enumerate() {
+            p.date=if i<22 {"2026-12-16"} else {"2026-12-15"}.into();
+        }
+        a.density=115.;
+        a.layouts[0]=mosaic::Style::Grid;
+        a.rebuild();
+        let mut last=f32::INFINITY;
+        for x in [0.,10.,40.,70.,88.,88.9,89.,100.,148.] {
+            a.arrange_grid(852.+x,Some((x,148.)));
+            let lay=&a.layout;
+            let next=lay.days[1];
+            let title=lay.rows[next].2;
+            assert!(title<=last+0.01);
+            if x==89. {assert!((title-last).abs()<0.1);}
+            for &(start,end,y,_) in &lay.rows[1..next] {
+                let tile=lay.tile(end-1,start,y);
+                assert!(tile.bottom()<=title && tile.right()<=lay.width+0.01);
+                if tile.width()>0.01 {assert!((0.75..1.3).contains(&(tile.height()/tile.width())));}
+            }
+            last=title;
+        }
+    }
+    #[test]
+    fn sidebar_reflow_keeps_the_middle_of_a_scrolled_row_in_view() {
+        let c=Context::default();
+        let mut a=fixture(&c,110);
+        for p in &mut a.photos {p.date="2026-12-16".into();}
+        a.density=115.;
+        a.layouts[0]=mosaic::Style::Grid;
+        a.rebuild();
+        a.arrange(1294.);
+        a.layout.top=165.;
+        a.layout.viewport=660.;
+        a.layout.jump=None;
+        let (id,y)=a.layout.rail_anchor().unwrap();
+        assert_eq!(id,35);
+        a.arrange_grid(1296.,Some((58.,148.)));
+        let lay=&a.layout;
+        let row=&lay.rows[4];
+        assert!(row.0<=id && id<row.1);
+        assert!((lay.tile(id,row.0,row.2).center().y-lay.jump.unwrap()-y).abs()<0.01);
+    }
+    #[test]
+    fn fold_blends_slots_without_deforming_or_duplicating_targets() {
+        let c=Context::default();
+        let mut a=fixture(&c,102);
+        for p in &mut a.photos {p.date="2026-12-16".into();}
+        a.density=115.;
+        a.layouts[0]=mosaic::Style::Grid;
+        a.rebuild();
+        let mut last:Option<Rect>=None;
+        for step in (0..=148).chain((0..148).rev()) {
+            let x=step as f32;
+            a.arrange_grid(1238.+x,Some((x,148.)));
+            let g=&a.layout;
+            let r=g.tile(9,0,49.).translate(vec2(-x,0.));
+            assert!((r.width()-r.height()).abs()<0.001);
+            if let Some(prev)=last {
+                assert!((r.left()-prev.left()).abs()<=1.01);
+                assert!((r.width()-prev.width()).abs()<0.025);
+            }
+            last=Some(r);
+            for wide in [false,true] {
+                let mut cursor=0;
+                for &(start,end,_,ref label) in &g.rows {
+                    if !label.is_empty(){continue;}
+                    let (i,j)=if wide{g.grid.paired(start,end)}else{(start,end)};
+                    if i!=j {assert_eq!(cursor,i);cursor=j;}
+                }
+                assert_eq!(cursor,102);
+            }
+        }
+    }
+    #[test]
+    fn scrolled_day_survives_two_column_change_and_reversal() {
+        let c=Context::default();
+        let mut a=fixture(&c,1100);
+        for p in &mut a.photos {p.date="2026-12-16".into();}
+        a.density=90.;
+        a.layouts[0]=mosaic::Style::Grid;
+        a.rebuild();
+        a.arrange(1010.);
+        // Consume the initial scroll-to-top request as show_viewport does.
+        assert_eq!(a.layout.jump.take(),Some(0.));
+        a.layout.top=4800.;
+        a.layout.viewport=620.;
+        let (first,y)=a.layout.rail_anchor().unwrap();
+        for x in [1.,68.,41.,133.,147.,148.] {
+            a.arrange_grid(1010.+x,Some((x,148.)));
+            let g=&mut a.layout;
+            g.top=g.jump.take().unwrap();
+            g.viewport=620.;
+            let row=g.rows.iter().find(|r|r.3.is_empty() && r.0<=first && first<r.1).unwrap();
+            let (i,j)=g.grid.paired(row.0,row.1);
+            assert!(i<=first && first<j);
+            assert!((g.tile(first,row.0,row.2).center().y-g.top-y).abs()<0.01);
+        }
+        assert_eq!(a.layout.cols,12);
+    }
+    #[test]
+    fn holding_rail_mid_drag_does_not_leave_double_exposure() {
+        let c=Context::default();
+        for (ms,t,expected) in [(0,0.1,0.),(10,0.51,0.),(120,0.51,1.),(130,0.45,1.),(240,0.45,0.)] {
+            let _=c.run(RawInput{time:Some(ms as f64/1000.),..Default::default()},|c|{
+                c.data_mut(|d|d.insert_temp(Id::new("sidebar drag"),(0_f32,120_f32)));
+                assert_eq!(photo_mix(c,t),expected);
+            });
+        }
+    }
     fn key(k:Key)->Event {
         Event::Key{key:k,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE}
     }
@@ -3487,7 +3823,7 @@ mod desktop_regressions {
         a.mode=Visual;
         a.rank=Some((0..17).map(|i|format!("fixture-{i}")).collect::<Vec<_>>().into());
         a.rebuild();
-        let titles=frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{a.header(u);a.grid(u);});});
+        let titles=frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{a.header(u);a.grid(u,None);});});
         assert!(titles.iter().any(|t|t=="共 12 项"),"{titles:?}");
         assert_eq!(a.layout.rows.iter().filter(|r|r.3.is_empty()).map(|r|r.1-r.0).sum::<usize>(),12);
         a.open(11,true);
@@ -3593,13 +3929,13 @@ mod desktop_regressions {
         let c=Context::default();let mut a=fixture(&c,50);
         let mut area=Rect::NOTHING;
         for _ in 0..3 {frame(&c,vec![],|c|{CentralPanel::default().show(c,|u|{
-            area=u.available_rect_before_wrap();a.grid(u);
+            area=u.available_rect_before_wrap();a.grid(u,None);
         });});}
         let point=|t:f32|pos2(area.right()-6.,area.top()+30.+t*(area.height()-60.));
         let p=point(0.02);let q=point(0.4);
         let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
         for events in [vec![Event::PointerMoved(p)],vec![press(p,true)],vec![Event::PointerMoved(point(0.91))],vec![Event::PointerMoved(q),press(q,false)],vec![]] {
-            frame(&c,events,|c|{CentralPanel::default().show(c,|u|a.grid(u));});
+            frame(&c,events,|c|{CentralPanel::default().show(c,|u|a.grid(u,None));});
         }
         assert!((a.layout.top-a.layout.marks[20].1).abs()<2.,"{} versus {}",a.layout.top,a.layout.marks[20].1);
     }
